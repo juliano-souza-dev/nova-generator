@@ -366,8 +366,8 @@ fn write_application_config(nova_root: &Path, app_id: &str, app: &Application) -
     let application = document.get("application").cloned()
         .filter(|value| value.is_object()).unwrap_or_else(|| serde_json::json!({}));
 
-    // Application-owned declarations must survive every Nova resource refresh.
-    let mut nova = match document.get("nova") {
+    // Preserve declarations from existing installations that still use the legacy key.
+    let mut nova = match document.get("nova").or_else(|| document.get("shared")) {
         Some(value) if value.is_object() => value.clone(),
         Some(_) => bail!("{} has an invalid 'nova' section; refusing to replace application declarations.", config_path.display()),
         None => serde_json::json!({}),
@@ -440,6 +440,7 @@ fn write_application_config(nova_root: &Path, app_id: &str, app: &Application) -
     document["schemaVersion"] = serde_json::Value::String("1.0".to_owned());
     document["application"] = application;
     document["nova"] = nova;
+    if let Some(object) = document.as_object_mut() { object.remove("shared"); }
 
     let temporary = config_path.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(&document)?;
