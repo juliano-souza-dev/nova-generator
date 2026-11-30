@@ -208,7 +208,7 @@ pub fn run() {
             media::nova_import_media_files, media::nova_trim_youtube_cache,
             media::open_project_media, media::load_project_subtitles, media::save_project_subtitles, media::load_shadowing_selection, media::save_shadowing_selection,
             alignment::align_project_subtitles, alignment::align_timeline_clip_cues,
-            shared_runtime::get_shared_runtime_status,
+            shared_runtime::get_nova_runtime_status,
             shared_runtime::get_shared_settings,
             shared_runtime::synchronize_shared_dependencies,
             shared_runtime::shared_dependency_queue_status,
