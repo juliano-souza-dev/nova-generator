@@ -128,7 +128,7 @@ struct Progress { project_id: String, status: String, percent: f32, message: Str
 
 #[tauri::command]
 pub async fn nova_inspect_youtube(app: AppHandle, url: String) -> Result<YoutubeInspection, String> {
-    tauri::async_runtime::spawn_blocking(move || inspect(&shared(&app)?, &url)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || inspect(&nova_media_resources(&app)?, &url)).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
 pub async fn nova_prepare_youtube_cache(app: AppHandle, project_id: String, url: String, max_height: Option<u32>) -> Result<YoutubeCacheEntry, String> {
@@ -138,7 +138,7 @@ pub async fn nova_prepare_youtube_cache(app: AppHandle, project_id: String, url:
             let _ = emitter.emit("media-task-progress", Progress { project_id: project_id.clone(), status: status.into(), percent, message: message.into() });
         };
         send("running", 2.0, "Consultando o vídeo e verificando a biblioteca local...");
-        let s = shared(&app)?;
+        let s = nova_media_resources(&app)?;
         let info = inspect(&s, &url)?;
         if !s.media.is_dir() { return Err("A biblioteca local de mídia do Nova ainda não está disponível.".into()); }
         let video = s.media.join(format!("{}.mp4", info.video_id));
@@ -206,7 +206,7 @@ pub fn nova_import_media_files(app: AppHandle, project_id: String, paths: Vec<St
 pub async fn nova_trim_youtube_cache(app: AppHandle, project_id: String, video_id: String, start_ms: u64, end_ms: u64) -> Result<MediaAsset, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if end_ms <= start_ms || end_ms - start_ms < 300 { return Err("Selecione um trecho de pelo menos 0,3 segundo.".into()); }
-        let s = shared(&app)?;
+        let s = nova_media_resources(&app)?;
         if video_id.len() != 11 || !video_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') { return Err("ID do vídeo inválido.".into()); }
         let source = s.media.join(format!("{video_id}.mp4"));
         let canonical_root = s.media.canonicalize().map_err(|e| e.to_string())?;
@@ -415,6 +415,6 @@ pub(crate) fn project_media_root(app: &AppHandle, project_id: &str) -> Result<Pa
     project_dir(app, project_id)
 }
 
-pub(crate) fn shared_ffmpeg(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn nova_ffmpeg_path(app: &AppHandle) -> Result<PathBuf, String> {
     crate::media_tools::ensure_media_tools(app).map(|tools| tools.ffmpeg)
 }
