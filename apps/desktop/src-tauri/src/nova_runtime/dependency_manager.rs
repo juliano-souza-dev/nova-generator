@@ -48,13 +48,7 @@ fn nova_root() -> Result<PathBuf> {
 }
 
 fn nova_resource_root() -> Result<PathBuf> {
-    #[cfg(windows)]
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .context("LOCALAPPDATA is not defined")?;
-    #[cfg(not(windows))]
-    let base = dirs::data_local_dir().context("Could not determine the local data directory")?;
-    Ok(base.join("JulianoDev").join("NovaGenerator").join("Resources"))
+    super::manager::root()
 }
 
 fn download(url: &str, destination: &Path) -> Result<()> {
