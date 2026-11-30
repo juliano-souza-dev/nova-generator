@@ -55,7 +55,7 @@ type PedagogicalItem = { id: string; cue_order: number; start_ms: number; end_ms
 type PedagogicalContentPackage = { contract: "ihub-pedagogical-content/1.0"; title: string; language: string; source_hash: string; minimum_items: number; items: PedagogicalItem[]; editorial_signature?: string };
 type MaterialDocument = { version: 1 | 2; projectId?: string; assetId?: string; assetName?: string; sourceVideoId?: string | null; cards: AnkiCard[]; updatedAt?: string; sourceSignature?: string; learningJourney?: LearningJourneyPackage; pedagogicalContent?: PedagogicalContentPackage; smartLearningMoments?: SmartLearningMomentsPackage };
 type AudioResult = { cardId: string; audioPath: string; sampleRate: number; language: string; speaker: string };
-type SharedVoice = { id: string; name: string; mode?: "voice_clone" | "voice_design" };
+type NovaVoice = { id: string; name: string; mode?: "voice_clone" | "voice_design" };
 // A Jornada depende da assinatura da mídia e das atividades pedagógicas.
  // Os cards Anki têm ciclo de aprovação e exportação independentes.
 function learningJourneySourceSignature(sourceSignature: string, _cards?: AnkiCard[]) {
@@ -217,7 +217,7 @@ export default function MaterialsWorkspace({ projectId, projectName, initialAsse
   const [activeMaterialTab, setActiveMaterialTab] = useState<"pedagogical" | "anki">("pedagogical");
   const [activePedagogicalTab, setActivePedagogicalTab] = useState<"smart" | "vocabulary" | "prediction" | "journey">("smart");
   const [selectedJourneyDay, setSelectedJourneyDay] = useState<number | null>(null);
-  const [voices, setVoices] = useState<SharedVoice[]>([]);
+  const [voices, setVoices] = useState<NovaVoice[]>([]);
   const [selectedVoiceId, setSelectedVoiceId] = useState("");
   const [voiceCloningReady, setVoiceCloningReady] = useState(false);
   const [sourceInfo, setSourceInfo] = useState({ cues: 0, translations: 0, editorial: 0, shadowing: 0, predictions: 0 });
@@ -370,7 +370,7 @@ setPedagogicalContent(savedPedagogicalContent?.contract === "ihub-pedagogical-co
   }, [projectId, assetId, loading, smartLearningMoments, sourceSignature]);
   const refreshVoices = useCallback(async () => {
     const status = await invoke<any>("get_nova_runtime_status");
-    const available = Array.isArray(status?.voices) ? status.voices as SharedVoice[] : [];
+    const available = Array.isArray(status?.voices) ? status.voices as NovaVoice[] : [];
     setVoices(available);
     setSelectedVoiceId(current => current && available.some(voice => voice.id === current)
       ? current
