@@ -163,7 +163,7 @@ fn generate_audio_batch(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Não foi possível iniciar o executor da voz '{voice_name}' no Shared Runtime: {e}"))?;
+        .map_err(|e| format!("Não foi possível iniciar o executor da voz '{voice_name}' no Nova Generator: {e}"))?;
 
     {
         let stdin = child.stdin.as_mut().ok_or("Não foi possível abrir a entrada do executor de voz.")?;
