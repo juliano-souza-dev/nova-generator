@@ -38,24 +38,6 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
 
   useEffect(() => { void refresh(); }, [refresh]);
 
-  const queueActive = ["queued", "installing", "running", "cancelling"].includes(snapshot?.queue?.status ?? "");
-  useEffect(() => {
-    if (!queueActive) return;
-    const timer = window.setInterval(async () => {
-      try {
-        const queue = await invoke<Queue>("nova_dependency_queue_status");
-        setSnapshot(current => current ? { ...current, queue } : current);
-        if (["completed", "error", "cancelled"].includes(queue.status ?? "")) {
-          await refresh();
-          setPreparing(false);
-          if (queue.status === "completed") setNotice("A voz foi preparada e já está disponível na biblioteca.");
-          else if (queue.status === "error") setError(queue.logs?.slice(-4).map(item => item.message).join("\n") || "Não foi possível preparar a voz.");
-        }
-      } catch { /* próxima consulta tenta novamente */ }
-    }, 1200);
-    return () => window.clearInterval(timer);
-  }, [queueActive, refresh]);
-
   async function waitForAudioQueue(report: (message: string, progress?: number | null, log?: string) => void) {
     let previousLogCount = 0;
     while (true) {
@@ -190,7 +172,6 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
       <button className="audio-studio-primary" onClick={() => void createVoice()} disabled={busy || preparing || transcribing || !name.trim() || (mode === "clone" && (!audio || !referenceText.trim()))}><WandSparkles size={16}/>{transcribing ? "Transcrevendo áudio..." : busy ? "Processando..." : preparing ? "Preparando voz..." : "Criar perfil de voz"}</button>
     </section>
 
-    {queueActive && <section className="audio-studio-progress"><div className="audio-studio-progress-head"><strong>{snapshot?.queue.current || "Preparando ambiente de voz..."}</strong><span>{snapshot?.queue.progress == null ? "Em andamento" : snapshot.queue.progress + "%"}</span></div><div className="audio-studio-progress-track"><i style={{ width: snapshot?.queue.progress == null ? "30%" : snapshot.queue.progress + "%" }}/></div><div className="audio-studio-log">{(snapshot?.queue.logs ?? []).slice(-8).map((line, index) => <p key={index}>{line.message}</p>)}</div></section>}
 
     <section className="audio-studio-panel">
       <div className="audio-studio-section-title"><div className="audio-studio-icon"><Volume2 size={18}/></div><div><span className="eyebrow">GERAÇÃO DE FALA</span><h2>Testar uma voz</h2><p>Escolha um perfil, defina o idioma e gere uma amostra de áudio.</p></div></div>
