@@ -84,7 +84,7 @@ export default function TaskCenter() {
    if(inFlight||disposed)return;
    inFlight=true;
    try{
-    const payload=await invoke<DependencyQueuePayload>("shared_dependency_queue_status");
+    const payload=await invoke<DependencyQueuePayload>("nova_dependency_queue_status");
     if(disposed)return;
     const rawStatus=payload.status??"idle";
     const active=["queued","installing","cancelling"].includes(rawStatus);
@@ -103,7 +103,7 @@ export default function TaskCenter() {
     const message=details.join(" · ");
     const now=Date.now();
     setTasks(current=>{
-     const id="shared-dependencies";
+     const id="nova-dependencies";
      const previous=current.find(task=>task.id===id);
      const logs=previous?.logs??[];
      const progressLog=logs[logs.length-1]?.endsWith(message)?[]:[clock()+"  "+message];
@@ -134,10 +134,10 @@ export default function TaskCenter() {
   if(cancelBusy)return;
   setCancelBusy(true);
   try{
-   await invoke("cancel_shared_dependency_queue");
-   setTasks(current=>current.map(task=>task.id!=="shared-dependencies"?task:{...task,message:"Solicitação de cancelamento enviada ao processo...",logs:[...task.logs,clock()+"  Solicitação de cancelamento enviada."].slice(-80),updatedAt:Date.now()}));
+   await invoke("cancel_nova_dependency_queue");
+   setTasks(current=>current.map(task=>task.id!=="nova-dependencies"?task:{...task,message:"Solicitação de cancelamento enviada ao processo...",logs:[...task.logs,clock()+"  Solicitação de cancelamento enviada."].slice(-80),updatedAt:Date.now()}));
   }catch(error){
-   setTasks(current=>current.map(task=>task.id!=="shared-dependencies"?task:{...task,message:"Não foi possível cancelar: "+String(error),logs:[...task.logs,clock()+"  Falha ao solicitar cancelamento: "+String(error)].slice(-80),updatedAt:Date.now()}));
+   setTasks(current=>current.map(task=>task.id!=="nova-dependencies"?task:{...task,message:"Não foi possível cancelar: "+String(error),logs:[...task.logs,clock()+"  Falha ao solicitar cancelamento: "+String(error)].slice(-80),updatedAt:Date.now()}));
   }finally{setCancelBusy(false);}
  };
  const clear=()=>setTasks(current=>current.filter(t=>t.status==="running"));
@@ -152,8 +152,8 @@ export default function TaskCenter() {
      <div className="nova-task-card-head"><span className="nova-task-icon">{task.status==="running"?<LoaderCircle className="nova-spin" size={15}/>:task.status==="completed"?<CheckCircle2 size={15}/>:task.status==="cancelled"?<XCircle size={15}/>:<CircleAlert size={15}/>}</span><div><b>{task.title}</b><small>{labels[task.kind]} · {task.status==="running"?"Em andamento":task.status==="completed"?"Concluída":task.status==="cancelled"?"Cancelada":"Falhou"}</small></div>{task.progress!=null&&<strong>{Math.round(task.progress)}%</strong>}</div>
      <div className="nova-task-track"><i className={task.progress==null&&task.status==="running"?"indeterminate":""} style={{width:task.progress==null?(task.status==="completed"?"100%":"28%"):task.progress+"%"}}/></div>
      <p className="nova-task-message">{task.message}</p>
-     {task.status==="running"&&(()=>{const inactive=task.id==="shared-dependencies"&&typeof task.inactiveSeconds==="number"?task.inactiveSeconds:Math.max(0,Math.floor((clockNow-task.updatedAt)/1000));const state=task.id==="shared-dependencies"?(task.activityState??"unknown"):inactive>=120?"possible_stall":inactive>=20?"waiting":"active";return <div className={"nova-task-activity activity-"+state}><span className="nova-task-activity-dot"/><span>{state==="possible_stall"?"Possível travamento · sem atualização observável":state==="waiting"?"Aguardando atualização do processo":state==="cancelling"?"Cancelamento em andamento":state==="active"?"Atividade recente":task.processAlive===false?"Processo não está ativo":"Monitorando atividade"}</span>{task.activitySource&&<small>{task.activitySource}</small>}<small>{inactive}s sem atualização</small>{task.processAlive===true&&<small>Aplicativo ativo</small>}</div>;})()}
-     {task.id==="shared-dependencies"&&task.status==="running"&&<button className="nova-task-cancel" onClick={()=>void cancelDependencyTask()} disabled={cancelBusy||task.activityState==="cancelling"}>{cancelBusy||task.activityState==="cancelling"?"Cancelando...":"Cancelar processamento"}</button>}
+     {task.status==="running"&&(()=>{const inactive=task.id==="nova-dependencies"&&typeof task.inactiveSeconds==="number"?task.inactiveSeconds:Math.max(0,Math.floor((clockNow-task.updatedAt)/1000));const state=task.id==="nova-dependencies"?(task.activityState??"unknown"):inactive>=120?"possible_stall":inactive>=20?"waiting":"active";return <div className={"nova-task-activity activity-"+state}><span className="nova-task-activity-dot"/><span>{state==="possible_stall"?"Possível travamento · sem atualização observável":state==="waiting"?"Aguardando atualização do processo":state==="cancelling"?"Cancelamento em andamento":state==="active"?"Atividade recente":task.processAlive===false?"Processo não está ativo":"Monitorando atividade"}</span>{task.activitySource&&<small>{task.activitySource}</small>}<small>{inactive}s sem atualização</small>{task.processAlive===true&&<small>Aplicativo ativo</small>}</div>;})()}
+     {task.id==="nova-dependencies"&&task.status==="running"&&<button className="nova-task-cancel" onClick={()=>void cancelDependencyTask()} disabled={cancelBusy||task.activityState==="cancelling"}>{cancelBusy||task.activityState==="cancelling"?"Cancelando...":"Cancelar processamento"}</button>}
      <details className="nova-task-logs" open={task.status!=="completed"}><summary><Terminal size={13}/> Detalhes e diagnóstico <span>{task.logs.length}</span><ChevronDown className="nova-task-chevron" size={13}/></summary><div>{task.logs.map((line,i)=><p key={task.id+"-"+i}>{line}</p>)}</div></details>
     </article>)}
    </div>
