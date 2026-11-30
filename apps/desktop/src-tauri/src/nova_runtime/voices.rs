@@ -9,6 +9,7 @@ use std::{
     process::{Command, Stdio},
     io::{Read, Write},
     thread,
+    sync::mpsc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -21,6 +22,8 @@ fn run_cancellable(command: &mut Command, description: &str) -> Result<()> {
         let cache = root()?.join("cache/pip");
         fs::create_dir_all(&cache)?;
         command.env("PIP_CACHE_DIR", cache);
+        command.env("PIP_PROGRESS_BAR", "on");
+        command.env("PYTHONUNBUFFERED", "1");
     }
     let mut child = command
         .stdout(Stdio::piped())
@@ -28,45 +31,107 @@ fn run_cancellable(command: &mut Command, description: &str) -> Result<()> {
         .spawn()
         .with_context(|| format!("Não foi possível iniciar {description}"))?;
 
-    // Drain both pipes while the process runs so pip cannot block on a full output buffer.
+    // Drain both pipes concurrently and stream installer output into Central Processing.
+    let (sender, receiver) = mpsc::channel::<(&'static str, String)>();
     let stdout_reader = child.stdout.take().map(|mut pipe| {
+        let sender = sender.clone();
         thread::spawn(move || {
-            let mut output = String::new();
-            let _ = pipe.read_to_string(&mut output);
-            output
+            let mut buffer = [0u8; 2048];
+            loop {
+                match pipe.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => {
+                        if sender.send(("stdout", String::from_utf8_lossy(&buffer[..count]).into_owned())).is_err() { break; }
+                    }
+                }
+            }
         })
     });
     let stderr_reader = child.stderr.take().map(|mut pipe| {
+        let sender = sender.clone();
         thread::spawn(move || {
-            let mut output = String::new();
-            let _ = pipe.read_to_string(&mut output);
-            output
+            let mut buffer = [0u8; 2048];
+            loop {
+                match pipe.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => {
+                        if sender.send(("stderr", String::from_utf8_lossy(&buffer[..count]).into_owned())).is_err() { break; }
+                    }
+                }
+            }
         })
     });
+    drop(sender);
 
+    let mut last_activity = Instant::now();
+    let mut last_report = Instant::now();
+    let mut diagnostics = String::new();
     loop {
+        while let Ok((channel, chunk)) = receiver.try_recv() {
+            let line = chunk.trim();
+            if !line.is_empty() {
+                let _ = super::dependency_queue::report_install_log(channel, line);
+                diagnostics.push_str(line);
+                diagnostics.push('\n');
+                if diagnostics.len() > 12000 {
+                    let excess = diagnostics.len() - 12000;
+                    diagnostics.drain(..excess);
+                }
+                last_activity = Instant::now();
+            }
+        }
+
         if super::dependency_queue::cancel_requested() {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = stdout_reader.map(|reader| reader.join());
-            let _ = stderr_reader.map(|reader| reader.join());
-            bail!("Operação cancelada pelo usuário.");
+            if let Some(reader) = stdout_reader { let _ = reader.join(); }
+            if let Some(reader) = stderr_reader { let _ = reader.join(); }
+            let _ = super::dependency_queue::mark_cancelled();
+            bail!("Operação cancelada pelo usuário durante {description}.");
         }
+
         if let Some(status) = child.try_wait()? {
-            let stdout = stdout_reader
-                .and_then(|reader| reader.join().ok())
-                .unwrap_or_default();
-            let stderr = stderr_reader
-                .and_then(|reader| reader.join().ok())
-                .unwrap_or_default();
+            if let Some(reader) = stdout_reader { let _ = reader.join(); }
+            if let Some(reader) = stderr_reader { let _ = reader.join(); }
+            while let Ok((channel, chunk)) = receiver.try_recv() {
+                let line = chunk.trim();
+                if !line.is_empty() {
+                    let _ = super::dependency_queue::report_install_log(channel, line);
+                    diagnostics.push_str(line);
+                    diagnostics.push('\n');
+                }
+            }
+            let _ = super::dependency_queue::report_process_finished();
             if status.success() {
                 return Ok(());
             }
-            let combined = format!("STDERR:\n{}\nSTDOUT:\n{}", stderr.trim(), stdout.trim());
-            let detail: String = combined.chars().rev().take(8000).collect::<String>().chars().rev().collect();
-            bail!("{description} terminou com código de saída {status}. Diagnóstico:\n{detail}");
+            let detail: String = diagnostics.chars().rev().take(8000).collect::<String>().chars().rev().collect();
+            bail!("{description} terminou com código de saída {status}. Diagnóstico:\n{}", if detail.trim().is_empty() { "O instalador terminou sem fornecer saída.".to_owned() } else { detail });
         }
-        thread::sleep(Duration::from_millis(250));
+
+        if last_report.elapsed() >= Duration::from_secs(5) {
+            let source = format!("Executando {description}");
+            let _ = super::dependency_queue::report_process_activity(&source, last_activity.elapsed().as_secs());
+            last_report = Instant::now();
+        }
+
+        match receiver.recv_timeout(Duration::from_millis(250)) {
+            Ok((channel, chunk)) => {
+                let line = chunk.trim();
+                if !line.is_empty() {
+                    let _ = super::dependency_queue::report_install_log(channel, line);
+                    diagnostics.push_str(line);
+                    diagnostics.push('\n');
+                    if diagnostics.len() > 12000 {
+                        let excess = diagnostics.len() - 12000;
+                        diagnostics.drain(..excess);
+                    }
+                    last_activity = Instant::now();
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {}
+        }
     }
 }
 
