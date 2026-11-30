@@ -180,7 +180,7 @@ fn runtime_info(root: &Path) -> Result<(PathBuf, PathBuf, PathBuf)> {
     let runner = PathBuf::from(manifest.get("runner").and_then(Value::as_str).ok_or_else(|| anyhow!("Runtime sem caminho do executor"))?);
     let model = PathBuf::from(manifest.get("model").and_then(Value::as_str).ok_or_else(|| anyhow!("Runtime sem caminho do modelo"))?);
     let python = PathBuf::from(python);
-    // Keep already-installed Shared runtimes in sync with the bundled worker after app updates.
+    // Keep already-installed Nova runtimes in sync with the bundled worker after app updates.
     let source = include_str!("assets/qwen3_tts/voice_runner.py");
     if !runner.is_file() || fs::read_to_string(&runner).ok().as_deref() != Some(source) {
         fs::write(&runner, source).with_context(|| format!("Não foi possível atualizar o executor em {}", runner.display()))?;
