@@ -870,7 +870,7 @@ fn ensure_forced_alignment(root: &Path) -> Result<PathBuf> {
             .with_context(|| format!("Não foi possível preparar {}", runner.display()))?;
     }
 
-    super::dependency_queue::report_install_progress(98, "Validando o runtime compartilhado do WhisperX")?;
+    super::dependency_queue::report_install_progress(98, "Validando o runtime local do WhisperX")?;
     if !interpreter.is_file() || !runner.is_file() || !python_module_exists(&interpreter, "whisperx") {
         bail!("O runtime do WhisperX não passou na validação final. Verifique a instalação do Python e tente novamente.");
     }
