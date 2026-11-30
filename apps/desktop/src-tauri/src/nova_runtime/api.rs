@@ -10,6 +10,7 @@ use std::{
 };
 
 const API_REGISTRY: &str = "registry/apis.json";
+// Keep the credential-store key stable so existing encrypted API keys survive the runtime migration.
 const CREDENTIAL_SERVICE: &str = "JulianoDev.SharedRuntime.Api";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
