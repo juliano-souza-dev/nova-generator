@@ -145,7 +145,7 @@ fn generate_audio_batch(
 
     // Voice profiles and their runtime are owned by Shared Runtime Manager.
     // The Nova project stores only the generated card audio, never a profile copy.
-    let voice = crate::shared_runtime::voice_profile_runtime_for_app(app, voice_id)?;
+    let voice = crate::runtime::voice_profile_runtime_for_app(app, voice_id)?;
     let python = &voice.python;
     let runner = &voice.runner;
     let model = &voice.model;
@@ -681,7 +681,7 @@ pub async fn export_project_materials_package(
         if !cards.iter().any(|card| card.get("status").and_then(Value::as_str) == Some("approved")) {
             return Err("Aprove ao menos um card Anki antes de exportar.".into());
         }
-        let (python, _, _) = crate::shared_runtime::qwen3_tts_paths(&app)?;
+        let (python, _, _) = crate::runtime::qwen3_tts_paths(&app)?;
         let ffmpeg = crate::media::shared_ffmpeg_path(&app)?;
         let parent = path.parent().ok_or("Caminho de exportação inválido.")?;
         fs::create_dir_all(parent).map_err(|e| format!("Não foi possível preparar o destino do pacote: {e}"))?;
