@@ -312,7 +312,7 @@ fn translate_cue_streaming(
     );
 
     // O modelo é escolhido pela política central de tentativas e fallback.
-    // A chave e o endpoint continuam vindo do Shared Runtime (Groq).
+    // A chave e o endpoint continuam vindo do configuração local do provedor Groq.
     let editorial_model = model;
     let mut body = json!({
         "model": editorial_model,
