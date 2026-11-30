@@ -52,7 +52,7 @@ export function useYoutubeImport({ project, setAssets, setBusy, setError, setNot
     setProgress({ projectId: project?.id ?? "", percent: 0, status: "starting" });
     try {
       const cached = await runTrackedTask("download", "Preparando vídeo do YouTube", () => desktopApi.prepareYoutubeCache(youtubeInfo.url, quality));
-      // mediaShared fica fora do escopo padrão do asset:// do Tauri. Autorize somente
+      // biblioteca local de mídia fica fora do escopo padrão do asset:// do Tauri. Autorize somente
       // o arquivo validado pelo backend antes de entregar o caminho ao preview.
       const previewPath = await desktopApi.authorizeYoutubePreview(cached.videoId);
       setYoutubeCache({ ...cached, filePath: previewPath });
