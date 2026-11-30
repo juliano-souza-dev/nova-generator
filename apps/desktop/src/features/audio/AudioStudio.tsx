@@ -5,7 +5,7 @@ import { runTrackedTask } from "../tasks/TaskCenter";
 import "./AudioStudio.css";
 
 type Voice = { id: string; name: string; duration_seconds?: number; model_id?: string };
-type Queue = { status?: string; progress?: number | null; current?: string; logs?: Array<{ channel?: string; message?: string }> };
+type Queue = { status?: string; taskTitle?: string; progress?: number | null; current?: string; logs?: Array<{ channel?: string; message?: string }> };
 type Snapshot = { voices: { default_voice_id?: string | null; voices?: Voice[] }; queue: Queue };
 
 const languages = ["English", "Portuguese", "Spanish", "French", "German", "Italian", "Japanese", "Korean", "Chinese", "Russian"];
@@ -38,10 +38,14 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
 
   useEffect(() => { void refresh(); }, [refresh]);
 
-  async function waitForAudioQueue(report: (message: string, progress?: number | null, log?: string) => void) {
+  async function waitForAudioQueue(report: (message: string, progress?: number | null, log?: string) => void, expectedTitle?: string) {
     let previousLogCount = 0;
     while (true) {
       const queue = await invoke<Queue>("nova_dependency_queue_status");
+      if (expectedTitle && queue.taskTitle !== expectedTitle) {
+        await new Promise(resolve => window.setTimeout(resolve, 200));
+        continue;
+      }
       const logs = queue.logs ?? [];
       for (const entry of logs.slice(previousLogCount)) {
         if (entry.message?.trim()) report(queue.current || "Processando áudio...", queue.progress ?? null, `${entry.channel === "stderr" ? "ERRO" : "LOG"}: ${entry.message.trim()}`);
@@ -108,14 +112,19 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
       await runTrackedTask("voice", mode === "design" ? "Criar perfil Voice Design" : "Clonar perfil de voz", async report => {
         if (mode === "design") {
           if (instruction.trim().length < 10) throw new Error("Descreva a voz com pelo menos 10 caracteres.");
-          await invoke("create_nova_voice_design_profile", { name: name.trim(), instruct: instruction.trim() });
+          await Promise.all([
+            invoke("create_nova_voice_design_profile", { name: name.trim(), instruct: instruction.trim() }),
+            waitForAudioQueue(report, "Criar perfil Voice Design"),
+          ]);
         } else {
           if (!audio) throw new Error("Selecione um áudio de referência.");
           if (!referenceText.trim()) throw new Error("A transcrição do áudio está vazia. Selecione novamente o arquivo de referência.");
           if (audio.size > 100 * 1024 * 1024) throw new Error("O áudio excede o limite de 100 MB.");
-          await invoke("create_nova_voice_profile", { name: name.trim(), filename: audio.name, audioBase64: await fileToBase64(audio), referenceText: referenceText.trim() });
+          await Promise.all([
+            invoke("create_nova_voice_profile", { name: name.trim(), filename: audio.name, audioBase64: await fileToBase64(audio), referenceText: referenceText.trim() }),
+            waitForAudioQueue(report, "Clonar perfil de voz"),
+          ]);
         }
-        await waitForAudioQueue(report);
       });
       setNotice("Perfil de voz criado e disponível na biblioteca.");
       setName(""); setInstruction(""); setReferenceText(""); setAudio(null);
