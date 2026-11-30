@@ -114,7 +114,7 @@ export default function App() {
   }
 
   if (view === "audio") {
-    return <div className="home-shell"><TaskCenter /><AudioStudio onBack={() => setView("home")} /><header className="home-topbar"><div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div></header></div>;
+    return <div className="home-shell"><TaskCenter /><div><AudioStudio onBack={() => setView("home")} /></div><header className="home-topbar"><div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div></header></div>;
   }
 
   if (view === "project" && activeProject?.project_type === "ttk_media" && activeProject.ttk_project_id) {
