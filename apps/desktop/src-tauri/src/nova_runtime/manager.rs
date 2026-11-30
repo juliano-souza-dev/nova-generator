@@ -70,6 +70,40 @@ impl Drop for RegistryLock {
     }
 }
 
+fn migrate_legacy_directory(source: &Path, destination: &Path) -> Result<()> {
+    if !source.exists() {
+        return Ok(());
+    }
+    if !destination.exists() {
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::rename(source, destination).with_context(|| {
+            format!("Could not migrate legacy resources from {} to {}", source.display(), destination.display())
+        })?;
+        return Ok(());
+    }
+    if source.is_dir() && destination.is_dir() {
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            let from = entry.path();
+            let to = destination.join(entry.file_name());
+            if to.exists() {
+                if from.is_dir() && to.is_dir() {
+                    migrate_legacy_directory(&from, &to)?;
+                }
+                // Never overwrite a newer Nova resource with a legacy file.
+            } else {
+                fs::rename(&from, &to).with_context(|| {
+                    format!("Could not migrate resource {} to {}", from.display(), to.display())
+                })?;
+            }
+        }
+        let _ = fs::remove_dir(source);
+    }
+    Ok(())
+}
+
 pub fn root() -> Result<PathBuf> {
     #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA")
@@ -79,7 +113,24 @@ pub fn root() -> Result<PathBuf> {
     #[cfg(not(windows))]
     let base = dirs::data_local_dir().context("Could not determine the local data directory")?;
 
-    Ok(base.join("JulianoDev").join("NovaGenerator").join("Resources"))
+    let vendor_root = base.join("JulianoDev");
+    let legacy_root = vendor_root.join("SharedRuntime");
+    let nova_root = vendor_root.join("NovaGenerator").join("Resources");
+
+    // One-time, non-destructive migration: preserve existing models, voices,
+    // providers, tools, media and queue history when moving to Nova-owned storage.
+    if legacy_root.is_dir() {
+        fs::create_dir_all(&nova_root)?;
+        for name in ["registry", "applications", "cache", "tools", "runtimes", "models", "voices"] {
+            migrate_legacy_directory(&legacy_root.join(name), &nova_root.join(name))?;
+        }
+        migrate_legacy_directory(&legacy_root.join("media-shared"), &nova_root.join("media"))?;
+        if fs::read_dir(&legacy_root)?.next().is_none() {
+            let _ = fs::remove_dir(&legacy_root);
+        }
+    }
+
+    Ok(nova_root)
 }
 
 /// Returns the per-user Hugging Face Hub cache without creating or moving its contents.
