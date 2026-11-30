@@ -5,7 +5,7 @@ use std::{
     ffi::OsStr,
     fs::{self, File},
     io::{Read, Write},
-    process::Stdio,
+    process::{Child, Stdio},
     sync::{mpsc, Mutex},
     thread,
     time::{Duration, Instant},
@@ -136,6 +136,25 @@ fn find_python() -> Option<String> {
     None
 }
 
+fn wait_for_runtime_child(mut child: Child, description: &str) -> Result<std::process::ExitStatus> {
+    let started = Instant::now();
+    let mut last_report = Instant::now();
+    loop {
+        if super::dependency_queue::cancel_requested() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = super::dependency_queue::mark_cancelled();
+            bail!("Preparação do runtime cancelada durante: {description}");
+        }
+        if let Some(status) = child.try_wait().context("Não foi possível acompanhar o processo de preparação do runtime")? { return Ok(status); }
+        if last_report.elapsed() >= Duration::from_secs(5) {
+            let source = format!("Preparando runtime: {description}");
+            let _ = super::dependency_queue::report_process_activity(&source, started.elapsed().as_secs());
+            last_report = Instant::now();
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}
 fn ensure_python() -> Result<String> {
     if let Some(python) = find_python() {
         return Ok(python);
@@ -145,13 +164,14 @@ fn ensure_python() -> Result<String> {
     {
         if command_exists("winget") {
             println!("Compatible Python 3.12 was not found. Installing Python 3.12 through Windows Package Manager...");
-            let status = silent_command("winget")
+            let child = silent_command("winget")
                 .args([
                     "install", "--id", "Python.Python.3.12", "--exact",
                     "--silent", "--accept-package-agreements", "--accept-source-agreements",
                 ])
-                .status()
+                .spawn()
                 .context("Could not start winget to install Python")?;
+            let status = wait_for_runtime_child(child, "instalação do Python 3.12 pelo Windows Package Manager")?;
             if !status.success() {
                 bail!("Python installation through winget failed. Install Python and run registration again.");
             }
@@ -238,11 +258,12 @@ fn ensure_yt_dlp(root: &Path) -> Result<PathBuf> {
 }
 
 fn python_command(python: &str, args: &[&str]) -> Result<()> {
-    let status = if python == "py" {
-        silent_command(python).arg("-3.12").args(args).status()?
+    let child = if python == "py" {
+        silent_command(python).arg("-3.12").args(args).spawn()?
     } else {
-        silent_command(python).args(args).status()?
+        silent_command(python).args(args).spawn()?
     };
+    let status = wait_for_runtime_child(child, "criação do ambiente Python isolado")?;
     if !status.success() {
         bail!("Python 3.12 command failed: {}", args.join(" "));
     }
@@ -288,11 +309,18 @@ fn python_module_exists(python: &Path, module: &str) -> bool {
 }
 
 fn python_script_succeeds(python: &Path, script: &str) -> bool {
-    silent_command(python)
+    let child = match silent_command(python)
         .arg("-c")
         .arg(script)
-        .output()
-        .map(|output| output.status.success())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(_) => return false,
+    };
+    wait_for_runtime_child(child, "validação do interpretador Python")
+        .map(|status| status.success())
         .unwrap_or(false)
 }
 
@@ -546,10 +574,13 @@ pub(crate) fn ensure_runtime_venv(runtime: &Path) -> Result<PathBuf> {
         )
     };
 
+    super::dependency_queue::report_install_progress(8, "Verificando o ambiente Python 3.12 do Qwen3-TTS")?;
     if interpreter.is_file() && is_python_312(&interpreter) {
+        super::dependency_queue::report_install_progress(15, "Ambiente Python 3.12 já disponível")?;
         return Ok(interpreter);
     }
 
+    super::dependency_queue::report_install_progress(10, "Localizando o Python 3.12 para preparar o runtime")?;
     // Resolve a supported base interpreter before touching an existing environment.
     // If Python 3.12 cannot be provisioned, the old venv remains intact for recovery.
     let base_python = ensure_python()?;
@@ -563,9 +594,11 @@ pub(crate) fn ensure_runtime_venv(runtime: &Path) -> Result<PathBuf> {
             .with_context(|| format!("Could not recreate incompatible virtual environment {}", venv.display()))?;
     }
 
+    super::dependency_queue::report_install_progress(18, "Criando o ambiente virtual isolado do Qwen3-TTS")?;
     let venv_path = venv.to_string_lossy().into_owned();
     python_command(&base_python, &["-m", "venv", &venv_path])?;
 
+    super::dependency_queue::report_install_progress(25, "Validando o ambiente Python isolado")?;
     if !interpreter.is_file() || !is_python_312(&interpreter) {
         bail!(
             "The isolated Python 3.12 environment could not be created or validated: {}",
