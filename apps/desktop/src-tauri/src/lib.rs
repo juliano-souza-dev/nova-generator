@@ -1,7 +1,7 @@
 mod media;
 mod media_tools;
 mod alignment;
-mod shared_runtime;
+mod runtime;
 mod nova_runtime;
 #[path = "transcription.rs"] mod nova_transcription;
 #[path = "translation.rs"] mod nova_translation;
