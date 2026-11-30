@@ -11,7 +11,7 @@ O Nova Generator é um monólito desktop modular. A modularização organiza o c
 5. Serviços de aplicação orquestram casos de uso.
 6. Infraestrutura implementa persistência, sistema de arquivos, processos e integrações externas.
 7. Arquivos originais nunca são sobrescritos.
-8. Segredos nunca entram em projetos, configurações próprias da aplicação, logs ou argumentos de processo.
+8. Segredos nunca entram em projetos, configurações versionadas, logs ou argumentos de processo.
 
 ## Direção das dependências
 
@@ -30,24 +30,21 @@ React feature UI -> serviços tipados -> comandos Tauri -> casos de uso -> domí
 
 A estrutura será criada progressivamente. Não criaremos arquivos vazios para simular módulos implementados.
 
-## Shared Runtime Manager
+## Runtime e recursos
 
-O Shared Runtime Manager é a fonte central para dependências de execução, ferramentas, modelos, diretórios globais e configuração de provedores autorizados.
+O Nova Generator é o único proprietário do ambiente de execução da aplicação. Não há Shared Runtime, gerenciador externo ou serviço auxiliar obrigatório.
 
-- O projeto declara dependências em `shared.dependencies` e provedores desejados em `shared.providers`.
-- O Shared provisiona caminhos resolvidos em `shared.resources`, diretórios globais em `shared.directories` e provedores autorizados em `shared.apiProviders`.
-- O vínculo gerado é local, específico da instalação e fica em `shared.config.json`, ignorado pelo Git.
-- O aplicativo lê os caminhos provisionados; nunca codifica o diretório de instalação do Shared nem mantém cópias privadas de recursos gerenciados.
-- O diretório de vídeos originais é sempre `shared.directories.mediaShared`. Recortes de trabalho e dados dos projetos permanecem no diretório próprio do Nova.
-- O SDK Rust oficial `shared-runtime-manager` valida o identificador da aplicação, carrega endpoints/modelos e descriptografa credenciais autorizadas somente no backend nativo.
-- O Shared Runtime Manager não precisa permanecer aberto depois do provisionamento.
-- O Shared é o único proprietário de runtimes Python compartilhados, pacotes, workers, modelos acústicos e caches. Aplicações consumidoras nunca instalam ou copiam esses recursos em suas pastas.
-- Recursos opcionais são declarados em `shared.dependencies` com `required: false`, instalados sob demanda e disponibilizados em `shared.resources` após a sincronização. A declaração `required: true` faz a instalação entrar na fila de registro e sincronização.
-- O Forced Alignment é uma dependência obrigatória do Nova Generator (`required: true`) e será provisionado como recurso compartilhado `forced-alignment`, em ambiente virtual Python próprio dentro do Shared. O caminho resolvido é `shared.resources.forced-alignment`.
-- O Nova Generator deve iniciar e consumir o worker por esse caminho provisionado. O worker mantém modelos carregados por idioma e recebe requisições incrementais por bloco.
-- Ao registrar ou sincronizar o Nova pelo Shared Runtime Manager, o recurso entra automaticamente na fila. A instalação manual continua disponível como recuperação: `srm install forced-alignment --app nova-generator`.
+Responsabilidades do próprio Nova Generator:
 
-O identificador de aplicação deste repositório é `nova-generator`. O vínculo provisionado deve declarar o mesmo identificador em `application.id`.
+- descobrir, instalar, atualizar e remover dependências;
+- resolver caminhos de executáveis e recursos a partir de diretórios pertencentes à aplicação;
+- gerenciar modelos, ambientes Python, workers, caches e bibliotecas;
+- manter configurações e credenciais protegidas no backend nativo;
+- instalar recursos opcionais sob demanda;
+- expor ao frontend somente estados e operações por contratos tipados;
+- centralizar progresso, logs, cancelamento e recuperação de operações longas.
+
+Dependências e modelos não devem ser baixados automaticamente sem uma ação explícita do usuário ou uma política de instalação claramente apresentada pela interface. Recursos de projetos e arquivos originais devem ter ciclo de vida definido pelo módulo proprietário, sem depender de pastas ou serviços de outra aplicação.
 
 ## Contratos de projeto
 
@@ -58,6 +55,7 @@ Mudanças incompatíveis exigem migração explícita. Nunca apagar ou reescreve
 ## Contrato editorial e provedores de IA
 
 A tradução contextual e as predições editoriais usam o contrato versionado 1.3:
+
 - Entrada: `nova-generator-editorial-input/1.3`.
 - Saída: `nova-generator-editorial-suggestions/1.3`.
 - Predições selecionáveis: `word_translations` e `semantic_units`. Unidades semânticas dependem da presença de traduções por palavra.
@@ -71,15 +69,12 @@ A tradução contextual e as predições editoriais usam o contrato versionado 1
 
 O contrato é a fonte das instruções e do formato de resposta, não o provedor. Trocar Groq por IA externa não altera o contrato.
 
+## Vozes e síntese
+
+Perfis de voz, vozes clonadas ou desenhadas, modelos de síntese e áudios gerados pertencem ao Nova Generator. O catálogo de vozes deve ser persistido pela própria aplicação e disponibilizado às áreas que precisem sintetizar áudio, sem acoplamento a projetos específicos.
+
+A síntese deve usar o mecanismo e os recursos instalados no ambiente do Nova Generator. A indisponibilidade de um modelo ou perfil deve ser comunicada explicitamente; não deve haver fallback silencioso para outra voz ou modelo.
+
 ## Regra de modularização
 
 Extrações estruturais não devem alterar comportamento. Mudanças funcionais e refatorações devem ser separadas sempre que possível. Cada módulo precisa de responsabilidade clara, API pública pequena e testes próximos às regras que possui.
-
-## Biblioteca compartilhada de vozes
-
-- O Shared Runtime Manager é o proprietário dos perfis de clonagem Qwen3-TTS Base e publica `shared.voices.default` e `shared.voices.available` no `shared.config.json` de cada aplicativo registrado.
-- Cada entrada disponível contém o identificador, o nome amigável e os caminhos absolutos do perfil, modelo, Python e executor. O Nova Generator nunca copia nem instala esses recursos.
-- A área Materiais lê os nomes disponíveis pelo comando nativo `get_shared_runtime_status` e permite selecionar a voz para a síntese.
-- A síntese nativa resolve o identificador selecionado no catálogo local do Shared, valida os caminhos e chama o executor Base com o perfil correspondente. Não existe fallback silencioso para CustomVoice nem seleção aleatória.
-- Os arquivos WAV sintetizados pertencem ao projeto consumidor e são armazenados na pasta `materials/audio` do asset. O perfil de voz permanece exclusivamente no diretório central do Shared Runtime.
-- Se o catálogo não estiver publicado ou o perfil não estiver preparado, o Nova informa a indisponibilidade e não inicia a síntese.
