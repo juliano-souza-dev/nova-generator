@@ -311,6 +311,7 @@ pub fn create_profile(name: &str, filename: &str, audio_base64: &str, reference_
 
     if super::dependency_queue::cancel_requested() { bail!("Operação cancelada pelo usuário."); }
     let root = root()?;
+    let _ = super::dependency_queue::report_operation_log("Validando os recursos de áudio e o runtime de clonagem");
     let ffmpeg = executable(&root, "ffmpeg")?;
     let ffprobe = executable(&root, "ffprobe")?;
     let (python, runner, model) = runtime_info(&root)?;
@@ -324,6 +325,7 @@ pub fn create_profile(name: &str, filename: &str, audio_base64: &str, reference_
     fs::create_dir_all(&profile)?;
     let source = profile.join(format!("reference.{extension}"));
     fs::write(&source, bytes)?;
+    let _ = super::dependency_queue::report_operation_log("Analisando duração e integridade do áudio de referência");
     let duration_output = silent_command(&ffprobe).args([
         "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1",
     ]).arg(&source).output().context("Não foi possível analisar a duração do áudio")?;
@@ -347,6 +349,7 @@ pub fn create_profile(name: &str, filename: &str, audio_base64: &str, reference_
     if already_normalized {
         fs::copy(&source, &normalized).context("Não foi possível preservar o WAV de referência")?;
     } else {
+        let _ = super::dependency_queue::report_operation_log("Convertendo áudio de referência para WAV mono a 24 kHz");
         let normalize = silent_command(&ffmpeg).args(["-y", "-i"]).arg(&source)
             .args(["-vn", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le"])
             .arg(&normalized).output().context("Não foi possível preparar o áudio de referência")?;
@@ -356,6 +359,7 @@ pub fn create_profile(name: &str, filename: &str, audio_base64: &str, reference_
         }
     }
     if super::dependency_queue::cancel_requested() { let _ = fs::remove_dir_all(&profile); bail!("Operação cancelada pelo usuário."); }
+    let _ = super::dependency_queue::report_operation_log("Preparando a identidade vocal com Qwen3-TTS Base");
     let prepared = match run_worker(&python, &runner, &model, &profile, json!({
         "operation": "prepare_voice",
         "reference_audio": normalized,
@@ -378,6 +382,7 @@ pub fn create_profile(name: &str, filename: &str, audio_base64: &str, reference_
         runtime_path: root.join("runtimes/qwen3-tts-clone").display().to_string(),
         model_path: model.display().to_string(), runner: runner.display().to_string(), python: python.display().to_string(),
     };
+    let _ = super::dependency_queue::report_operation_log("Salvando o novo perfil na biblioteca de vozes");
     let mut registry = read_registry(&root)?;
     registry.schema_version = "1.0".into();
     if registry.default_voice_id.is_none() { registry.default_voice_id = Some(id.clone()); }
@@ -394,6 +399,7 @@ pub fn create_voice_design_profile(name: &str, instruct: &str) -> Result<Value> 
     if name.is_empty() { bail!("Informe um nome para a voz."); }
     if !(10..=800).contains(&instruct.chars().count()) { bail!("A descrição da voz precisa ter entre 10 e 800 caracteres."); }
     let root = root()?;
+    let _ = super::dependency_queue::report_operation_log("Preparando ambiente para Voice Design");
     let runtime = ensure_voice_design_runtime(&root)?;
     let manifest: Value = serde_json::from_slice(&fs::read(runtime.join("runtime.json")).context("Não foi possível carregar o runtime Qwen3-TTS.")?)?;
     let python = PathBuf::from(manifest.get("python").and_then(Value::as_str).ok_or_else(|| anyhow!("Runtime sem Python"))?);
@@ -408,6 +414,7 @@ pub fn create_voice_design_profile(name: &str, instruct: &str) -> Result<Value> 
     let id = format!("{}-{}", if slug.is_empty() { "voice" } else { &slug }, clock.as_millis());
     let profile = root.join("voices").join(&id);
     fs::create_dir_all(&profile)?;
+    let _ = super::dependency_queue::report_operation_log("Gerando a identidade vocal a partir da descrição");
     let prepared = run_worker(&python, &runner, &model, &profile, json!({"operation":"prepare_voice_design","instruct":instruct}))?;
     if prepared.get("status").and_then(Value::as_str) != Some("completed") {
         let _ = fs::remove_dir_all(&profile);
@@ -420,6 +427,7 @@ pub fn create_voice_design_profile(name: &str, instruct: &str) -> Result<Value> 
         runtime_path: runtime.display().to_string(), model_path: model.display().to_string(),
         runner: runner.display().to_string(), python: python.display().to_string(),
     };
+    let _ = super::dependency_queue::report_operation_log("Salvando o perfil Voice Design na biblioteca");
     let mut registry = read_registry(&root)?;
     registry.schema_version = "1.0".into();
     if registry.default_voice_id.is_none() { registry.default_voice_id = Some(id); }
