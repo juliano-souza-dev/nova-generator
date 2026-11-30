@@ -345,7 +345,7 @@ pub(crate) fn resolve_provider_credential(app: &AppHandle, provider_id: &str) ->
 }
 
 #[tauri::command]
-pub fn get_shared_runtime_status(app: AppHandle) -> Result<SharedRuntimeStatus, String> {
+pub fn get_nova_runtime_status(app: AppHandle) -> Result<SharedRuntimeStatus, String> {
     ensure_nova_registration(&app)?;
     let (path, config) = load_config(&app)?;
     let media_shared = config.pointer("/shared/directories/mediaShared")
