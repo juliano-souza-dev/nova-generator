@@ -245,36 +245,14 @@ pub struct SharedRuntimeStatus {
 }
 
 fn config_path(_app: &AppHandle) -> Result<PathBuf, String> {
-    let mut candidates = Vec::<PathBuf>::new();
-
-    if let Some(path) = std::env::var_os("SHARED_RUNTIME_CONFIG")
-        .or_else(|| std::env::var_os("NOVA_GENERATOR_SHARED_CONFIG"))
-    {
-        candidates.push(PathBuf::from(path));
+    let root = shared_runtime_manager::manager::root()
+        .map_err(|error| format!("Não foi possível localizar os recursos locais do Nova: {error:#}"))?;
+    let path = root.join("applications").join(APPLICATION_ID).join("libs.json");
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err("A configuração local do Nova não foi encontrada. Abra o Gerenciador de Recursos e prepare as dependências.".into())
     }
-
-    // Every registered application reads its generated configuration from the
-    // same per-user Shared Runtime environment. The project source folder and
-    // executable location are deliberately not used as configuration stores.
-    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-        candidates.push(
-            PathBuf::from(local_app_data)
-                .join("JulianoDev")
-                .join("SharedRuntime")
-                .join("applications")
-                .join(APPLICATION_ID)
-                .join("libs.json"),
-        );
-    }
-
-    let mut seen = std::collections::HashSet::new();
-    for candidate in candidates {
-        let path = if candidate.is_dir() { candidate.join("libs.json") } else { candidate };
-        if seen.insert(path.clone()) && path.is_file() {
-            return Ok(path);
-        }
-    }
-    Err("O libs.json não foi encontrado. Registre ou sincronize o Nova Generator pelo Nova Generator.".into())
 }
 
 fn load_config(app: &AppHandle) -> Result<(PathBuf, Value), String> {
@@ -289,7 +267,7 @@ fn load_config(app: &AppHandle) -> Result<(PathBuf, Value), String> {
         return Err("A versão do libs.json não é compatível. Atualize o vínculo pelo Nova Generator.".into());
     }
     if config.pointer("/shared/enabled").and_then(Value::as_bool) != Some(true) {
-        return Err("O Shared Runtime está desativado para esta aplicação.".into());
+        return Err("O ambiente local do Nova está desativado para esta aplicação.".into());
     }
     // application.id is project-owned metadata, not the Shared registry key.
     // Shared resources are resolved from this config and API authorization continues
@@ -303,7 +281,7 @@ pub(crate) fn resolve_media_shared_directory(app: &AppHandle) -> Result<PathBuf,
     let (_, config) = load_config(app)?;
     let raw = config.pointer("/shared/directories/mediaShared")
         .and_then(Value::as_str)
-        .ok_or("A biblioteca compartilhada de mídia não foi configurada. Abra Configurações > Biblioteca de dependências e sincronize o ambiente.")?;
+        .ok_or("A biblioteca local de mídia não foi configurada. Abra Configurações > Biblioteca de dependências e sincronize o ambiente.")?;
     let directory = PathBuf::from(raw);
     if !directory.is_absolute() {
         return Err("O caminho da biblioteca compartilhada de mídia precisa ser absoluto.".into());
@@ -347,7 +325,7 @@ fn provider_settings(
     provider_id: &str,
 ) -> Result<shared_runtime_manager::api::ProviderRuntimeConfig, String> {
     shared_runtime_manager::api::get_provider_settings_from_config(path, APPLICATION_ID, provider_id)
-        .map_err(|error| format!("Não foi possível carregar o provedor '{provider_id}' pelo Shared Runtime: {error}"))
+        .map_err(|error| format!("Não foi possível carregar o provedor '{provider_id}' pelo Nova Generator: {error}"))
 }
 
 /// Resolve the centrally authorized provider endpoint and model for native consumers.
@@ -372,7 +350,7 @@ pub fn get_shared_runtime_status(app: AppHandle) -> Result<SharedRuntimeStatus, 
     let (path, config) = load_config(&app)?;
     let media_shared = config.pointer("/shared/directories/mediaShared")
         .and_then(Value::as_str)
-        .ok_or("O Shared Runtime não forneceu shared.directories.mediaShared. Sincronize o vínculo desta aplicação.")?;
+        .ok_or("O Nova Generator não registrou shared.directories.mediaShared. Sincronize o vínculo desta aplicação.")?;
     let media_path = PathBuf::from(media_shared);
     if !media_path.is_absolute() {
         return Err("shared.directories.mediaShared precisa conter um caminho absoluto.".into());
