@@ -54,12 +54,12 @@ fn append_assets(dir: &Path, added: &[MediaAsset]) -> Result<(), String> {
 struct NovaMediaResources { media: PathBuf, ytdlp: PathBuf, app: AppHandle }
 
 fn nova_media_resources(app: &AppHandle) -> Result<NovaMediaResources, String> {
-    let root = crate::shared_runtime_manager::manager::root()
+    let root = crate::nova_runtime::manager::root()
         .map_err(|error| format!("Não foi possível localizar o armazenamento do Nova: {error:#}"))?;
     let media = root.join("media");
     fs::create_dir_all(&media)
         .map_err(|error| format!("Não foi possível preparar a biblioteca local de mídia: {error}"))?;
-    let ytdlp = crate::shared_runtime_manager::dependency_manager::ensure_dependency(&root, "yt-dlp")
+    let ytdlp = crate::nova_runtime::dependency_manager::ensure_dependency(&root, "yt-dlp")
         .map_err(|error| format!("Não foi possível preparar o yt-dlp: {error:#}"))?;
     Ok(NovaMediaResources { media, ytdlp, app: app.clone() })
 }
