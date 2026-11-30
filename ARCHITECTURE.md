@@ -32,7 +32,7 @@ A estrutura será criada progressivamente. Não criaremos arquivos vazios para s
 
 ## Runtime e recursos
 
-O Nova Generator é o único proprietário do ambiente de execução da aplicação. Não há Shared Runtime, gerenciador externo ou serviço auxiliar obrigatório.
+O Nova Generator é o único proprietário do ambiente de execução da aplicação. Modelos, ferramentas, provedores, credenciais e recursos locais são gerenciados pelo próprio aplicativo.
 
 Responsabilidades do próprio Nova Generator:
 
