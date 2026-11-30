@@ -346,7 +346,7 @@ pub async fn align_timeline_clip_cues(
         // Resolve the asset from the integrated TTK media library, not the
         // legacy Nova media registry. The IDs are scoped to the TTK project.
         let source = ttk_project_source(&media, &media_storage, &project_id, &asset_id)?;
-        let (python, runner) = crate::shared_runtime::forced_alignment_paths(&app)?;
+        let (python, runner) = crate::runtime::forced_alignment_paths(&app)?;
         let runner_bytes = fs::read(&runner).map_err(|e| format!("Não foi possível verificar a versão do alinhador: {e}"))?;
         let ffmpeg = crate::media::shared_ffmpeg(&app)?;
         let temp = std::env::temp_dir().join(format!("nova-ttk-clip-alignment-{}", uuid::Uuid::new_v4()));
@@ -414,7 +414,7 @@ pub async fn align_project_subtitles(
             languages[index] = Some(language_code(raw_language)?);
         }
 
-        let (python, runner) = crate::shared_runtime::forced_alignment_paths(&app)?;
+        let (python, runner) = crate::runtime::forced_alignment_paths(&app)?;
         let runner_bytes = fs::read(&runner).map_err(|e| format!("Não foi possível verificar a versão do alinhador: {e}"))?;
         let ffmpeg = crate::media::shared_ffmpeg(&app)?;
         let source = project_source(&app, &project_id, &asset_id)?;
