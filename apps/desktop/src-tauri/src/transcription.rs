@@ -152,6 +152,14 @@ pub async fn nova_transcribe_voice_reference(
             Ok(text)
         })();
         let _ = std::fs::remove_dir_all(&temp);
+        match &result {
+            Ok(_) => {
+                let _ = crate::nova_runtime::dependency_queue::mark_operation_completed("Transcrição da referência vocal concluída");
+            }
+            Err(error) => {
+                let _ = crate::nova_runtime::dependency_queue::set_failure(&format!("{error}"));
+            }
+        }
         result
     })
     .await
