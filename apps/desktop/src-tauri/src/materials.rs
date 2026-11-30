@@ -143,7 +143,7 @@ fn generate_audio_batch(
         normalize_qwen_language(&request.language)?;
     }
 
-    // Voice profiles and their runtime are owned by Shared Runtime Manager.
+    // Voice profiles and their runtime are owned by Nova Generator.
     // The Nova project stores only the generated card audio, never a profile copy.
     let voice = crate::runtime::voice_profile_runtime_for_app(app, voice_id)?;
     let python = &voice.python;
