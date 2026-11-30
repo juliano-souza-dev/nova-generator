@@ -49,7 +49,7 @@ fn extract_audio(ffmpeg:&Path,source:&Path,dest:&Path)->Result<(),String>{
 }
 fn run_python(python:&Path,args:&[&str])->Result<std::process::Output,String>{
  let mut command=crate::process::hidden_command(python);
- crate::shared_runtime_manager::manager::configure_huggingface_command(&mut command).map_err(|e|e.to_string())?;
+ crate::nova_runtime::manager::configure_huggingface_command(&mut command).map_err(|e|e.to_string())?;
  let output=command.args(args).output().map_err(|e|format!("Não foi possível iniciar o ambiente isolado do Faster-Whisper: {e}"))?;
  if !output.status.success(){return Err(format!("Faster-Whisper encerrou com código {:?}: {}",output.status.code(),String::from_utf8_lossy(&output.stderr).chars().take(1200).collect::<String>()))}
  Ok(output)
@@ -68,8 +68,8 @@ with contextlib.redirect_stdout(sys.stderr):
   out.append({'id':'','text':clean(s.text.strip()),'startMs':round(s.start*1000),'endMs':round(s.end*1000),'words':words})
 sys.stdout.buffer.write(b'NOVA_ASR_JSON\n'+json.dumps({'language':clean(info.language or ''),'cues':out},ensure_ascii=True,separators=(',',':')).encode('ascii'))
 "#;
- crate::shared_runtime_manager::dependency_queue::begin_operation();
- let python=crate::shared_runtime_manager::dependency_manager::ensure_faster_whisper_runtime().map_err(|e|format!("Não foi possível preparar automaticamente o mecanismo de transcrição local: {e:#}"))?;
+ crate::nova_runtime::dependency_queue::begin_operation();
+ let python=crate::nova_runtime::dependency_manager::ensure_faster_whisper_runtime().map_err(|e|format!("Não foi possível preparar automaticamente o mecanismo de transcrição local: {e:#}"))?;
  let p=audio.to_string_lossy().into_owned();let output=run_python(&python,&["-c",SCRIPT,model,&p,language.unwrap_or("")])?;
  let marker=b"NOVA_ASR_JSON\n";let at=output.stdout.windows(marker.len()).rposition(|w|w==marker).ok_or("O mecanismo local não retornou o resultado esperado.")?;
  #[derive(Deserialize)]#[serde(rename_all="camelCase")]struct Data{language:Option<String>,cues:Vec<TranscriptCue>}
@@ -78,9 +78,9 @@ sys.stdout.buffer.write(b'NOVA_ASR_JSON\n'+json.dumps({'language':clean(info.lan
  Ok(TranscriptResult{engine:"faster-whisper".into(),model:model.into(),language:data.language,duration_ms:0,cues:data.cues})
 }
 #[tauri::command]
-pub fn nova_check_local_asr()->Result<bool,String>{Ok(crate::shared_runtime_manager::dependency_manager::check_faster_whisper_runtime())}
+pub fn nova_check_local_asr()->Result<bool,String>{Ok(crate::nova_runtime::dependency_manager::check_faster_whisper_runtime())}
 #[tauri::command]
-pub async fn nova_install_local_asr()->Result<String,String>{tauri::async_runtime::spawn_blocking(||crate::shared_runtime_manager::dependency_manager::ensure_faster_whisper_runtime().map(|_|"Faster-Whisper preparado. O modelo será baixado automaticamente na primeira transcrição de cada modelo.".to_string()).map_err(|e|format!("{e:#}"))).await.map_err(|e|e.to_string())?}
+pub async fn nova_install_local_asr()->Result<String,String>{tauri::async_runtime::spawn_blocking(||crate::nova_runtime::dependency_manager::ensure_faster_whisper_runtime().map(|_|"Faster-Whisper preparado. O modelo será baixado automaticamente na primeira transcrição de cada modelo.".to_string()).map_err(|e|format!("{e:#}"))).await.map_err(|e|e.to_string())?}
 #[tauri::command]
 pub async fn nova_transcribe_media(app:AppHandle,project_id:String,asset_id:String,language:Option<String>,local_model:Option<String>)->Result<TranscriptResult,String>{
  let model=local_model.unwrap_or_else(||"small".into());if !["tiny","base","small","medium","large-v3"].contains(&model.as_str()){return Err("Modelo local inválido.".into())}

@@ -1,4 +1,4 @@
-use crate::shared_runtime_manager;
+use crate::nova_runtime;
 use serde::Serialize;
 use serde_json::Value;
 use std::{fs, path::{Path, PathBuf}, sync::atomic::{AtomicBool, Ordering}};
@@ -16,7 +16,7 @@ fn ensure_nova_registration(app: &AppHandle) -> Result<PathBuf, String> {
         fs::write(&example, include_str!("../../../../libs-example.json"))
             .map_err(|e| format!("Não foi possível preparar libs-example.json: {e}"))?;
     }
-    shared_runtime_manager::manager::register_app_at_path(
+    nova_runtime::manager::register_app_at_path(
         APPLICATION_ID,
         "Nova Generator",
         &app_root.to_string_lossy(),
@@ -26,7 +26,7 @@ fn ensure_nova_registration(app: &AppHandle) -> Result<PathBuf, String> {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SharedDependencySummary {
+pub struct NovaDependencySummary {
     pub id: String,
     pub required: bool,
     pub version: Option<String>,
@@ -35,17 +35,17 @@ pub struct SharedDependencySummary {
 }
 
 #[tauri::command]
-pub fn get_shared_settings(app: AppHandle) -> Result<Value, String> {
+pub fn get_nova_settings(app: AppHandle) -> Result<Value, String> {
     ensure_nova_registration(&app)?;
     let example: Value = serde_json::from_str(include_str!("../../../../libs-example.json"))
         .map_err(|e| format!("libs-example.json inválido: {e}"))?;
-    let installed = shared_runtime_manager::manager::resources()
+    let installed = nova_runtime::manager::resources()
         .map_err(|e| format!("Não foi possível listar dependências instaladas: {e:#}"))?;
-    let dependencies: Vec<SharedDependencySummary> = example.pointer("/shared/dependencies")
+    let dependencies: Vec<NovaDependencySummary> = example.pointer("/nova/dependencies")
         .and_then(Value::as_array).into_iter().flatten().filter_map(|entry| {
             let id = entry.get("id")?.as_str()?.to_owned();
             let resource = installed.iter().find(|item| item.id == id);
-            Some(SharedDependencySummary {
+            Some(NovaDependencySummary {
                 id,
                 required: entry.get("required").and_then(Value::as_bool).unwrap_or(true),
                 version: entry.get("version").and_then(Value::as_str).map(str::to_owned),
@@ -53,15 +53,15 @@ pub fn get_shared_settings(app: AppHandle) -> Result<Value, String> {
                 path: resource.map(|item| item.install_path.clone()),
             })
         }).collect();
-    let providers = shared_runtime_manager::api::providers()
+    let providers = nova_runtime::api::providers()
         .map_err(|e| format!("Não foi possível listar provedores de API: {e:#}"))?;
-    let catalog = shared_runtime_manager::api::provider_catalog()
+    let catalog = nova_runtime::api::provider_catalog()
         .map_err(|e| format!("Não foi possível carregar o catálogo de provedores: {e:#}"))?;
-    let voices = shared_runtime_manager::voices::list()
+    let voices = nova_runtime::voices::list()
         .map_err(|e| format!("Não foi possível carregar a biblioteca de vozes: {e:#}"))?;
-    let queue = shared_runtime_manager::dependency_queue::status()
+    let queue = nova_runtime::dependency_queue::status()
         .map_err(|e| format!("Não foi possível consultar a fila de dependências: {e:#}"))?;
-    let root = shared_runtime_manager::manager::root().map_err(|e| e.to_string())?;
+    let root = nova_runtime::manager::root().map_err(|e| e.to_string())?;
     Ok(serde_json::json!({
         "root": root.to_string_lossy(),
         "dependencies": dependencies,
@@ -73,25 +73,25 @@ pub fn get_shared_settings(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub fn synchronize_shared_dependencies(app: AppHandle) -> Result<(), String> {
+pub fn synchronize_nova_dependencies(app: AppHandle) -> Result<(), String> {
     let app_root = ensure_nova_registration(&app)?;
     if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("A sincronização de dependências já está em andamento.".into());
     }
-    if let Err(error) = shared_runtime_manager::dependency_queue::enqueue_application(
+    if let Err(error) = nova_runtime::dependency_queue::enqueue_application(
         APPLICATION_ID,
         &app_root.to_string_lossy(),
     ) {
         DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
         return Err(format!("Não foi possível preparar a sincronização: {error:#}"));
     }
-    shared_runtime_manager::dependency_queue::begin_operation();
+    nova_runtime::dependency_queue::begin_operation();
     std::thread::spawn(|| {
-        if let Err(error) = shared_runtime_manager::dependency_queue::process_queue() {
-            if shared_runtime_manager::dependency_queue::cancel_requested() {
-                let _ = shared_runtime_manager::dependency_queue::mark_cancelled();
+        if let Err(error) = nova_runtime::dependency_queue::process_queue() {
+            if nova_runtime::dependency_queue::cancel_requested() {
+                let _ = nova_runtime::dependency_queue::mark_cancelled();
             } else {
-                let _ = shared_runtime_manager::dependency_queue::set_failure(&format!("{error:#}"));
+                let _ = nova_runtime::dependency_queue::set_failure(&format!("{error:#}"));
             }
         }
         DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
@@ -100,13 +100,13 @@ pub fn synchronize_shared_dependencies(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn shared_dependency_queue_status() -> Result<Value, String> {
-    shared_runtime_manager::dependency_queue::status().map_err(|e| format!("{e:#}"))
+pub fn nova_dependency_queue_status() -> Result<Value, String> {
+    nova_runtime::dependency_queue::status().map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-pub fn cancel_shared_dependency_queue() -> Result<(), String> {
-    let status = shared_runtime_manager::dependency_queue::status()
+pub fn cancel_nova_dependency_queue() -> Result<(), String> {
+    let status = nova_runtime::dependency_queue::status()
         .map_err(|e| format!("Não foi possível consultar o processamento ativo: {e:#}"))?;
     let state = status.get("status").and_then(Value::as_str).unwrap_or("idle");
     let owner_pid = status.get("processId").and_then(Value::as_u64);
@@ -115,30 +115,40 @@ pub fn cancel_shared_dependency_queue() -> Result<(), String> {
     {
         return Err("Não há processamento ativo que possa ser cancelado.".into());
     }
-    shared_runtime_manager::dependency_queue::request_cancel()
+    nova_runtime::dependency_queue::request_cancel()
         .map_err(|e| format!("Não foi possível solicitar o cancelamento: {e:#}"))
 }
 
 #[tauri::command]
-pub fn list_shared_voices() -> Result<Value, String> {
-    shared_runtime_manager::voices::list().map_err(|e| format!("{e:#}"))
+pub fn list_nova_voices() -> Result<Value, String> {
+    nova_runtime::voices::list().map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-pub fn set_shared_default_voice(voice_id: String) -> Result<(), String> {
-    shared_runtime_manager::voices::set_default(&voice_id).map_err(|e| format!("{e:#}"))
+pub fn set_nova_default_voice(voice_id: String) -> Result<(), String> {
+    nova_runtime::voices::set_default(&voice_id).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-pub fn create_shared_voice_profile(name: String, filename: String, audio_base64: String, reference_text: String) -> Result<(), String> {
+pub fn preview_nova_voice(voice_id: String, text: String, language: String) -> Result<String, String> {
+    if text.trim().is_empty() { return Err("Digite um texto para gerar a prévia.".into()); }
+    if text.chars().count() > 3000 { return Err("O texto da prévia deve ter no máximo 3.000 caracteres.".into()); }
+    if !matches!(language.as_str(), "English" | "Portuguese" | "Spanish" | "French" | "German" | "Italian" | "Japanese" | "Korean" | "Chinese" | "Russian") {
+        return Err("Idioma de síntese inválido.".into());
+    }
+    nova_runtime::voices::preview(&voice_id, text.trim(), &language).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn create_nova_voice_profile(name: String, filename: String, audio_base64: String, reference_text: String) -> Result<(), String> {
     if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Já existe uma operação do ambiente em andamento.".into());
     }
-    shared_runtime_manager::dependency_queue::begin_operation();
+    nova_runtime::dependency_queue::begin_operation();
     std::thread::spawn(move || {
-        let result = shared_runtime_manager::voices::create_profile(&name, &filename, &audio_base64, &reference_text);
+        let result = nova_runtime::voices::create_profile(&name, &filename, &audio_base64, &reference_text);
         if let Err(error) = result {
-            let _ = shared_runtime_manager::dependency_queue::set_failure(&format!("{error:#}"));
+            let _ = nova_runtime::dependency_queue::set_failure(&format!("{error:#}"));
         }
         DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
     });
@@ -146,15 +156,15 @@ pub fn create_shared_voice_profile(name: String, filename: String, audio_base64:
 }
 
 #[tauri::command]
-pub fn create_shared_voice_design_profile(name: String, instruct: String) -> Result<(), String> {
+pub fn create_nova_voice_design_profile(name: String, instruct: String) -> Result<(), String> {
     if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Já existe uma operação do ambiente em andamento.".into());
     }
-    shared_runtime_manager::dependency_queue::begin_operation();
+    nova_runtime::dependency_queue::begin_operation();
     std::thread::spawn(move || {
-        let result = shared_runtime_manager::voices::create_voice_design_profile(&name, &instruct);
+        let result = nova_runtime::voices::create_voice_design_profile(&name, &instruct);
         if let Err(error) = result {
-            let _ = shared_runtime_manager::dependency_queue::set_failure(&format!("{error:#}"));
+            let _ = nova_runtime::dependency_queue::set_failure(&format!("{error:#}"));
         }
         DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
     });
@@ -162,44 +172,44 @@ pub fn create_shared_voice_design_profile(name: String, instruct: String) -> Res
 }
 
 #[tauri::command]
-pub fn shared_provider_catalog() -> Result<Value, String> {
-    shared_runtime_manager::api::provider_catalog().map_err(|e| format!("{e:#}"))
+pub fn nova_provider_catalog() -> Result<Value, String> {
+    nova_runtime::api::provider_catalog().map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-pub fn shared_api_providers() -> Result<Vec<shared_runtime_manager::api::ProviderInfo>, String> {
-    shared_runtime_manager::api::providers().map_err(|e| format!("{e:#}"))
+pub fn nova_api_providers() -> Result<Vec<nova_runtime::api::ProviderInfo>, String> {
+    nova_runtime::api::providers().map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-pub fn save_shared_api_provider(provider: String, name: String, endpoint: String, model: String) -> Result<(), String> {
-    shared_runtime_manager::api::add(&provider, &name, &endpoint, &model).map_err(|e| format!("{e:#}"))
+pub fn save_nova_api_provider(provider: String, name: String, endpoint: String, model: String) -> Result<(), String> {
+    nova_runtime::api::add(&provider, &name, &endpoint, &model).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-pub fn save_shared_api_key(provider: String, secret: String) -> Result<(), String> {
-    shared_runtime_manager::api::set_key(&provider, &secret).map_err(|e| format!("{e:#}"))
+pub fn save_nova_api_key(provider: String, secret: String) -> Result<(), String> {
+    nova_runtime::api::set_key(&provider, &secret).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-pub fn authorize_shared_api_provider(provider: String) -> Result<(), String> {
-    shared_runtime_manager::api::authorize(&provider, APPLICATION_ID).map_err(|e| format!("{e:#}"))
+pub fn authorize_nova_api_provider(provider: String) -> Result<(), String> {
+    nova_runtime::api::authorize(&provider, APPLICATION_ID).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-pub fn revoke_shared_api_provider(provider: String) -> Result<(), String> {
-    shared_runtime_manager::api::revoke(&provider, APPLICATION_ID).map_err(|e| format!("{e:#}"))
+pub fn revoke_nova_api_provider(provider: String) -> Result<(), String> {
+    nova_runtime::api::revoke(&provider, APPLICATION_ID).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-pub fn shared_available_api_models(provider: String) -> Result<Vec<String>, String> {
-    shared_runtime_manager::api::available_models(&provider).map_err(|e| format!("{e:#}"))
+pub fn nova_available_api_models(provider: String) -> Result<Vec<String>, String> {
+    nova_runtime::api::available_models(&provider).map_err(|e| format!("{e:#}"))
 }
 
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SharedVoiceSummary {
+pub struct NovaVoiceSummary {
     pub id: String,
     pub name: String,
     pub mode: String,
@@ -218,7 +228,7 @@ pub(crate) struct VoiceProfileRuntime {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SharedProviderSummary {
+pub struct NovaProviderSummary {
     pub id: String,
     pub name: String,
     pub endpoint: String,
@@ -227,11 +237,11 @@ pub struct SharedProviderSummary {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SharedRuntimeStatus {
+pub struct NovaRuntimeStatus {
     pub configured: bool,
     pub application_id: String,
-    pub media_shared_path: String,
-    pub media_shared_ready: bool,
+    pub media_path: String,
+    pub media_ready: bool,
     pub forced_alignment_path: Option<String>,
     pub forced_alignment_python_path: Option<String>,
     pub forced_alignment_runner_path: Option<String>,
@@ -239,48 +249,26 @@ pub struct SharedRuntimeStatus {
     pub qwen3_tts_path: Option<String>,
     pub qwen3_tts_ready: bool,
     pub default_voice_id: Option<String>,
-    pub voices: Vec<SharedVoiceSummary>,
+    pub voices: Vec<NovaVoiceSummary>,
     pub voice_cloning_ready: bool,
-    pub providers: Vec<SharedProviderSummary>,
+    pub providers: Vec<NovaProviderSummary>,
 }
 
 fn config_path(_app: &AppHandle) -> Result<PathBuf, String> {
-    let mut candidates = Vec::<PathBuf>::new();
-
-    if let Some(path) = std::env::var_os("SHARED_RUNTIME_CONFIG")
-        .or_else(|| std::env::var_os("NOVA_GENERATOR_SHARED_CONFIG"))
-    {
-        candidates.push(PathBuf::from(path));
+    let root = nova_runtime::manager::root()
+        .map_err(|error| format!("Não foi possível localizar os recursos locais do Nova: {error:#}"))?;
+    let path = root.join("applications").join(APPLICATION_ID).join("libs.json");
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err("A configuração local do Nova não foi encontrada. Abra o Gerenciador de Recursos e prepare as dependências.".into())
     }
-
-    // Every registered application reads its generated configuration from the
-    // same per-user Shared Runtime environment. The project source folder and
-    // executable location are deliberately not used as configuration stores.
-    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-        candidates.push(
-            PathBuf::from(local_app_data)
-                .join("JulianoDev")
-                .join("SharedRuntime")
-                .join("applications")
-                .join(APPLICATION_ID)
-                .join("libs.json"),
-        );
-    }
-
-    let mut seen = std::collections::HashSet::new();
-    for candidate in candidates {
-        let path = if candidate.is_dir() { candidate.join("libs.json") } else { candidate };
-        if seen.insert(path.clone()) && path.is_file() {
-            return Ok(path);
-        }
-    }
-    Err("O libs.json não foi encontrado. Registre ou sincronize o Nova Generator pelo Nova Generator.".into())
 }
 
 fn load_config(app: &AppHandle) -> Result<(PathBuf, Value), String> {
     let path = config_path(app)?;
     let bytes = std::fs::read(&path).map_err(|error| {
-        format!("Não foi possível ler o vínculo Shared Runtime em {}: {error}", path.display())
+        format!("Não foi possível ler o vínculo Nova Generator em {}: {error}", path.display())
     })?;
     let config: Value = serde_json::from_slice(&bytes)
         .map_err(|error| format!("libs.json inválido: {error}"))?;
@@ -288,32 +276,32 @@ fn load_config(app: &AppHandle) -> Result<(PathBuf, Value), String> {
     if config.get("schemaVersion").and_then(Value::as_str) != Some("1.0") {
         return Err("A versão do libs.json não é compatível. Atualize o vínculo pelo Nova Generator.".into());
     }
-    if config.pointer("/shared/enabled").and_then(Value::as_bool) != Some(true) {
-        return Err("O Shared Runtime está desativado para esta aplicação.".into());
+    if config.pointer("/nova/enabled").and_then(Value::as_bool) != Some(true) {
+        return Err("O ambiente local do Nova está desativado para esta aplicação.".into());
     }
-    // application.id is project-owned metadata, not the Shared registry key.
-    // Shared resources are resolved from this config and API authorization continues
-    // to use APPLICATION_ID (the ID used when registering this app in Shared).
+    // application.id is project-owned metadata, not the Nova registry key.
+    // Nova resources are resolved from this config and API authorization continues
+    // to use APPLICATION_ID (the ID used when registering this app in Nova).
     Ok((path, config))
 }
 
-/// Resolves the media cache directory from the Nova application's integrated Shared Runtime config.
-pub(crate) fn resolve_media_shared_directory(app: &AppHandle) -> Result<PathBuf, String> {
+/// Resolves the media cache directory from the Nova application's integrated Nova Generator config.
+pub(crate) fn resolve_media_nova_directory(app: &AppHandle) -> Result<PathBuf, String> {
     ensure_nova_registration(app)?;
     let (_, config) = load_config(app)?;
-    let raw = config.pointer("/shared/directories/mediaShared")
+    let raw = config.pointer("/nova/directories/media")
         .and_then(Value::as_str)
-        .ok_or("A biblioteca compartilhada de mídia não foi configurada. Abra Configurações > Biblioteca de dependências e sincronize o ambiente.")?;
+        .ok_or("A biblioteca local de mídia não foi configurada. Abra Configurações > Biblioteca de dependências e sincronize o ambiente.")?;
     let directory = PathBuf::from(raw);
     if !directory.is_absolute() {
-        return Err("O caminho da biblioteca compartilhada de mídia precisa ser absoluto.".into());
+        return Err("O caminho da biblioteca local de mídia precisa ser absoluto.".into());
     }
     fs::create_dir_all(&directory)
-        .map_err(|error| format!("Não foi possível preparar a biblioteca compartilhada de mídia: {error}"))?;
+        .map_err(|error| format!("Não foi possível preparar a biblioteca local de mídia: {error}"))?;
     Ok(directory)
 }
 
-/// Resolve um executável pelo caminho registrado no libs.json do Shared Runtime.
+/// Resolve um executável pelo caminho registrado no libs.json do Nova Generator.
 pub(crate) fn resolve_media_tool(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
     ensure_nova_registration(app)?;
     let (_, config) = load_config(app)?;
@@ -321,8 +309,8 @@ pub(crate) fn resolve_media_tool(app: &AppHandle, id: &str) -> Result<PathBuf, S
 }
 
 fn resolve_media_tool_from_config(config: &Value, id: &str) -> Result<PathBuf, String> {
-    let raw = config.pointer(&format!("/shared/resolvedDependencies/{id}"))
-        .or_else(|| config.pointer(&format!("/shared/resources/{id}")))
+    let raw = config.pointer(&format!("/nova/resolvedDependencies/{id}"))
+        .or_else(|| config.pointer(&format!("/nova/resources/{id}")))
         .and_then(Value::as_str)
         .ok_or_else(|| format!("A dependência '{id}' ainda não foi instalada. Acesse Configurações > Biblioteca de dependências e sincronize o ambiente."))?;
     let path = PathBuf::from(raw);
@@ -345,16 +333,16 @@ fn resolve_media_tool_from_config(config: &Value, id: &str) -> Result<PathBuf, S
 fn provider_settings(
     path: &Path,
     provider_id: &str,
-) -> Result<shared_runtime_manager::api::ProviderRuntimeConfig, String> {
-    shared_runtime_manager::api::get_provider_settings_from_config(path, APPLICATION_ID, provider_id)
-        .map_err(|error| format!("Não foi possível carregar o provedor '{provider_id}' pelo Shared Runtime: {error}"))
+) -> Result<nova_runtime::api::ProviderRuntimeConfig, String> {
+    nova_runtime::api::get_provider_settings_from_config(path, APPLICATION_ID, provider_id)
+        .map_err(|error| format!("Não foi possível carregar o provedor '{provider_id}' pelo Nova Generator: {error}"))
 }
 
 /// Resolve the centrally authorized provider endpoint and model for native consumers.
 pub(crate) fn resolve_provider_settings(
     app: &AppHandle,
     provider_id: &str,
-) -> Result<shared_runtime_manager::api::ProviderRuntimeConfig, String> {
+) -> Result<nova_runtime::api::ProviderRuntimeConfig, String> {
     let (path, _) = load_config(app)?;
     provider_settings(&path, provider_id)
 }
@@ -362,28 +350,28 @@ pub(crate) fn resolve_provider_settings(
 /// Decrypts a provider credential only inside the native backend. Never expose this value to React.
 pub(crate) fn resolve_provider_credential(app: &AppHandle, provider_id: &str) -> Result<String, String> {
     let (path, _) = load_config(app)?;
-    shared_runtime_manager::api::get_provider_credential_from_config(&path, APPLICATION_ID, provider_id)
-        .map_err(|error| format!("Não foi possível descriptografar a credencial de '{provider_id}' pelo Shared Runtime: {error}"))
+    nova_runtime::api::get_provider_credential_from_config(&path, APPLICATION_ID, provider_id)
+        .map_err(|error| format!("Não foi possível descriptografar a credencial de '{provider_id}' pelo Nova Generator: {error}"))
 }
 
 #[tauri::command]
-pub fn get_shared_runtime_status(app: AppHandle) -> Result<SharedRuntimeStatus, String> {
+pub fn get_nova_runtime_status(app: AppHandle) -> Result<NovaRuntimeStatus, String> {
     ensure_nova_registration(&app)?;
     let (path, config) = load_config(&app)?;
-    let media_shared = config.pointer("/shared/directories/mediaShared")
+    let media_nova = config.pointer("/nova/directories/media")
         .and_then(Value::as_str)
-        .ok_or("O Shared Runtime não forneceu shared.directories.mediaShared. Sincronize o vínculo desta aplicação.")?;
-    let media_path = PathBuf::from(media_shared);
+        .ok_or("O Nova Generator não registrou nova.directories.media. Sincronize o vínculo desta aplicação.")?;
+    let media_path = PathBuf::from(media_nova);
     if !media_path.is_absolute() {
-        return Err("shared.directories.mediaShared precisa conter um caminho absoluto.".into());
+        return Err("nova.directories.media precisa conter um caminho absoluto.".into());
     }
 
-    let alignment_runtime = config.pointer("/shared/resources/forced-alignment")
-        .or_else(|| config.pointer("/shared/resolvedDependencies/forced-alignment"))
+    let alignment_runtime = config.pointer("/nova/resources/forced-alignment")
+        .or_else(|| config.pointer("/nova/resolvedDependencies/forced-alignment"))
         .and_then(Value::as_str).map(PathBuf::from);
     if let Some(runtime) = alignment_runtime.as_ref() {
         if !runtime.is_absolute() {
-            return Err("shared.resources.forced-alignment precisa conter um caminho absoluto.".into());
+            return Err("nova.resources.forced-alignment precisa conter um caminho absoluto.".into());
         }
     }
     let alignment_python = alignment_runtime.as_ref().map(|runtime| {
@@ -394,8 +382,8 @@ pub fn get_shared_runtime_status(app: AppHandle) -> Result<SharedRuntimeStatus, 
     let alignment_ready = alignment_python.as_ref().is_some_and(|python| python.is_file())
         && alignment_runner.as_ref().is_some_and(|runner| runner.is_file());
 
-    let qwen_runtime = config.pointer("/shared/resources/qwen3-tts")
-        .or_else(|| config.pointer("/shared/resolvedDependencies/qwen3-tts"))
+    let qwen_runtime = config.pointer("/nova/resources/qwen3-tts")
+        .or_else(|| config.pointer("/nova/resolvedDependencies/qwen3-tts"))
         .and_then(Value::as_str).map(PathBuf::from);
     let qwen3_tts_ready = qwen_runtime.as_ref().is_some_and(|runtime| {
         let python = if cfg!(windows) { runtime.join("venv").join("Scripts").join("python.exe") } else { runtime.join("venv").join("bin").join("python") };
@@ -407,20 +395,20 @@ pub fn get_shared_runtime_status(app: AppHandle) -> Result<SharedRuntimeStatus, 
 
     let (configured_default_voice_id, configured_voices) = voice_profiles_from_config(&config)?;
     // Only expose profiles whose executor, model and prepared prompt are present.
-    let voices: Vec<SharedVoiceSummary> = configured_voices.into_iter()
+    let voices: Vec<NovaVoiceSummary> = configured_voices.into_iter()
         .filter_map(|voice| {
             let runtime = voice_profile_runtime(&config, &voice.id).ok()?;
-            Some(SharedVoiceSummary { mode: runtime.mode, ..voice })
+            Some(NovaVoiceSummary { mode: runtime.mode, ..voice })
         })
         .collect();
     let default_voice_id = configured_default_voice_id
         .filter(|id| voices.iter().any(|voice| &voice.id == id));
     let voice_cloning_ready = !voices.is_empty();
 
-    let providers = shared_runtime_manager::api::get_authorized_providers_from_config(&path, APPLICATION_ID)
-        .map_err(|error| format!("Não foi possível ler os provedores autorizados pelo Shared Runtime: {error}"))?
+    let providers = nova_runtime::api::get_authorized_providers_from_config(&path, APPLICATION_ID)
+        .map_err(|error| format!("Não foi possível ler os provedores autorizados pelo Nova Generator: {error}"))?
         .into_iter()
-        .map(|provider| SharedProviderSummary {
+        .map(|provider| NovaProviderSummary {
             id: provider.id,
             name: provider.name,
             endpoint: provider.endpoint,
@@ -428,11 +416,11 @@ pub fn get_shared_runtime_status(app: AppHandle) -> Result<SharedRuntimeStatus, 
         })
         .collect();
 
-    Ok(SharedRuntimeStatus {
+    Ok(NovaRuntimeStatus {
         configured: true,
         application_id: APPLICATION_ID.into(),
-        media_shared_ready: media_path.is_dir(),
-        media_shared_path: media_path.to_string_lossy().into_owned(),
+        media_ready: media_path.is_dir(),
+        media_path: media_path.to_string_lossy().into_owned(),
         forced_alignment_path: alignment_runtime.map(|value| value.to_string_lossy().into_owned()),
         forced_alignment_python_path: alignment_python.map(|value| value.to_string_lossy().into_owned()),
         forced_alignment_runner_path: alignment_runner.map(|value| value.to_string_lossy().into_owned()),
@@ -448,16 +436,16 @@ pub fn get_shared_runtime_status(app: AppHandle) -> Result<SharedRuntimeStatus, 
 
 
 
-/// Read voice names and the default selection from the Shared-owned voice catalog.
-fn voice_profiles_from_config(config: &Value) -> Result<(Option<String>, Vec<SharedVoiceSummary>), String> {
-    let Some(voices) = config.pointer("/shared/voices") else {
-        // Older Shared installations may not have published the voice catalog yet.
+/// Read voice names and the default selection from the Nova-owned voice catalog.
+fn voice_profiles_from_config(config: &Value) -> Result<(Option<String>, Vec<NovaVoiceSummary>), String> {
+    let Some(voices) = config.pointer("/nova/voices") else {
+        // Older Nova installations may not have published the voice catalog yet.
         // Keep existing media/alignment features available and expose an empty list.
         return Ok((None, Vec::new()));
     };
     let default_voice_id = voices.get("default").and_then(Value::as_str).map(str::to_owned);
     let entries = voices.get("available").and_then(Value::as_array)
-        .ok_or("O catálogo shared.voices.available está ausente ou inválido.")?;
+        .ok_or("O catálogo nova.voices.available está ausente ou inválido.")?;
     let mut available = Vec::with_capacity(entries.len());
     let mut seen = std::collections::HashSet::new();
     for entry in entries {
@@ -471,21 +459,21 @@ fn voice_profiles_from_config(config: &Value) -> Result<(Option<String>, Vec<Sha
         } else {
             "voice_clone"
         };
-        available.push(SharedVoiceSummary { id: id.to_owned(), name: name.to_owned(), mode: mode.into() });
+        available.push(NovaVoiceSummary { id: id.to_owned(), name: name.to_owned(), mode: mode.into() });
     }
     if default_voice_id.as_ref().is_some_and(|id| !seen.contains(id)) {
-        return Err("A voz padrão informada pelo Shared não existe no catálogo disponível.".into());
+        return Err("A voz padrão informada pelo Nova não existe no catálogo disponível.".into());
     }
     Ok((default_voice_id, available))
 }
 
 fn voice_profile_runtime(config: &Value, voice_id: &str) -> Result<VoiceProfileRuntime, String> {
     if voice_id.trim().is_empty() {
-        return Err("Selecione uma voz da Biblioteca do Shared Runtime.".into());
+        return Err("Selecione uma voz da Biblioteca do Nova Generator.".into());
     }
     let (_, available) = voice_profiles_from_config(config)?;
-    let entries = config.pointer("/shared/voices/available").and_then(Value::as_array)
-        .ok_or("O catálogo de vozes do Shared está indisponível.")?;
+    let entries = config.pointer("/nova/voices/available").and_then(Value::as_array)
+        .ok_or("O catálogo de vozes do Nova está indisponível.")?;
     let entry = entries.iter().find(|entry| entry.get("id").and_then(Value::as_str) == Some(voice_id))
         .ok_or_else(|| format!("A voz '{voice_id}' não está disponível neste computador. Atualize a Biblioteca de vozes no Nova Generator."))?;
     let name = available.iter().find(|voice| voice.id == voice_id).map(|voice| voice.name.clone())
@@ -544,12 +532,12 @@ pub(crate) fn voice_profile_paths(app: &AppHandle, voice_id: &str) -> Result<(Pa
 /// Resolve the isolated Qwen3-TTS runtime provisioned and owned by Nova Generator.
 pub(crate) fn qwen3_tts_paths(app: &AppHandle) -> Result<(PathBuf, PathBuf, PathBuf), String> {
     let (_, config) = load_config(app)?;
-    let raw = config.pointer("/shared/resources/qwen3-tts")
-        .or_else(|| config.pointer("/shared/resolvedDependencies/qwen3-tts"))
+    let raw = config.pointer("/nova/resources/qwen3-tts")
+        .or_else(|| config.pointer("/nova/resolvedDependencies/qwen3-tts"))
         .and_then(Value::as_str)
         .ok_or("O Qwen3-TTS não está instalado ou vinculado no Nova Generator. Sincronize o Nova Generator e instale a dependência 'qwen3-tts'.")?;
     let runtime = PathBuf::from(raw);
-    if !runtime.is_absolute() { return Err("O caminho do Qwen3-TTS no Shared Runtime precisa ser absoluto.".into()); }
+    if !runtime.is_absolute() { return Err("O caminho do Qwen3-TTS no Nova Generator precisa ser absoluto.".into()); }
     let python = if cfg!(windows) { runtime.join("venv").join("Scripts").join("python.exe") } else { runtime.join("venv").join("bin").join("python") };
     let runner = runtime.join("runner.py");
     let manifest_path = runtime.join("runtime.json");
@@ -566,13 +554,13 @@ pub(crate) fn qwen3_tts_paths(app: &AppHandle) -> Result<(PathBuf, PathBuf, Path
 /// Resolve the isolated WhisperX runtime provisioned and owned by Nova Generator.
 pub(crate) fn forced_alignment_paths(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
     let (_, config) = load_config(app)?;
-    let runtime = config.pointer("/shared/resources/forced-alignment")
-        .or_else(|| config.pointer("/shared/resolvedDependencies/forced-alignment"))
+    let runtime = config.pointer("/nova/resources/forced-alignment")
+        .or_else(|| config.pointer("/nova/resolvedDependencies/forced-alignment"))
         .and_then(Value::as_str)
         .ok_or("O WhisperX não está instalado ou vinculado no Nova Generator. Instale o recurso 'forced-alignment' e sincronize o Nova Generator.")?;
     let runtime = PathBuf::from(runtime);
     if !runtime.is_absolute() {
-        return Err("O caminho do WhisperX no Shared Runtime precisa ser absoluto.".into());
+        return Err("O caminho do WhisperX no Nova Generator precisa ser absoluto.".into());
     }
     let python = if cfg!(windows) {
         runtime.join("venv").join("Scripts").join("python.exe")

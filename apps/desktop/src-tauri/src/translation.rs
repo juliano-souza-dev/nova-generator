@@ -312,7 +312,7 @@ fn translate_cue_streaming(
     );
 
     // O modelo é escolhido pela política central de tentativas e fallback.
-    // A chave e o endpoint continuam vindo do Shared Runtime (Groq).
+    // A chave e o endpoint continuam vindo do configuração local do provedor Groq.
     let editorial_model = model;
     let mut body = json!({
         "model": editorial_model,
@@ -651,8 +651,8 @@ pub async fn translate_project_subtitles(
     let app2 = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _ = translation_file(&app2, &project_id, &asset_id)?;
-        let cfg = crate::shared_runtime::resolve_provider_settings(&app2, "groq")?;
-        let key = crate::shared_runtime::resolve_provider_credential(&app2, "groq")?;
+        let cfg = crate::runtime::resolve_provider_settings(&app2, "groq")?;
+        let key = crate::runtime::resolve_provider_credential(&app2, "groq")?;
         let endpoint = format!("{}/chat/completions", cfg.endpoint.trim_end_matches('/'));
         let full_input = crate::translation_contract::build_editorial_input(
             &project_id, &asset_id, &ordered, include_word_translations, include_semantic_units

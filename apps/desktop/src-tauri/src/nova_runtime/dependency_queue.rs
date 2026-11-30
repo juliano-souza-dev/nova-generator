@@ -74,10 +74,10 @@ fn read_json(path: &Path) -> Result<Value> {
 }
 fn dependencies_for(config: &Value) -> Vec<String> {
     let top = config.get("dependencies").and_then(Value::as_array);
-    let shared = config.pointer("/shared/dependencies").and_then(Value::as_array);
-    let declared_count = top.map(|items| items.len()).unwrap_or(0) + shared.map(|items| items.len()).unwrap_or(0);
+    let nova = config.pointer("/nova/dependencies").and_then(Value::as_array);
+    let declared_count = top.map(|items| items.len()).unwrap_or(0) + nova.map(|items| items.len()).unwrap_or(0);
     let mut ids = BTreeSet::new();
-    for value in top.into_iter().flatten().chain(shared.into_iter().flatten()) {
+    for value in top.into_iter().flatten().chain(nova.into_iter().flatten()) {
         if value.get("required").and_then(Value::as_bool).unwrap_or(true) {
             if let Some(id) = value.get("id").and_then(Value::as_str) { ids.insert(id.to_owned()); }
         }
@@ -95,25 +95,25 @@ pub(crate) fn merge_example_dependencies(installation_path: &str, config: &mut V
     let project_root = PathBuf::from(installation_path);
     let Some(example_path) = [
         project_root.join("libs-example.json"),
-        project_root.join("shared-example.config.json"),
-        project_root.join("shared.config.example.json"),
+        project_root.join("nova-example.config.json"),
+        project_root.join("nova.config.example.json"),
     ].into_iter().find(|path| path.is_file()) else {
         return Ok(());
     };
     let example: Value = serde_json::from_slice(&fs::read(&example_path)
         .with_context(|| format!("Could not read {}", example_path.display()))?)
         .with_context(|| format!("{} contains invalid JSON", example_path.display()))?;
-    let Some(template_dependencies) = example.pointer("/shared/dependencies").and_then(Value::as_array) else {
+    let Some(template_dependencies) = example.pointer("/nova/dependencies").and_then(Value::as_array) else {
         return Ok(());
     };
 
-    if !config.get("shared").is_some_and(Value::is_object) {
-        config["shared"] = json!({});
+    if !config.get("nova").is_some_and(Value::is_object) {
+        config["nova"] = json!({});
     }
-    if !config.pointer("/shared/dependencies").is_some_and(Value::is_array) {
-        config["shared"]["dependencies"] = json!([]);
+    if !config.pointer("/nova/dependencies").is_some_and(Value::is_array) {
+        config["nova"]["dependencies"] = json!([]);
     }
-    let current = config["shared"]["dependencies"].as_array_mut()
+    let current = config["nova"]["dependencies"].as_array_mut()
         .expect("dependencies array was initialized above");
 
     for template in template_dependencies {
@@ -144,7 +144,7 @@ pub fn enqueue_application(app_id: &str, installation_path: &str) -> Result<()> 
     merge_example_dependencies(installation_path, &mut config)?;
     let dependencies = dependencies_for(&config);
     // Keep the root compatibility list limited to auto-installed requirements,
-    // but preserve the full application-owned shared.dependencies declarations,
+    // but preserve the full application-owned nova.dependencies declarations,
     // including optional resources that can be installed explicitly later.
     config["dependencies"] = Value::Array(dependencies.iter().map(|id| json!({"id":id,"required":true})).collect());
     let data_root = PathBuf::from(installation_path).join("data");
@@ -170,7 +170,7 @@ pub fn enqueue_application(app_id: &str, installation_path: &str) -> Result<()> 
     Ok(())
 }
 
-/// Installs each shared dependency once, records individual outcomes, then refreshes
+/// Installs each Nova dependency once, records individual outcomes, then refreshes
 /// every registered project's config with the paths for dependencies it declares.
 pub fn process_queue() -> Result<()> {
     let _guard = QUEUE_LOCK.lock().map_err(|_| anyhow::anyhow!("Dependency queue is busy"))?;
@@ -258,7 +258,7 @@ fn refresh_registered_configs(root: &Path, resolved: &Value) -> Result<()> {
     for (app_id, app) in applications {
         let installation = app.get("installation_path").and_then(Value::as_str).unwrap_or("");
         if installation.is_empty() { continue; }
-        let config_path = root.join("applications").join(&app_id).join("shared.config.json");
+        let config_path = root.join("applications").join(&app_id).join("nova.config.json");
         if !config_path.is_file() { continue; }
         let mut config: Value = match serde_json::from_slice::<Value>(&fs::read(&config_path)?) {
             Ok(value) if value.is_object() => value,
@@ -272,14 +272,14 @@ fn refresh_registered_configs(root: &Path, resolved: &Value) -> Result<()> {
             }
         }
         let resolved_count = app_resolved.len();
-        let mut shared_resources = config.pointer("/shared/resources")
+        let mut nova_resources = config.pointer("/nova/resources")
             .filter(|value| value.is_object()).cloned().unwrap_or_else(|| json!({}));
         for (id, path) in &app_resolved {
-            shared_resources[id] = Value::String(path.clone());
+            nova_resources[id] = Value::String(path.clone());
         }
-        config["shared"]["resources"] = shared_resources;
-        config["shared"]["resolvedDependencies"] = serde_json::to_value(app_resolved)?;
-        config["shared"]["dependencyStatus"] = json!({
+        config["nova"]["resources"] = nova_resources;
+        config["nova"]["resolvedDependencies"] = serde_json::to_value(app_resolved)?;
+        config["nova"]["dependencyStatus"] = json!({
             "updatedAt": chrono_placeholder_timestamp(),
             "resolved": resolved_count
         });
@@ -290,9 +290,9 @@ fn refresh_registered_configs(root: &Path, resolved: &Value) -> Result<()> {
 }
 fn dependencies_for_without_default(config: &Value) -> Vec<String> {
     let top = config.get("dependencies").and_then(Value::as_array);
-    let shared = config.pointer("/shared/dependencies").and_then(Value::as_array);
+    let nova = config.pointer("/nova/dependencies").and_then(Value::as_array);
     let mut ids = BTreeSet::new();
-    for value in top.into_iter().flatten().chain(shared.into_iter().flatten()) {
+    for value in top.into_iter().flatten().chain(nova.into_iter().flatten()) {
         // Link optional declarations too, but only when their resource is installed.
         if let Some(id) = value.get("id").and_then(Value::as_str) {
             ids.insert(id.to_owned());
@@ -304,22 +304,22 @@ fn chrono_placeholder_timestamp() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
-/// Installs an optional Shared resource on demand and links it to every
-/// registered application that declares it in shared.dependencies.
+/// Installs an optional Nova resource on demand and links it to every
+/// registered application that declares it in nova.dependencies.
 pub fn install_dependency(resource_id: &str, app_id: Option<&str>) -> Result<()> {
     let _guard = QUEUE_LOCK.lock().map_err(|_| anyhow::anyhow!("Dependency queue is busy"))?;
     let root = root()?;
     let registry = read_json(&root.join("registry/state.json"))?;
     if let Some(id) = app_id {
         registry.pointer(&format!("/applications/{id}"))
-            .ok_or_else(|| anyhow::anyhow!("Application '{id}' is not registered in Shared Runtime"))?;
-        let config_path = root.join("applications").join(id).join("shared.config.json");
+            .ok_or_else(|| anyhow::anyhow!("Application '{id}' is not registered in Nova Generator"))?;
+        let config_path = root.join("applications").join(id).join("nova.config.json");
         let config: Value = serde_json::from_slice(&fs::read(&config_path)
             .with_context(|| format!("Could not read {}", config_path.display()))?)?;
-        let declared = config.pointer("/shared/dependencies").and_then(Value::as_array)
+        let declared = config.pointer("/nova/dependencies").and_then(Value::as_array)
             .into_iter().flatten().any(|entry| entry.get("id").and_then(Value::as_str) == Some(resource_id));
         if !declared {
-            anyhow::bail!("Application '{id}' does not declare '{resource_id}' in shared.dependencies.");
+            anyhow::bail!("Application '{id}' does not declare '{resource_id}' in nova.dependencies.");
         }
     }
 
@@ -332,7 +332,7 @@ pub fn install_dependency(resource_id: &str, app_id: Option<&str>) -> Result<()>
     resolved[resource_id] = Value::String(installed_path.to_string_lossy().into_owned());
     write_json(&resolved_file, &resolved)?;
     refresh_registered_configs(&root, &resolved)?;
-    println!("Shared resource '{resource_id}' is ready: {}", installed_path.display());
+    println!("Nova resource '{resource_id}' is ready: {}", installed_path.display());
     Ok(())
 }
 
@@ -391,7 +391,7 @@ pub fn record_history() -> Result<()> {
     write_json(&path, &history)
 }
 
-/// Update the visible progress while a single shared resource is being provisioned.
+/// Update the visible progress while a single nova resource is being provisioned.
 fn unix_timestamp() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
@@ -537,7 +537,7 @@ mod tests {
             "dependencies": [
                 {"id": "ffmpeg", "required": true}
             ],
-            "shared": {
+            "nova": {
                 "dependencies": [
                     {"id": "ffmpeg", "required": true},
                     {"id": "forced-alignment", "required": false},
@@ -557,15 +557,15 @@ mod tests {
     #[test]
     fn example_template_promotes_forced_alignment_and_preserves_custom_dependencies() {
         let directory = std::env::temp_dir().join(format!(
-            "shared-runtime-template-test-{}",
+            "nova-runtime-template-test-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&directory);
         fs::create_dir_all(&directory).unwrap();
         fs::write(
-            directory.join("shared.config.example.json"),
+            directory.join("nova.config.example.json"),
             json!({
-                "shared": {
+                "nova": {
                     "dependencies": [
                         {"id": "forced-alignment", "required": true},
                         {"id": "ffmpeg", "required": true}
@@ -575,7 +575,7 @@ mod tests {
         ).unwrap();
 
         let mut config = json!({
-            "shared": {
+            "nova": {
                 "dependencies": [
                     {"id": "forced-alignment", "required": false},
                     {"id": "custom-tool", "required": true}
@@ -585,10 +585,10 @@ mod tests {
         merge_example_dependencies(directory.to_str().unwrap(), &mut config).unwrap();
 
         assert_eq!(
-            config.pointer("/shared/dependencies/0/required"),
+            config.pointer("/nova/dependencies/0/required"),
             Some(&Value::Bool(true))
         );
-        assert!(config.pointer("/shared/dependencies/1/id")
+        assert!(config.pointer("/nova/dependencies/1/id")
             .and_then(Value::as_str) == Some("custom-tool"));
         assert!(dependencies_for(&config).contains(&"forced-alignment".to_owned()));
 

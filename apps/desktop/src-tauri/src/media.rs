@@ -51,15 +51,20 @@ fn append_assets(dir: &Path, added: &[MediaAsset]) -> Result<(), String> {
     save_assets(dir, &all)
 }
 
-struct Shared { media: PathBuf, ytdlp: PathBuf, app: AppHandle }
+struct NovaMediaResources { media: PathBuf, ytdlp: PathBuf, app: AppHandle }
 
-fn shared(app: &AppHandle) -> Result<Shared, String> {
-    let media = crate::shared_runtime::resolve_media_shared_directory(app)?;
-    let ytdlp = crate::shared_runtime::resolve_media_tool(app, "yt-dlp")?;
-    Ok(Shared { media, ytdlp, app: app.clone() })
+fn nova_media_resources(app: &AppHandle) -> Result<NovaMediaResources, String> {
+    let root = crate::nova_runtime::manager::root()
+        .map_err(|error| format!("Não foi possível localizar o armazenamento do Nova: {error:#}"))?;
+    let media = root.join("media");
+    fs::create_dir_all(&media)
+        .map_err(|error| format!("Não foi possível preparar a biblioteca local de mídia: {error}"))?;
+    let ytdlp = crate::nova_runtime::dependency_manager::ensure_dependency(&root, "yt-dlp")
+        .map_err(|error| format!("Não foi possível preparar o yt-dlp: {error:#}"))?;
+    Ok(NovaMediaResources { media, ytdlp, app: app.clone() })
 }
 
-pub fn shared_ffmpeg_path(app: &AppHandle) -> Result<PathBuf, String> {
+pub fn nova_ffmpeg_path(app: &AppHandle) -> Result<PathBuf, String> {
     crate::media_tools::ensure_media_tools(app).map(|tools| tools.ffmpeg)
 }
 
@@ -68,10 +73,10 @@ pub fn nova_authorize_youtube_preview(app: AppHandle, video_id: String) -> Resul
     if video_id.len() != 11 || !video_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
         return Err("ID do vídeo inválido.".into());
     }
-    let s = shared(&app)?;
-    let canonical_root = s.media.canonicalize().map_err(|e| format!("Biblioteca compartilhada indisponível: {e}"))?;
+    let s = nova_media_resources(&app)?;
+    let canonical_root = s.media.canonicalize().map_err(|e| format!("Biblioteca local de mídia indisponível: {e}"))?;
     let canonical_video = s.media.join(format!("{video_id}.mp4")).canonicalize()
-        .map_err(|_| "Vídeo original não encontrado na biblioteca compartilhada.".to_string())?;
+        .map_err(|_| "Vídeo original não encontrado na biblioteca local.".to_string())?;
     if !canonical_video.starts_with(&canonical_root) || !canonical_video.is_file() {
         return Err("Arquivo de pré-visualização inválido.".into());
     }
@@ -80,7 +85,7 @@ pub fn nova_authorize_youtube_preview(app: AppHandle, video_id: String) -> Resul
     Ok(canonical_video.to_string_lossy().into_owned())
 }
 
-fn run_ytdlp(s: &Shared, args: &[String]) -> Result<std::process::Output, String> {
+fn run_ytdlp(s: &NovaMediaResources, args: &[String]) -> Result<std::process::Output, String> {
     let mut cmd = crate::process::hidden_command(&s.ytdlp);
     cmd.args(args);
     // Metadata inspection does not require FFmpeg. Download and media-processing
@@ -93,7 +98,7 @@ fn run_ytdlp(s: &Shared, args: &[String]) -> Result<std::process::Output, String
     }
     cmd.output().map_err(|e| format!("Não foi possível iniciar o yt-dlp: {e}"))
 }
-fn inspect(s: &Shared, raw: &str) -> Result<YoutubeInspection, String> {
+fn inspect(s: &NovaMediaResources, raw: &str) -> Result<YoutubeInspection, String> {
     if raw.trim().is_empty() { return Err("Cole um link do YouTube.".into()); }
     let out = run_ytdlp(s, &vec!["--dump-single-json".into(), "--skip-download".into(), "--no-playlist".into(), "--no-warnings".into(), "--socket-timeout".into(), "20".into(), raw.trim().into()])?;
     if !out.status.success() { return Err(format!("Não foi possível consultar o vídeo: {}", String::from_utf8_lossy(&out.stderr).trim())); }
@@ -123,7 +128,7 @@ struct Progress { project_id: String, status: String, percent: f32, message: Str
 
 #[tauri::command]
 pub async fn nova_inspect_youtube(app: AppHandle, url: String) -> Result<YoutubeInspection, String> {
-    tauri::async_runtime::spawn_blocking(move || inspect(&shared(&app)?, &url)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || inspect(&nova_media_resources(&app)?, &url)).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
 pub async fn nova_prepare_youtube_cache(app: AppHandle, project_id: String, url: String, max_height: Option<u32>) -> Result<YoutubeCacheEntry, String> {
@@ -132,10 +137,10 @@ pub async fn nova_prepare_youtube_cache(app: AppHandle, project_id: String, url:
         let send = |status: &str, percent: f32, message: &str| {
             let _ = emitter.emit("media-task-progress", Progress { project_id: project_id.clone(), status: status.into(), percent, message: message.into() });
         };
-        send("running", 2.0, "Consultando o vídeo e verificando a biblioteca compartilhada...");
-        let s = shared(&app)?;
+        send("running", 2.0, "Consultando o vídeo e verificando a biblioteca local...");
+        let s = nova_media_resources(&app)?;
         let info = inspect(&s, &url)?;
-        if !s.media.is_dir() { return Err("O Shared Runtime informou mediaShared, mas a pasta ainda não existe. Abra o Shared Runtime Manager e sincronize a aplicação.".into()); }
+        if !s.media.is_dir() { return Err("A biblioteca local de mídia do Nova ainda não está disponível.".into()); }
         let video = s.media.join(format!("{}.mp4", info.video_id));
         let manifest = s.media.join(format!("{}.json", info.video_id));
         let reused = video.is_file() && fs::metadata(&video).map(|m| m.len() > 0).unwrap_or(false);
@@ -152,10 +157,10 @@ pub async fn nova_prepare_youtube_cache(app: AppHandle, project_id: String, url:
             let downloaded = fs::read_dir(&s.media).map_err(|e| e.to_string())?.filter_map(Result::ok).map(|e| e.path()).find(|p| {
                 p.file_name().and_then(|v| v.to_str()).is_some_and(|n| n.starts_with(&format!(".{}.download.", info.video_id))) &&
                 p.extension().and_then(|v| v.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
-            }).ok_or("O download terminou, mas o MP4 não foi encontrado em mediaShared.")?;
+            }).ok_or("O download terminou, mas o MP4 não foi encontrado na biblioteca local.")?;
             fs::rename(downloaded, &video).map_err(|e| format!("Não foi possível concluir o arquivo original: {e}"))?;
         }
-        // Shared owns retention and cleanup. The app only renews the seven-day lease metadata.
+        // Nova Generator owns this cache and its seven-day retention metadata.
         let now = now_ms();
         let entry = YoutubeCacheEntry { video_id: info.video_id, title: info.title, duration_ms: info.duration_ms,
             file_path: video.to_string_lossy().into_owned(), updated_at: now, expires_at: now.saturating_add(TTL_MS), reused };
@@ -163,7 +168,7 @@ pub async fn nova_prepare_youtube_cache(app: AppHandle, project_id: String, url:
         fs::write(&temp, serde_json::to_vec_pretty(&entry).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         if manifest.exists() { fs::remove_file(&manifest).map_err(|e| e.to_string())?; }
         fs::rename(temp, manifest).map_err(|e| e.to_string())?;
-        send("completed", 100.0, if reused { "Vídeo original reutilizado." } else { "Download concluído. Selecione o trecho." });
+        send("completed", 100.0, if reused { "Vídeo original reutilizado na biblioteca local." } else { "Download concluído. Selecione o trecho." });
         Ok(entry)
     }).await.map_err(|e| format!("O download foi interrompido: {e}"))?
 }
@@ -201,11 +206,11 @@ pub fn nova_import_media_files(app: AppHandle, project_id: String, paths: Vec<St
 pub async fn nova_trim_youtube_cache(app: AppHandle, project_id: String, video_id: String, start_ms: u64, end_ms: u64) -> Result<MediaAsset, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if end_ms <= start_ms || end_ms - start_ms < 300 { return Err("Selecione um trecho de pelo menos 0,3 segundo.".into()); }
-        let s = shared(&app)?;
+        let s = nova_media_resources(&app)?;
         if video_id.len() != 11 || !video_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') { return Err("ID do vídeo inválido.".into()); }
         let source = s.media.join(format!("{video_id}.mp4"));
         let canonical_root = s.media.canonicalize().map_err(|e| e.to_string())?;
-        let canonical_source = source.canonicalize().map_err(|_| "Vídeo original ausente em mediaShared. Prepare-o novamente.".to_string())?;
+        let canonical_source = source.canonicalize().map_err(|_| "Vídeo original ausente na biblioteca local. Prepare-o novamente.".to_string())?;
         if !canonical_source.starts_with(&canonical_root) || !canonical_source.is_file() { return Err("Arquivo original inválido.".into()); }
         let root = project_dir(&app, &project_id)?;
         let meta = s.media.join(format!("{video_id}.json"));
@@ -214,7 +219,7 @@ pub async fn nova_trim_youtube_cache(app: AppHandle, project_id: String, video_i
             if data.duration_ms.is_some_and(|duration| end_ms > duration) { return Err("O fim do trecho ultrapassa a duração do vídeo.".into()); }
         }
         let id = uuid::Uuid::new_v4().to_string(); let output = root.join("media").join(format!("{id}.mp4"));
-        let ffmpeg = shared_ffmpeg(&app)?;
+        let ffmpeg = nova_ffmpeg_path(&app)?;
         let result = crate::process::hidden_command(&ffmpeg).args(["-y","-hide_banner","-loglevel","error","-ss"])
             .arg(format!("{:.3}", start_ms as f64 / 1000.0)).arg("-i").arg(&canonical_source)
             .arg("-t").arg(format!("{:.3}", (end_ms-start_ms) as f64 / 1000.0))
@@ -410,6 +415,3 @@ pub(crate) fn project_media_root(app: &AppHandle, project_id: &str) -> Result<Pa
     project_dir(app, project_id)
 }
 
-pub(crate) fn shared_ffmpeg(app: &AppHandle) -> Result<PathBuf, String> {
-    crate::media_tools::ensure_media_tools(app).map(|tools| tools.ffmpeg)
-}

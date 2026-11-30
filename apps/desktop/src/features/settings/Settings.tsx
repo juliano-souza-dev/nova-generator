@@ -33,7 +33,7 @@ export default function Settings({ onBack }: { onBack: () => void }) {
 
   const refresh = useCallback(async () => {
     try {
-      const data = await invoke<Snapshot>("get_shared_settings");
+      const data = await invoke<Snapshot>("get_nova_settings");
       setSnapshot(data);
       setError("");
     } catch (e) { setError(String(e)); }
@@ -52,7 +52,7 @@ export default function Settings({ onBack }: { onBack: () => void }) {
     if (!queueActive) return;
     const timer = window.setInterval(async () => {
       try {
-        const next = await invoke<Queue>("shared_dependency_queue_status");
+        const next = await invoke<Queue>("nova_dependency_queue_status");
         setSnapshot(current => current ? { ...current, queue: next } : current);
         if (next.status === "completed" || next.status === "error" || next.status === "cancelled") await refresh();
       } catch { /* the next poll retries */ }
@@ -74,7 +74,7 @@ export default function Settings({ onBack }: { onBack: () => void }) {
   async function synchronize() {
     setBusy(true); setError(""); setNotice("");
     try {
-      await invoke("synchronize_shared_dependencies");
+      await invoke("synchronize_nova_dependencies");
       setNotice("Sincronização iniciada. O Nova está preparando as dependências necessárias.");
       await refresh();
     } catch (e) { setError(String(e)); }
@@ -84,9 +84,9 @@ export default function Settings({ onBack }: { onBack: () => void }) {
   async function saveProvider() {
     setBusy(true); setError(""); setNotice("");
     try {
-      await invoke("save_shared_api_provider", { provider: providerId, name: providerName, endpoint, model });
-      if (apiKey.trim()) await invoke("save_shared_api_key", { provider: providerId, secret: apiKey.trim() });
-      await invoke("authorize_shared_api_provider", { provider: providerId });
+      await invoke("save_nova_api_provider", { provider: providerId, name: providerName, endpoint, model });
+      if (apiKey.trim()) await invoke("save_nova_api_key", { provider: providerId, secret: apiKey.trim() });
+      await invoke("authorize_nova_api_provider", { provider: providerId });
       setApiKey("");
       setNotice("Provedor salvo e autorizado para uso no Nova Generator.");
       await refresh();
@@ -128,7 +128,7 @@ export default function Settings({ onBack }: { onBack: () => void }) {
       await runTrackedTask("voice", "Preparar perfil de voz", async () => {
         if (voiceMode === "design") {
           if (!voiceInstruction.trim()) throw new Error("Descreva a voz que deseja criar.");
-          await invoke("create_shared_voice_design_profile", { name: voiceName.trim(), instruct: voiceInstruction.trim() });
+          await invoke("create_nova_voice_design_profile", { name: voiceName.trim(), instruct: voiceInstruction.trim() });
         } else {
           if (!voiceAudio) throw new Error("Selecione um áudio de referência.");
           if (!voiceReferenceText.trim()) throw new Error("Informe a transcrição exata do áudio.");
@@ -139,7 +139,7 @@ export default function Settings({ onBack }: { onBack: () => void }) {
             reader.onerror = () => reject(new Error("Não foi possível ler o áudio selecionado."));
             reader.readAsDataURL(voiceAudio);
           });
-          await invoke("create_shared_voice_profile", { name: voiceName.trim(), filename: voiceAudio.name, audioBase64, referenceText: voiceReferenceText.trim() });
+          await invoke("create_nova_voice_profile", { name: voiceName.trim(), filename: voiceAudio.name, audioBase64, referenceText: voiceReferenceText.trim() });
         }
         });
       setSnapshot(current => current ? { ...current, queue: { status: "running", current: "Preparando perfil de voz..." } } : current);
@@ -152,7 +152,7 @@ export default function Settings({ onBack }: { onBack: () => void }) {
   async function setDefaultVoice(id: string) {
     setBusy(true); setError(""); setNotice("");
     try {
-      await invoke("set_shared_default_voice", { voiceId: id });
+      await invoke("set_nova_default_voice", { voiceId: id });
       setNotice("Voz padrão atualizada.");
       await refresh();
     } catch (e) { setError(String(e)); }

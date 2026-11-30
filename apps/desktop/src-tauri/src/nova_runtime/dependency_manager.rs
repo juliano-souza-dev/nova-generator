@@ -13,14 +13,14 @@ use std::{
     process::Command,
 };
 
-const USER_AGENT: &str = "JulianoDev-SharedRuntimeManager/0.5";
+const USER_AGENT: &str = "JulianoDev-NovaGeneratorRuntime/0.5";
 static FASTER_WHISPER_INSTALL_LOCK: Mutex<()> = Mutex::new(());
 const YT_DLP_WINDOWS: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
 const YT_DLP_LINUX: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux";
 
 
 /// Spawn dependency tools without opening a separate Windows console window.
-/// All stdout/stderr handling stays inside the Shared Runtime Manager.
+/// All stdout/stderr handling stays inside the Nova Generator runtime.
 fn silent_command<S: AsRef<OsStr>>(program: S) -> Command {
     let mut command = Command::new(program);
     #[cfg(windows)]
@@ -43,18 +43,12 @@ const DEFAULT_DEPENDENCIES: &[(&str, bool)] = &[
     ("forced-alignment", false),
 ];
 
-fn shared_root() -> Result<PathBuf> {
+fn nova_root() -> Result<PathBuf> {
     super::manager::root()
 }
 
 fn nova_resource_root() -> Result<PathBuf> {
-    #[cfg(windows)]
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .context("LOCALAPPDATA is not defined")?;
-    #[cfg(not(windows))]
-    let base = dirs::data_local_dir().context("Could not determine the local data directory")?;
-    Ok(base.join("JulianoDev").join("NovaGenerator").join("Resources"))
+    super::manager::root()
 }
 
 fn download(url: &str, destination: &Path) -> Result<()> {
@@ -225,7 +219,7 @@ fn ensure_yt_dlp(root: &Path) -> Result<PathBuf> {
     let directory = root.join("tools/yt-dlp");
     let executable = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
     if let Some(existing) = find_existing_binary(&root.join("tools"), executable)? {
-        println!("yt-dlp already exists in the Shared tools directory; keeping the existing installation.");
+        println!("yt-dlp already exists in the Nova tools directory; keeping the existing installation.");
         return Ok(existing.parent().unwrap_or(Path::new(".")).to_path_buf());
     }
     let target = directory.join(executable);
@@ -302,7 +296,7 @@ fn python_script_succeeds(python: &Path, script: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Provisions WhisperX in a Shared-owned virtual environment. The application's
+/// Provisions WhisperX in a Nova-owned virtual environment. The application's
 /// own Python installation and site-packages are never modified.
 const QWEN3_TTS_MODEL_ID: &str = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice";
 const PIPER_DEFAULT_VOICE: &str = "en_US-mike-medium";
@@ -870,7 +864,7 @@ fn ensure_forced_alignment(root: &Path) -> Result<PathBuf> {
             .with_context(|| format!("Não foi possível preparar {}", runner.display()))?;
     }
 
-    super::dependency_queue::report_install_progress(98, "Validando o runtime compartilhado do WhisperX")?;
+    super::dependency_queue::report_install_progress(98, "Validando o runtime local do WhisperX")?;
     if !interpreter.is_file() || !runner.is_file() || !python_module_exists(&interpreter, "whisperx") {
         bail!("O runtime do WhisperX não passou na validação final. Verifique a instalação do Python e tente novamente.");
     }
@@ -905,7 +899,7 @@ pub(crate) fn ensure_dependency(root: &Path, id: &str) -> Result<PathBuf> {
         "qwen3-tts" => ensure_qwen3_tts(root),
         "qwen3-tts-base-clone" => super::voices::ensure_runtime(root),
         "qwen3-tts-voice-design" => super::voices::ensure_voice_design_runtime(root),
-        other => bail!("Unknown dependency '{other}'. No installer is registered in the Shared catalog."),
+        other => bail!("Unknown dependency '{other}'. No installer is registered in the Nova catalog."),
     }
 }
 
@@ -933,30 +927,30 @@ fn atomic_write(path: &Path, value: &Value) -> Result<()> {
 /// Existing resources are never version-compared or replaced.
 pub fn provision_application(app_id: &str, installation_path: &str) -> Result<()> {
     let app_root = PathBuf::from(installation_path);
-    let config_path = app_root.join("shared.config.json");
+    let config_path = app_root.join("nova.config.json");
     if !config_path.is_file() {
-        bail!("Shared configuration file was not created: {}", config_path.display());
+        bail!("Nova configuration file was not created: {}", config_path.display());
     }
 
     let mut config: Value = serde_json::from_slice(&fs::read(&config_path)?)
-        .context("shared.config.json contains invalid JSON")?;
+        .context("nova.config.json contains invalid JSON")?;
     if !config.is_object() {
-        bail!("shared.config.json root must be a JSON object.");
+        bail!("nova.config.json root must be a JSON object.");
     }
 
-    let declared = config.get("shared")
-        .and_then(|shared| shared.get("dependencies"))
+    let declared = config.get("nova")
+        .and_then(|nova| nova.get("dependencies"))
         .and_then(Value::as_array)
         .cloned()
         .or_else(|| config.get("dependencies").and_then(Value::as_array).cloned())
         .unwrap_or_else(|| default_contract()["dependencies"].as_array().unwrap().clone());
 
-    // Keep the public root contract and the Shared-owned declaration section in sync.
+    // Keep the public root contract and the Nova-owned declaration section in sync.
     config["dependencies"] = Value::Array(declared.clone());
-    config["shared"]["dependencies"] = Value::Array(declared.clone());
+    config["nova"]["dependencies"] = Value::Array(declared.clone());
     let dependencies = declared;
 
-    let root = shared_root()?;
+    let root = nova_root()?;
     for directory in ["tools", "runtimes", "models", "cache", "registry"] {
         fs::create_dir_all(root.join(directory))?;
     }
@@ -976,7 +970,7 @@ pub fn provision_application(app_id: &str, installation_path: &str) -> Result<()
         resolved.insert(id.to_owned(), path.to_string_lossy().into_owned());
     }
 
-    // Application-owned data is deliberately kept outside the shared resource directories.
+    // Application-owned data is deliberately kept outside the Nova resource directories.
     let data_root = app_root.join("data");
     let mut app_data = BTreeMap::<String, String>::new();
     for name in ["projects", "database", "sounds", "logs", "user-files"] {
@@ -985,12 +979,12 @@ pub fn provision_application(app_id: &str, installation_path: &str) -> Result<()
         app_data.insert(name.to_owned(), directory.to_string_lossy().into_owned());
     }
 
-    config["shared"]["resolvedDependencies"] = serde_json::to_value(resolved)?;
+    config["nova"]["resolvedDependencies"] = serde_json::to_value(resolved)?;
     config["application"]["data"] = serde_json::to_value(app_data)?;
     atomic_write(&config_path, &config)?;
 
     println!("Dependencies provisioned for application '{app_id}'.");
-    println!("Shared configuration updated: {}", config_path.display());
+    println!("Nova configuration updated: {}", config_path.display());
     Ok(())
 }
 

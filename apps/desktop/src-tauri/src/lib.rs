@@ -1,8 +1,8 @@
 mod media;
 mod media_tools;
 mod alignment;
-mod shared_runtime;
-mod shared_runtime_manager;
+mod runtime;
+mod nova_runtime;
 #[path = "transcription.rs"] mod nova_transcription;
 #[path = "translation.rs"] mod nova_translation;
 mod translation_contract;
@@ -208,22 +208,23 @@ pub fn run() {
             media::nova_import_media_files, media::nova_trim_youtube_cache,
             media::open_project_media, media::load_project_subtitles, media::save_project_subtitles, media::load_shadowing_selection, media::save_shadowing_selection,
             alignment::align_project_subtitles, alignment::align_timeline_clip_cues,
-            shared_runtime::get_shared_runtime_status,
-            shared_runtime::get_shared_settings,
-            shared_runtime::synchronize_shared_dependencies,
-            shared_runtime::shared_dependency_queue_status,
-            shared_runtime::cancel_shared_dependency_queue,
-            shared_runtime::list_shared_voices,
-            shared_runtime::set_shared_default_voice,
-            shared_runtime::create_shared_voice_profile,
-            shared_runtime::create_shared_voice_design_profile,
-            shared_runtime::shared_provider_catalog,
-            shared_runtime::shared_api_providers,
-            shared_runtime::save_shared_api_provider,
-            shared_runtime::save_shared_api_key,
-            shared_runtime::authorize_shared_api_provider,
-            shared_runtime::revoke_shared_api_provider,
-            shared_runtime::shared_available_api_models,
+            runtime::get_nova_runtime_status,
+            runtime::get_nova_settings,
+            runtime::synchronize_nova_dependencies,
+            runtime::nova_dependency_queue_status,
+            runtime::cancel_nova_dependency_queue,
+            runtime::list_nova_voices,
+            runtime::set_nova_default_voice,
+            runtime::preview_nova_voice,
+            runtime::create_nova_voice_profile,
+            runtime::create_nova_voice_design_profile,
+            runtime::nova_provider_catalog,
+            runtime::nova_api_providers,
+            runtime::save_nova_api_provider,
+            runtime::save_nova_api_key,
+            runtime::authorize_nova_api_provider,
+            runtime::revoke_nova_api_provider,
+            runtime::nova_available_api_models,
             nova_transcription::nova_transcribe_media, nova_transcription::nova_transcribe_voice_reference, nova_transcription::nova_check_local_asr, nova_transcription::nova_install_local_asr,
             nova_translation::translate_project_subtitles, nova_translation::load_project_translations, nova_translation::save_project_translations,
             nova_translation::load_project_editorial_result, nova_translation::save_project_editorial_result, nova_translation::clear_project_editorial_result, nova_translation::approve_project_editorial_result,

@@ -17,7 +17,7 @@ fn run_python(
     on_progress: &mut ProgressCallback<'_>,
 ) -> Result<std::process::Output, String> {
     let mut command = crate::process::hidden_command(python);
-    crate::shared_runtime_manager::manager::configure_huggingface_command(&mut command)
+    crate::nova_runtime::manager::configure_huggingface_command(&mut command)
         .map_err(|error| error.to_string())?;
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.args(args).spawn()
@@ -128,9 +128,9 @@ sys.stdout.buffer.flush()
     let lang = language.unwrap_or("");
     let audio_arg = audio.to_string_lossy().into_owned();
 
-    crate::shared_runtime_manager::dependency_queue::begin_operation();
+    crate::nova_runtime::dependency_queue::begin_operation();
     on_progress("preparing_runtime", 6.0, 0, 0, "Verificando o ambiente local do Faster-Whisper");
-    let python = crate::shared_runtime_manager::dependency_manager::ensure_faster_whisper_runtime()
+    let python = crate::nova_runtime::dependency_manager::ensure_faster_whisper_runtime()
         .map_err(|error| format!("Não foi possível preparar automaticamente o mecanismo de transcrição local: {error}"))?;
 
     let output = run_python(&python, &["-u", "-c", SCRIPT, model, audio_arg.as_str(), lang], on_progress)?;
@@ -159,11 +159,11 @@ sys.stdout.buffer.flush()
 }
 
 pub fn check_local_asr() -> Result<bool, String> {
-    Ok(crate::shared_runtime_manager::dependency_manager::check_faster_whisper_runtime())
+    Ok(crate::nova_runtime::dependency_manager::check_faster_whisper_runtime())
 }
 
 pub fn install_local_asr() -> Result<String, String> {
-    crate::shared_runtime_manager::dependency_manager::ensure_faster_whisper_runtime()
+    crate::nova_runtime::dependency_manager::ensure_faster_whisper_runtime()
         .map(|_| "Faster-Whisper preparado. O modelo será baixado automaticamente na primeira transcrição de cada modelo.".into())
         .map_err(|error| format!("{error}"))
 }

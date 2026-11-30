@@ -30,18 +30,18 @@ export default function MediaWorkspace({projectId,projectName,onProjectUpdated}:
  }
  async function inspectYoutube(){if(!url.trim()||busy)return;setBusy(true);setError("");setInfo(null);setCache(null);setPreviewUrl("");try{const v=await runTrackedTask("download","Consultar vídeo do YouTube",()=>invoke<Inspection>("nova_inspect_youtube",{url}));setInfo(v);setQuality(v.qualities.find(h=>h<=1080)??v.qualities[0]??0);}catch(e){setError(String(e));}finally{setBusy(false);}}
  async function download(){
-  if(!info||busy)return;setBusy(true);setError("");setProgress({projectId,status:"running",percent:1,message:"Verificando a biblioteca compartilhada..."});
+  if(!info||busy)return;setBusy(true);setError("");setProgress({projectId,status:"running",percent:1,message:"Verificando a biblioteca local do Nova..."});
   try{
    const {cache:c,path}=await runTrackedTask("download","Baixar vídeo original",async()=>{const cache=await invoke<Cache>("nova_prepare_youtube_cache",{projectId,url:info.url,maxHeight:quality});const path=await invoke<string>("nova_authorize_youtube_preview",{videoId:cache.videoId});return {cache,path};});
    setCache(c);setPreviewUrl(convertFileSrc(path));setStart(0);setEnd((c.durationMs??info.durationMs??0)/1000);setTrimOpen(true);
-   setNotice(c.reused?"Vídeo original reutilizado da biblioteca compartilhada.":"Download concluído. O original foi preservado.");
+   setNotice(c.reused?"Vídeo original reutilizado da biblioteca local do Nova.":"Download concluído. O original foi preservado.");
   }catch(e){setError(String(e));setProgress({projectId,status:"failed",percent:0,message:String(e)});}finally{setBusy(false);}
  }
  async function createClip(){
   if(!cache||busy)return;setBusy(true);setError("");
   try{
    const asset=await runTrackedTask("trim","Recortar vídeo",()=>invoke<Asset>("nova_trim_youtube_cache",{projectId,videoId:cache.videoId,startMs:Math.round(start*1000),endMs:Math.round(end*1000)}));
-   setAssets(v=>[asset,...v]);setNotice("Trecho adicionado ao projeto. O original permanece na biblioteca compartilhada.");
+   setAssets(v=>[asset,...v]);setNotice("Trecho adicionado ao projeto. O original permanece na biblioteca local do Nova.");
    setTrimOpen(false);setCache(null);setPreviewUrl("");setInfo(null);setUrl("");
    setProgress({projectId,status:"completed",percent:100,message:"Importação concluída."});
   }catch(e){setError(String(e));}finally{setBusy(false);}
@@ -54,7 +54,7 @@ export default function MediaWorkspace({projectId,projectName,onProjectUpdated}:
   {error&&<div className="media-feedback error">{error}<button onClick={()=>setError("")}><X size={14}/></button></div>}
   {notice&&<div className="media-feedback success"><CheckCircle2 size={15}/>{notice}<button onClick={()=>setNotice("")}><X size={14}/></button></div>}
   <div className="media-youtube-panel">
-   <div className="media-panel-title"><span className="media-icon"><Video size={17}/></span><div><strong>Importar do YouTube</strong><small>O vídeo original fica na biblioteca compartilhada do Shared Runtime.</small></div></div>
+   <div className="media-panel-title"><span className="media-icon"><Video size={17}/></span><div><strong>Importar do YouTube</strong><small>O vídeo original fica na biblioteca de mídia do Nova Generator.</small></div></div>
    <div className="youtube-url-row"><input value={url} onChange={e=>setUrl(e.target.value)} onKeyDown={e=>{if(e.key==="Enter")void inspectYoutube();}} placeholder="Cole o link do YouTube"/><button className="secondary-button" disabled={!url.trim()||busy} onClick={()=>void inspectYoutube()}>Consultar vídeo</button></div>
    {info&&!cache&&<div className="youtube-inspection">{info.thumbnail&&<img src={info.thumbnail} alt=""/>}<div className="youtube-info"><strong>{info.title}</strong><span>{info.channel??"Canal"} · {time(info.durationMs)}</span></div><label>Qualidade <select value={quality} onChange={e=>setQuality(Number(e.target.value))}><option value={0}>Melhor disponível</option>{info.qualities.map(h=><option key={h} value={h}>{h}p</option>)}</select></label><button className="primary-button" disabled={busy} onClick={()=>void download()}><Video size={15}/> Baixar / reutilizar</button></div>}
    {cache&&!trimOpen&&<div className="trim-ready"><div><strong>{cache.title}</strong><small>Vídeo original disponível para recorte · {time(cache.durationMs)}</small></div><button className="primary-button" onClick={()=>setTrimOpen(true)}><Scissors size={15}/> Abrir recorte</button></div>}

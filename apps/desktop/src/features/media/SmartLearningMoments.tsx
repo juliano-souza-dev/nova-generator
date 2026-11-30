@@ -58,7 +58,7 @@ export default function SmartLearningMoments({ projectId, assetId, sourceSignatu
   }
 
   useEffect(() => {
-    void invoke<any>("get_shared_runtime_status").then(status => {
+    void invoke<any>("get_nova_runtime_status").then(status => {
       const available = Array.isArray(status?.voices) ? status.voices as Voice[] : [];
       setVoices(available);
       setVoiceId(status?.defaultVoiceId && available.some(item => item.id === status.defaultVoiceId) ? status.defaultVoiceId : available[0]?.id ?? "");

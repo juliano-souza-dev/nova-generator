@@ -43,13 +43,8 @@ impl Drop for InstallLock {
 }
 
 fn resource_root() -> Result<PathBuf, String> {
-    #[cfg(windows)]
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .ok_or("O Windows não informou LOCALAPPDATA.")?;
-    #[cfg(not(windows))]
-    let base = dirs::data_local_dir().ok_or("Não foi possível localizar o diretório de dados do usuário.")?;
-    Ok(base.join("JulianoDev").join("NovaGenerator").join("Resources"))
+    crate::nova_runtime::manager::root()
+        .map_err(|error| format!("Não foi possível localizar os recursos locais do Nova: {error:#}"))
 }
 
 fn hidden_command(path: &Path) -> Command {

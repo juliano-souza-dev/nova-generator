@@ -33,8 +33,8 @@ pub struct YoutubeCache {
 }
 
 impl YoutubeCache {
-    /// The directory is supplied by Shared Runtime through shared.directories.mediaShared.
-    /// None means the application is not linked to a valid Shared Runtime configuration.
+    /// The directory is supplied by Nova Generator through nova.directories.media.
+    /// None means the application is not linked to a valid Nova Generator configuration.
     pub fn new(root: Option<PathBuf>) -> Self {
         Self {
             root,
@@ -44,14 +44,14 @@ impl YoutubeCache {
 
     fn root(&self) -> Result<&Path, String> {
         self.root.as_deref().ok_or_else(|| {
-            "O Shared Runtime não forneceu shared.directories.mediaShared. Registre ou sincronize esta aplicação no Shared Runtime Manager.".to_string()
+            "O Nova Generator não forneceu nova.directories.media. Registre ou sincronize esta aplicação no Nova Generator Manager.".to_string()
         })
     }
 
     pub fn lock(&self) -> Result<MutexGuard<'_, ()>, String> {
         self.operation_lock
             .lock()
-            .map_err(|_| "O cache compartilhado do YouTube está indisponível.".to_string())
+            .map_err(|_| "O cache local do YouTube está indisponível.".to_string())
     }
 
     pub fn cleanup_expired(&self) -> Result<(), String> {
@@ -65,7 +65,7 @@ impl YoutubeCache {
     fn cleanup_expired_locked(&self) -> Result<(), String> {
         let root = self.root()?;
         fs::create_dir_all(root).map_err(|e| {
-            format!("Não foi possível acessar mediaShared ({}): {e}", root.display())
+            format!("Não foi possível acessar biblioteca local de mídia ({}): {e}", root.display())
         })?;
 
         let now = now_ms();
@@ -106,7 +106,7 @@ impl YoutubeCache {
         let root = self.root()?;
         let video_id = extract_video_id(url)?;
         fs::create_dir_all(root).map_err(|e| {
-            format!("Não foi possível criar/acessar o diretório mediaShared ({}): {e}", root.display())
+            format!("Não foi possível criar/acessar o diretório biblioteca local de mídia ({}): {e}", root.display())
         })?;
 
         let video = root.join(format!("{video_id}.mp4"));
@@ -182,7 +182,7 @@ impl YoutubeCache {
                     && path.extension().and_then(|value| value.to_str())
                         .is_some_and(|extension| extension.eq_ignore_ascii_case("mp4"))
             })
-            .ok_or("O download terminou, mas o MP4 não foi encontrado em mediaShared.")?;
+            .ok_or("O download terminou, mas o MP4 não foi encontrado em biblioteca local de mídia.")?;
 
         if video.exists() {
             fs::remove_file(&video).map_err(|e| e.to_string())?;
@@ -202,7 +202,7 @@ impl YoutubeCache {
         let root = self.root()?;
         let canonical_root = root
             .canonicalize()
-            .map_err(|e| format!("O diretório mediaShared não está disponível: {e}"))?;
+            .map_err(|e| format!("O diretório biblioteca local de mídia não está disponível: {e}"))?;
         let video = root.join(format!("{video_id}.mp4"));
         let canonical_video = video
             .canonicalize()
