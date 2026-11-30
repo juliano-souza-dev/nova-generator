@@ -110,11 +110,11 @@ export default function App() {
   }
 
   if (view === "settings") {
-    return <div className="home-shell"><TaskCenter /><header className="home-topbar"><div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div></header><Settings onBack={() => setView("home")} /></div>;
+    return <div className="home-shell"><TaskCenter /><div style={{ display: "none" }} aria-hidden="true"><AudioStudio onBack={() => setView("home")} /></div><header className="home-topbar"><div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div></header><Settings onBack={() => setView("home")} /></div>;
   }
 
   if (view === "audio") {
-    return <div className="home-shell"><TaskCenter /><header className="home-topbar"><div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div></header><AudioStudio onBack={() => setView("home")} /></div>;
+    return <div className="home-shell"><TaskCenter /><AudioStudio onBack={() => setView("home")} /><header className="home-topbar"><div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div></header></div>;
   }
 
   if (view === "project" && activeProject?.project_type === "ttk_media" && activeProject.ttk_project_id) {
@@ -154,6 +154,7 @@ export default function App() {
 
   return <div className="home-shell">
     <TaskCenter />
+    <div style={{ display: "none" }} aria-hidden="true"><AudioStudio onBack={() => setView("home")} /></div>
     <header className="home-topbar">
       <div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div>
       <div className="home-top-actions"><span className="local-status"><i/> Ambiente local</span><button className="secondary-button" onClick={() => setView("audio")}><AudioLines size={15}/> Audio Studio</button><button className="secondary-button" onClick={() => setView("settings")}><Settings2 size={15}/> Configurações</button><button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={17}/> Novo projeto</button></div>
