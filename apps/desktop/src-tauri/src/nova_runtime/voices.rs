@@ -439,7 +439,7 @@ pub fn set_default(id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn preview(id: &str, text: &str) -> Result<String> {
+pub fn preview(id: &str, text: &str, language: &str) -> Result<String> {
     let root = root()?;
     let registry = read_registry(&root)?;
     let voice = registry.voices.iter().find(|voice| voice.id == id)
@@ -447,7 +447,7 @@ pub fn preview(id: &str, text: &str) -> Result<String> {
     let output = PathBuf::from(&voice.profile_path).join("preview.wav");
     let is_design = voice.model_id == VOICE_DESIGN_MODEL_ID;
     let request = json!({
-        "operation": "synthesize", "text": text, "language": "English", "output_path": output,
+        "operation": "synthesize", "text": text, "language": language, "output_path": output,
         "voice_mode": if is_design { "voice_design" } else { "voice_clone" },
         "instruct": voice.instruct, "reference_audio": PathBuf::from(&voice.profile_path).join("reference.wav"),
         "reference_text": voice.reference_text
