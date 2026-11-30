@@ -13,7 +13,7 @@ type AlignmentProgress = { projectId: string; assetId: string; completed: number
 type AlignmentResult = { aligned: number; skipped: number; total: number; language?: string | null };
 type TranscriptResult = { engine: string; model: string; language?: string | null; durationMs: number; cues: Cue[] };
 type TranslationCue = { id: string; startMs: number; endMs: number; text: string };
-type SharedRuntimeStatus = { providers: { id: string; name: string; model: string }[] };
+type NovaRuntimeStatus = { providers: { id: string; name: string; model: string }[] };
 type Asset = { id: string; name: string; durationMs?: number | null; sourceStartMs?: number | null; sourceEndMs?: number | null };
 function renderEditorialEnglish(suggestion: any, fallback: string, currentMs: number, cue?: Cue) {
   const text = String(suggestion?.approved_en || fallback || "");
@@ -98,7 +98,7 @@ export default function MediaEditor({ projectId, projectName, asset, onClose, on
   const [includeSemanticUnits, setIncludeSemanticUnits] = useState(true);
   const [translationInfo, setTranslationInfo] = useState("");
   const [translationStream, setTranslationStream] = useState<{ cueId: string; text: string } | null>(null);
-  const [groqChatModel, setGroqChatModel] = useState("Consultando Shared Runtime...");
+  const [groqChatModel, setGroqChatModel] = useState("Consultando Nova Generator...");
   const [current, setCurrent] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [duration, setDuration] = useState(asset.durationMs ?? 0);
@@ -210,14 +210,14 @@ export default function MediaEditor({ projectId, projectName, asset, onClose, on
 
   useEffect(() => {
     let alive = true;
-    invoke<SharedRuntimeStatus>("get_shared_runtime_status")
+    invoke<NovaRuntimeStatus>("get_nova_runtime_status")
       .then(status => {
         if (!alive) return;
         const groq = status.providers?.find(provider => provider.id === "groq");
         setGroqChatModel("openai/gpt-oss-120b (tradução editorial)");
       })
       .catch(() => {
-        if (alive) setGroqChatModel("Não foi possível consultar o Shared Runtime");
+        if (alive) setGroqChatModel("Não foi possível consultar o Nova Generator");
       });
     return () => { alive = false; };
   }, []);
@@ -1083,7 +1083,7 @@ export default function MediaEditor({ projectId, projectName, asset, onClose, on
                 Tradução + marcações de palavras e expressões: <code>{groqChatModel}</code><br/>
                 Transcrição na nuvem: <code>whisper-large-v3-turbo</code> (Groq Whisper)<br/>
                 Transcrição local: <code>Faster-Whisper {transcriptionModel}</code><br/>
-                Alinhamento palavra por palavra: <code>WhisperX</code> (runtime local do Shared Runtime)<br/>
+                Alinhamento palavra por palavra: <code>WhisperX</code> (runtime local do Nova Generator)<br/>
                 Anki: sem chamada de IA separada nesta etapa; os dados editoriais são organizados pelo aplicativo.
               </div>
               <div className="media-editor-contract-options">
