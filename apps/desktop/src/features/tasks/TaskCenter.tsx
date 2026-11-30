@@ -9,7 +9,7 @@ type TaskEvent = { type:"started"|"progress"|"completed"|"failed"; id:string; ki
 type TaskRecord = { id:string; kind:TaskKind; title:string; status:TaskStatus; progress:number|null; message:string; logs:string[]; updatedAt:number; activityState?:string; activitySource?:string; inactiveSeconds?:number; processAlive?:boolean };
 type ProgressPayload = { projectId:string; status?:string; stage?:string; percent?:number; message:string };
 type ResourceProgressPayload = { resourceId:string; status?:"running"|"completed"|"failed"; percent?:number; message:string };
-type DependencyQueuePayload = { status?:string; progress?:number|null; current?:string; completed?:number; total?:number; downloadedBytes?:number; speedBytesPerSecond?:number; error?:string|null; failedDependencies?:string[]; results?:Array<{id?:string;status?:string;message?:string;path?:string}>; logs?:Array<{channel?:string;message?:string}>; activityState?:string; activitySource?:string; inactiveSeconds?:number; processAlive?:boolean };
+type DependencyQueuePayload = { taskKind?:string; taskTitle?:string; status?:string; progress?:number|null; current?:string; completed?:number; total?:number; downloadedBytes?:number; speedBytesPerSecond?:number; error?:string|null; failedDependencies?:string[]; results?:Array<{id?:string;status?:string;message?:string;path?:string}>; logs?:Array<{channel?:string;message?:string}>; activityState?:string; activitySource?:string; inactiveSeconds?:number; processAlive?:boolean };
 const formatBytes = (bytes:number) => { if(bytes < 1024) return `${bytes} B`; const units=["KB","MB","GB","TB"]; let value=bytes/1024; let index=0; while(value>=1024 && index<units.length-1){value/=1024;index++;} return `${value.toFixed(1)} ${units[index]}`; };
 
 const EVENT = "nova:task-center";
@@ -88,7 +88,7 @@ export default function TaskCenter() {
    try{
     const payload=await invoke<DependencyQueuePayload>("nova_dependency_queue_status");
     if(disposed)return;
-    if((payload as DependencyQueuePayload & {taskKind?:string}).taskKind==="audio")return;
+    if(payload.taskKind==="audio")return;
     const rawStatus=payload.status??"idle";
     const active=["queued","installing","cancelling"].includes(rawStatus);
     if(rawStatus==="idle"){wasActive=false;return;}
