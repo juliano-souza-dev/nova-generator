@@ -149,7 +149,7 @@ fn wait_for_runtime_child(mut child: Child, description: &str) -> Result<std::pr
         if let Some(status) = child.try_wait().context("Não foi possível acompanhar o processo de preparação do runtime")? { return Ok(status); }
         if last_report.elapsed() >= Duration::from_secs(5) {
             let source = format!("Preparando runtime: {description}");
-            let _ = super::dependency_queue::report_process_activity(&source, started.elapsed().as_secs());
+            let _ = super::dependency_queue::report_process_waiting(&source, started.elapsed().as_secs());
             last_report = Instant::now();
         }
         thread::sleep(Duration::from_millis(250));
