@@ -317,7 +317,7 @@ pub fn set_key_from_stdin(provider: &str) -> Result<()> {
         bail!("The API key cannot be empty.");
     }
     set_key(provider, secret)?;
-    println!("API credential encrypted and stored in Shared configuration for '{provider}'.");
+    println!("API credential encrypted and stored in Nova configurationuration for '{provider}'.");
     Ok(())
 }
 
@@ -375,26 +375,26 @@ pub fn get_provider_settings_from_config(
     validate_id(app)?;
     validate_id(provider)?;
     let bytes = fs::read(config_path.as_ref())
-        .with_context(|| format!("Could not read Shared config {}", config_path.as_ref().display()))?;
+        .with_context(|| format!("Could not read Nova configuration {}", config_path.as_ref().display()))?;
     let document: serde_json::Value = serde_json::from_slice(&bytes)
-        .context("Shared config contains invalid JSON")?;
+        .context("Nova configuration contains invalid JSON")?;
     let configured_app = document.pointer("/application/id")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| anyhow!("Shared config does not declare application.id"))?;
+        .ok_or_else(|| anyhow!("Nova configuration does not declare application.id"))?;
     if configured_app != app {
-        bail!("Shared config belongs to '{configured_app}', not '{app}'.");
+        bail!("Nova configuration belongs to '{configured_app}', not '{app}'.");
     }
-    let entries = document.pointer("/shared/apiProviders")
+    let entries = document.pointer("/nova/apiProviders")
         .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| anyhow!("No API providers are available in this application's Shared config."))?;
+        .ok_or_else(|| anyhow!("No API providers are available in this application's Nova configuration."))?;
     let entry = entries.iter()
         .find(|item| item.get("id").and_then(serde_json::Value::as_str) == Some(provider))
         .ok_or_else(|| anyhow!("Application '{app}' is not authorized to use API '{provider}'."))?;
     serde_json::from_value(entry.clone())
-        .with_context(|| format!("Provider '{provider}' has an invalid Shared configuration"))
+        .with_context(|| format!("Provider '{provider}' has an invalid Nova configurationuration"))
 }
 
-/// Decrypts a credential from the application's local Shared config.
+/// Decrypts a credential from the application's local Nova configuration.
 pub fn get_provider_credential_from_config(
     config_path: impl AsRef<Path>,
     app: &str,
@@ -411,21 +411,21 @@ pub fn get_authorized_providers_from_config(
 ) -> Result<Vec<ProviderRuntimeConfig>> {
     validate_id(app)?;
     let bytes = fs::read(config_path.as_ref())
-        .with_context(|| format!("Could not read Shared config {}", config_path.as_ref().display()))?;
+        .with_context(|| format!("Could not read Nova configuration {}", config_path.as_ref().display()))?;
     let document: serde_json::Value = serde_json::from_slice(&bytes)
-        .context("Shared config contains invalid JSON")?;
+        .context("Nova configuration contains invalid JSON")?;
     let configured_app = document.pointer("/application/id")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| anyhow!("Shared config does not declare application.id"))?;
+        .ok_or_else(|| anyhow!("Nova configuration does not declare application.id"))?;
     if configured_app != app {
-        bail!("Shared config belongs to '{configured_app}', not '{app}'.");
+        bail!("Nova configuration belongs to '{configured_app}', not '{app}'.");
     }
-    let entries = document.pointer("/shared/apiProviders")
+    let entries = document.pointer("/nova/apiProviders")
         .and_then(serde_json::Value::as_array)
         .cloned()
         .unwrap_or_default();
     entries.into_iter().map(|entry| serde_json::from_value(entry)
-        .context("An API provider entry in Shared config is invalid"))
+        .context("An API provider entry in Nova configuration is invalid"))
         .collect()
 }
 
