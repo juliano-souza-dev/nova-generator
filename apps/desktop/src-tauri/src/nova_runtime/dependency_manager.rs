@@ -43,7 +43,7 @@ const DEFAULT_DEPENDENCIES: &[(&str, bool)] = &[
     ("forced-alignment", false),
 ];
 
-fn shared_root() -> Result<PathBuf> {
+fn nova_root() -> Result<PathBuf> {
     super::manager::root()
 }
 
@@ -945,7 +945,7 @@ pub fn provision_application(app_id: &str, installation_path: &str) -> Result<()
     }
 
     let declared = config.get("nova")
-        .and_then(|shared| shared.get("dependencies"))
+        .and_then(|nova| nova.get("dependencies"))
         .and_then(Value::as_array)
         .cloned()
         .or_else(|| config.get("dependencies").and_then(Value::as_array).cloned())
@@ -956,7 +956,7 @@ pub fn provision_application(app_id: &str, installation_path: &str) -> Result<()
     config["nova"]["dependencies"] = Value::Array(declared.clone());
     let dependencies = declared;
 
-    let root = shared_root()?;
+    let root = nova_root()?;
     for directory in ["tools", "runtimes", "models", "cache", "registry"] {
         fs::create_dir_all(root.join(directory))?;
     }
