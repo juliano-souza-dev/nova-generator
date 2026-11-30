@@ -144,11 +144,15 @@ pub fn create_nova_voice_profile(name: String, filename: String, audio_base64: S
     if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Já existe uma operação do ambiente em andamento.".into());
     }
-    nova_runtime::dependency_queue::begin_operation();
+    if let Err(error) = nova_runtime::dependency_queue::begin_tracked_operation("audio", "Clonar perfil de voz") {
+        DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+        return Err(format!("Não foi possível registrar o processamento: {error:#}"));
+    }
     std::thread::spawn(move || {
         let result = nova_runtime::voices::create_profile(&name, &filename, &audio_base64, &reference_text);
-        if let Err(error) = result {
-            let _ = nova_runtime::dependency_queue::set_failure(&format!("{error:#}"));
+        match result {
+            Ok(_) => { let _ = nova_runtime::dependency_queue::mark_operation_completed("Perfil de voz clonado e salvo na biblioteca"); }
+            Err(error) => { let _ = nova_runtime::dependency_queue::set_failure(&format!("{error:#}")); }
         }
         DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
     });
@@ -160,11 +164,15 @@ pub fn create_nova_voice_design_profile(name: String, instruct: String) -> Resul
     if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Já existe uma operação do ambiente em andamento.".into());
     }
-    nova_runtime::dependency_queue::begin_operation();
+    if let Err(error) = nova_runtime::dependency_queue::begin_tracked_operation("audio", "Criar perfil Voice Design") {
+        DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+        return Err(format!("Não foi possível registrar o processamento: {error:#}"));
+    }
     std::thread::spawn(move || {
         let result = nova_runtime::voices::create_voice_design_profile(&name, &instruct);
-        if let Err(error) = result {
-            let _ = nova_runtime::dependency_queue::set_failure(&format!("{error:#}"));
+        match result {
+            Ok(_) => { let _ = nova_runtime::dependency_queue::mark_operation_completed("Perfil Voice Design criado e salvo na biblioteca"); }
+            Err(error) => { let _ = nova_runtime::dependency_queue::set_failure(&format!("{error:#}")); }
         }
         DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
     });

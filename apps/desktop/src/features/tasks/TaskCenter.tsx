@@ -5,11 +5,11 @@ import { Activity, CheckCircle2, ChevronDown, CircleAlert, Clock3, LoaderCircle,
 
 type TaskKind = "download" | "import" | "trim" | "transcription" | "translation" | "export" | "installation" | "materials" | "dependencies" | "voice";
 type TaskStatus = "running" | "completed" | "failed" | "cancelled";
-type TaskEvent = { type:"started"|"completed"|"failed"; id:string; kind:TaskKind; title:string; message:string; timestamp:number };
+type TaskEvent = { type:"started"|"progress"|"completed"|"failed"; id:string; kind:TaskKind; title:string; message:string; timestamp:number; progress?:number|null; log?:string };
 type TaskRecord = { id:string; kind:TaskKind; title:string; status:TaskStatus; progress:number|null; message:string; logs:string[]; updatedAt:number; activityState?:string; activitySource?:string; inactiveSeconds?:number; processAlive?:boolean };
 type ProgressPayload = { projectId:string; status?:string; stage?:string; percent?:number; message:string };
 type ResourceProgressPayload = { resourceId:string; status?:"running"|"completed"|"failed"; percent?:number; message:string };
-type DependencyQueuePayload = { status?:string; progress?:number|null; current?:string; completed?:number; total?:number; downloadedBytes?:number; speedBytesPerSecond?:number; error?:string|null; failedDependencies?:string[]; results?:Array<{id?:string;status?:string;message?:string;path?:string}>; logs?:Array<{channel?:string;message?:string}>; activityState?:string; activitySource?:string; inactiveSeconds?:number; processAlive?:boolean };
+type DependencyQueuePayload = { taskKind?:string; taskTitle?:string; status?:string; progress?:number|null; current?:string; completed?:number; total?:number; downloadedBytes?:number; speedBytesPerSecond?:number; error?:string|null; failedDependencies?:string[]; results?:Array<{id?:string;status?:string;message?:string;path?:string}>; logs?:Array<{channel?:string;message?:string}>; activityState?:string; activitySource?:string; inactiveSeconds?:number; processAlive?:boolean };
 const formatBytes = (bytes:number) => { if(bytes < 1024) return `${bytes} B`; const units=["KB","MB","GB","TB"]; let value=bytes/1024; let index=0; while(value>=1024 && index<units.length-1){value/=1024;index++;} return `${value.toFixed(1)} ${units[index]}`; };
 
 const EVENT = "nova:task-center";
@@ -19,10 +19,11 @@ const labels:Record<TaskKind,string> = {download:"Download",import:"Importação
 export function publishTaskEvent(event:TaskEvent) {
   window.dispatchEvent(new CustomEvent<TaskEvent>(EVENT,{detail:event}));
 }
-export async function runTrackedTask<T>(kind:TaskKind,title:string,action:()=>Promise<T>):Promise<T> {
+export async function runTrackedTask<T>(kind:TaskKind,title:string,action:(report:(message:string,progress?:number|null,log?:string)=>void)=>Promise<T>):Promise<T> {
   const id=crypto.randomUUID();
+  const report=(message:string,progress:number|null=null,log?:string)=>publishTaskEvent({type:"progress",id,kind,title,message,progress,log,timestamp:Date.now()});
   publishTaskEvent({type:"started",id,kind,title,message:"Preparando tarefa...",timestamp:Date.now()});
-  try { const result=await action(); publishTaskEvent({type:"completed",id,kind,title,message:"Tarefa concluída com sucesso.",timestamp:Date.now()}); return result; }
+  try { const result=await action(report); publishTaskEvent({type:"completed",id,kind,title,message:"Tarefa concluída com sucesso.",timestamp:Date.now()}); return result; }
   catch(error) { publishTaskEvent({type:"failed",id,kind,title,message:error instanceof Error?error.message:String(error),timestamp:Date.now()}); throw error; }
 }
 
@@ -38,11 +39,12 @@ export default function TaskCenter() {
   const handle=(raw:Event)=>{const event=(raw as CustomEvent<TaskEvent>).detail;if(!event)return;
    setTasks(current=>{
     if(event.type==="started"){const started:TaskRecord={id:event.id,kind:event.kind,title:event.title,status:"running",progress:null,message:event.message,logs:[clock()+"  "+event.message],updatedAt:event.timestamp};return [started,...current].slice(0,15);}
+    if(event.type==="progress")return current.map(task=>task.id!==event.id?task:{...task,progress:event.progress==null?task.progress:Math.max(0,Math.min(100,event.progress)),message:event.message,updatedAt:event.timestamp,logs:event.log?[...task.logs,clock()+"  "+event.log].slice(-80):task.logs});
     const status:TaskStatus=event.type==="completed"?"completed":"failed";
     return current.map(task=>task.id!==event.id?task:{...task,status,progress:status==="completed"?100:task.progress,message:event.message,updatedAt:event.timestamp,logs:[...task.logs,clock()+"  "+event.message].slice(-80)});
    });
    if(event.type==="started"){activeEventKinds.current.add(event.kind);setOpen(true);}
-   else activeEventKinds.current.delete(event.kind);
+   else if(event.type!=="progress")activeEventKinds.current.delete(event.kind);
   };
   window.addEventListener(EVENT,handle);return()=>window.removeEventListener(EVENT,handle);
  },[]);
@@ -86,6 +88,7 @@ export default function TaskCenter() {
    try{
     const payload=await invoke<DependencyQueuePayload>("nova_dependency_queue_status");
     if(disposed)return;
+    if(payload.taskKind==="audio")return;
     const rawStatus=payload.status??"idle";
     const active=["queued","installing","cancelling"].includes(rawStatus);
     if(rawStatus==="idle"){wasActive=false;return;}
