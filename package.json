@@ -2,14 +2,15 @@
   "name": "nova-generator-workspace",
   "private": true,
   "version": "0.1.0",
-  "workspaces": ["apps/desktop"],
+  "workspaces": [
+    "apps/desktop"
+  ],
   "scripts": {
     "start": "node scripts/start-dev.mjs",
     "start-dev": "node scripts/start-dev.mjs",
     "build": "npm run tauri --workspace @nova-generator/desktop -- build",
     "dev": "node scripts/start-dev.mjs",
     "build-web": "npm run build --workspace @nova-generator/desktop",
-    "tauri": "npm run tauri --workspace @nova-generator/desktop",
-    "shared:init": "node scripts/prepare-shared-config.mjs"
+    "tauri": "npm run tauri --workspace @nova-generator/desktop"
   }
 }
