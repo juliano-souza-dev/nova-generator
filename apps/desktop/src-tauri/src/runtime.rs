@@ -130,6 +130,17 @@ pub fn set_nova_default_voice(voice_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn preview_nova_voice(voice_id: String, text: String, language: String) -> Result<String, String> {
+    if text.trim().is_empty() { return Err("Digite um texto para gerar a prévia.".into()); }
+    if text.chars().count() > 3000 { return Err("O texto da prévia deve ter no máximo 3.000 caracteres.".into()); }
+    let language = match language.as_str() {
+        "English" | "Portuguese" | "Spanish" | "French" | "German" | "Italian" | "Japanese" | "Korean" | "Chinese" | "Russian" => language,
+        _ => return Err("Idioma de síntese inválido.".into()),
+    };
+    nova_runtime::voices::preview(&voice_id, text.trim(), &language).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
 pub fn create_nova_voice_profile(name: String, filename: String, audio_base64: String, reference_text: String) -> Result<(), String> {
     if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Já existe uma operação do ambiente em andamento.".into());
