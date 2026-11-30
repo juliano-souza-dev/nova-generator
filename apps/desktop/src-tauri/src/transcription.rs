@@ -116,6 +116,9 @@ pub async fn nova_transcribe_voice_reference(
         return Err("Formato de áudio não suportado para transcrição.".into());
     }
 
+    crate::nova_runtime::dependency_queue::begin_tracked_operation("audio", "Transcrever áudio de referência vocal")
+        .map_err(|error| format!("Não foi possível registrar a transcrição: {error:#}"))?;
+    let _ = crate::nova_runtime::dependency_queue::report_operation_log("Validando e preparando o arquivo de referência");
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let bytes = base64::engine::general_purpose::STANDARD
@@ -134,12 +137,14 @@ pub async fn nova_transcribe_voice_reference(
 
             let ff = ffmpeg(&app_handle)?;
             let probe = ffprobe(&app_handle)?;
+            let _ = crate::nova_runtime::dependency_queue::report_operation_log("Convertendo a referência para o formato de análise");
             extract_audio(&ff, &source, &normalized)?;
             let duration_ms = duration(&probe, &normalized)?;
             if duration_ms == 0 {
                 return Err("Não foi possível identificar áudio válido no arquivo.".into());
             }
 
+            let _ = crate::nova_runtime::dependency_queue::report_operation_log("Executando reconhecimento de fala local com Faster-Whisper");
             let transcript = local(&normalized, "small", None)?;
             let text = transcript.cues.into_iter()
                 .map(|cue| cue.text.trim().to_string())
