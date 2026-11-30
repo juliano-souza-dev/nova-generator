@@ -705,7 +705,7 @@ fn validate_app_link(registry: &Registry, app_id: Option<&str>) -> Result<()> {
     if let Some(id) = app_id {
         validate_id(id)?;
         if !registry.applications.contains_key(id) {
-            bail!("Application '{id}' is not registered. Run: srm register {id} --name \"Application name\"");
+            bail!("Application '{id}' is not registered. register the application from Nova Generator settings");
         }
     }
     Ok(())
