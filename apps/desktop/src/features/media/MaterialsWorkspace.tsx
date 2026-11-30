@@ -369,7 +369,7 @@ setPedagogicalContent(savedPedagogicalContent?.contract === "ihub-pedagogical-co
     return () => window.clearTimeout(timeout);
   }, [projectId, assetId, loading, smartLearningMoments, sourceSignature]);
   const refreshVoices = useCallback(async () => {
-    const status = await invoke<any>("get_shared_runtime_status");
+    const status = await invoke<any>("get_nova_runtime_status");
     const available = Array.isArray(status?.voices) ? status.voices as SharedVoice[] : [];
     setVoices(available);
     setSelectedVoiceId(current => current && available.some(voice => voice.id === current)
