@@ -4,6 +4,7 @@ import MaterialsWorkspace from "./features/media/MaterialsWorkspace";
 import TtkMediaModule from "./features/ttk/TtkMediaModule";
 import TaskCenter from "./features/tasks/TaskCenter";
 import Settings from "./features/settings/Settings";
+import AudioStudio from "./features/audio/AudioStudio";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowLeft, ArrowRight, Check, Clock3, Copy, FolderKanban, Layers3,
@@ -21,7 +22,7 @@ type Project = {
   project_type: "materials" | "ttk_media" | "original";
   ttk_project_id?: string | null;
 };
-type View = "home" | "project" | "settings";
+type View = "home" | "project" | "settings" | "audio";
 
 const stages = ["Editorial", "Shadowing", "Prediction Listening", "Materiais"];
 const stageIcons = [FileText, AudioLines, AudioLines, Layers3];
@@ -112,6 +113,10 @@ export default function App() {
     return <div className="home-shell"><TaskCenter /><header className="home-topbar"><div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div></header><Settings onBack={() => setView("home")} /></div>;
   }
 
+  if (view === "audio") {
+    return <div className="home-shell"><TaskCenter /><header className="home-topbar"><div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></header><AudioStudio onBack={() => setView("home")} /></div>;
+  }
+
   if (view === "project" && activeProject?.project_type === "ttk_media" && activeProject.ttk_project_id) {
     return <TtkMediaModule
       key={activeProject.id}
@@ -151,7 +156,7 @@ export default function App() {
     <TaskCenter />
     <header className="home-topbar">
       <div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div>
-      <div className="home-top-actions"><span className="local-status"><i/> Ambiente local</span><button className="secondary-button" onClick={() => setView("settings")}><Settings2 size={15}/> Configurações</button><button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={17}/> Novo projeto</button></div>
+      <div className="home-top-actions"><span className="local-status"><i/> Ambiente local</span><button className="secondary-button" onClick={() => setView("audio")}><AudioLines size={15}/> Audio Studio</button><button className="secondary-button" onClick={() => setView("settings")}><Settings2 size={15}/> Configurações</button><button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={17}/> Novo projeto</button></div>
     </header>
     <main className="home-content">
       <section className="overview-head">
