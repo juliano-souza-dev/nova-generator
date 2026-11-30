@@ -314,6 +314,10 @@ pub fn create_profile(name: &str, filename: &str, audio_base64: &str, reference_
     let _ = super::dependency_queue::report_operation_log("Validando os recursos de áudio e o runtime de clonagem");
     let ffmpeg = executable(&root, "ffmpeg")?;
     let ffprobe = executable(&root, "ffprobe")?;
+    // Voice cloning is an on-demand capability: provision the runtime before validating it.
+    // This keeps first-time use on the same tracked processing operation instead of failing
+    // with an installation instruction that requires a manual trip to the dependency library.
+    let _runtime = ensure_runtime(&root)?;
     let (python, runner, model) = runtime_info(&root)?;
     let clock = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let now = clock.as_secs();
