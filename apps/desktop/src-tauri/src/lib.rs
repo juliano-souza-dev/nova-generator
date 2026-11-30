@@ -215,6 +215,7 @@ pub fn run() {
             runtime::cancel_nova_dependency_queue,
             runtime::list_nova_voices,
             runtime::set_nova_default_voice,
+            runtime::preview_nova_voice,
             runtime::create_nova_voice_profile,
             runtime::create_nova_voice_design_profile,
             runtime::nova_provider_catalog,
