@@ -462,6 +462,19 @@ pub(crate) fn report_install_progress(_progress: u32, current: &str) -> Result<(
     write_json(&path, &status)
 }
 
+pub(crate) fn report_process_waiting(source: &str, elapsed_seconds: u64) -> Result<()> {
+    let root = root()?;
+    let path = status_path(&root);
+    let mut status = read_json(&path)?;
+    status["processAlive"] = json!(true);
+    status["processId"] = json!(std::process::id());
+    status["inactiveSeconds"] = json!(elapsed_seconds);
+    status["activityState"] = json!("waiting");
+    status["activitySource"] = json!(source);
+    status["lastHeartbeatAt"] = json!(unix_timestamp());
+    write_json(&path, &status)
+}
+
 pub(crate) fn report_process_activity(source: &str, inactive_seconds: u64) -> Result<()> {
     let root = root()?;
     let path = status_path(&root);
