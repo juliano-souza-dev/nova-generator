@@ -5,41 +5,34 @@ Aplicação desktop para criação, edição e exportação de materiais educaci
 - Desktop: Tauri 2 + React 19 + TypeScript + Vite.
 - Backend nativo: Rust.
 - Arquitetura: monólito modular.
-- Dependências de execução, ferramentas, modelos, diretórios globais e provedores de API: Shared Runtime Manager.
+- Runtime, ferramentas, modelos, provedores, credenciais e armazenamento de recursos são responsabilidades do próprio Nova Generator.
 
-Node.js, npm e Rust estável são necessários para construir a aplicação. Recursos de execução como FFmpeg, FFprobe, Python, faster-whisper e yt-dlp são declarados em `shared.config.example.json` e resolvidos pelo Shared Runtime Manager.
+## Desenvolvimento
 
-## Shared Runtime Manager
-
-O Nova Generator consome o vínculo local `shared.config.json`, provisionado pelo Shared Runtime Manager. Esse arquivo é específico da instalação e permanece fora do Git.
-
-### Preparar o vínculo
-
-Na raiz do repositório, execute uma vez:
+Requisitos: Node.js, npm e Rust estável.
 
 ```bash
-npm run shared:init
+npm install --no-audit --no-fund --no-package-lock
+npm run build-web
+npm run tauri --workspace @nova-generator/desktop -- dev
 ```
 
-O comando cria `shared.config.json` a partir de `shared.config.example.json`, mas nunca sobrescreve um arquivo existente. Depois, registre o diretório do Nova Generator no Shared Runtime Manager e sincronize suas dependências. O Shared preserva as declarações de dependências e provedores e provisiona os caminhos resolvidos.
+## Runtime e recursos
 
-- O identificador registrado da aplicação é `nova-generator`.
-- Dependências e provedores permitidos são declarados pelo Nova; caminhos resolvidos e provedores autorizados são provisionados pelo Shared.
-- O diretório global de vídeos originais é lido exclusivamente de `shared.directories.mediaShared`.
-- FFmpeg e yt-dlp são executados a partir dos caminhos registrados em `shared.resources`.
-- Endpoints, modelos e credenciais autorizadas são lidos pelo SDK Rust oficial `shared-runtime-manager`. Credenciais descriptografadas permanecem no backend nativo e nunca são enviadas ao React.
-- O Shared Runtime Manager não precisa permanecer aberto depois de provisionar/sincronizar o vínculo.
+O Nova Generator é o único proprietário do seu ambiente de execução. Não existe serviço, aplicativo ou gerenciador externo obrigatório para iniciar, configurar ou utilizar a aplicação.
 
-Para provedores de API, autorize o Nova Generator no provedor desejado pelo Shared Runtime Manager e sincronize novamente a aplicação. Em uma instalação distribuída, o Shared deve ser vinculado ao diretório de instalação do aplicativo para provisionar o arquivo local nesse ambiente.
+O próprio aplicativo deve:
 
-### Forced Alignment (Word by Word)
+- detectar e preparar dependências necessárias;
+- instalar recursos opcionais sob demanda;
+- manter ferramentas, modelos, workers e caches em diretórios pertencentes à aplicação;
+- gerenciar configurações e credenciais com segurança, sem expor segredos ao React, aos logs ou a argumentos de processos;
+- apresentar o estado das instalações, progresso, logs e possibilidade de cancelamento quando aplicável.
 
-O Forced Alignment é um recurso opcional gerenciado integralmente pelo Shared Runtime Manager. Para instalá-lo:
+Nenhum módulo deve depender de um runtime externo ou de arquivos de configuração provisionados por outra aplicação.
 
-```powershell
-srm install forced-alignment --app nova-generator
-```
+## Documentação técnica
 
-O Shared cria o ambiente Python isolado, instala WhisperX e mantém os modelos acústicos no armazenamento global. O Nova Generator apenas lê o caminho provisionado em `shared.resources.forced-alignment`; não instala nem mantém cópias desses recursos.
+Consulte `ARCHITECTURE.md` para os princípios de modularização, direção das dependências e contratos internos.
 
-Consulte `docs/WORD-BY-WORD-SYNC.md` para a arquitetura de alinhamento incremental por blocos e `ARCHITECTURE.md` antes de introduzir novas funcionalidades.
+O documento `docs/WORD-BY-WORD-SYNC.md` descreve o alinhamento incremental por blocos.
