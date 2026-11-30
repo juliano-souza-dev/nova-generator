@@ -394,8 +394,8 @@ pub fn create_voice_design_profile(name: &str, instruct: &str) -> Result<Value> 
     if name.is_empty() { bail!("Informe um nome para a voz."); }
     if !(10..=800).contains(&instruct.chars().count()) { bail!("A descrição da voz precisa ter entre 10 e 800 caracteres."); }
     let root = root()?;
-    let runtime = root.join("runtimes/qwen3-tts-clone");
-    let manifest: Value = serde_json::from_slice(&fs::read(runtime.join("runtime.json")).context("Instale primeiro Qwen3-TTS Base · Voice Cloning.")?)?;
+    let runtime = ensure_voice_design_runtime(&root)?;
+    let manifest: Value = serde_json::from_slice(&fs::read(runtime.join("runtime.json")).context("Não foi possível carregar o runtime Qwen3-TTS.")?)?;
     let python = PathBuf::from(manifest.get("python").and_then(Value::as_str).ok_or_else(|| anyhow!("Runtime sem Python"))?);
     let runner = runtime.join("voice_runner.py");
     let source = include_str!("assets/qwen3_tts/voice_runner.py");
