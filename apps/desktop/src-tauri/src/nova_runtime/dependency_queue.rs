@@ -74,10 +74,10 @@ fn read_json(path: &Path) -> Result<Value> {
 }
 fn dependencies_for(config: &Value) -> Vec<String> {
     let top = config.get("dependencies").and_then(Value::as_array);
-    let shared = config.pointer("/nova/dependencies").and_then(Value::as_array);
-    let declared_count = top.map(|items| items.len()).unwrap_or(0) + shared.map(|items| items.len()).unwrap_or(0);
+    let nova = config.pointer("/nova/dependencies").and_then(Value::as_array);
+    let declared_count = top.map(|items| items.len()).unwrap_or(0) + nova.map(|items| items.len()).unwrap_or(0);
     let mut ids = BTreeSet::new();
-    for value in top.into_iter().flatten().chain(shared.into_iter().flatten()) {
+    for value in top.into_iter().flatten().chain(nova.into_iter().flatten()) {
         if value.get("required").and_then(Value::as_bool).unwrap_or(true) {
             if let Some(id) = value.get("id").and_then(Value::as_str) { ids.insert(id.to_owned()); }
         }
@@ -272,12 +272,12 @@ fn refresh_registered_configs(root: &Path, resolved: &Value) -> Result<()> {
             }
         }
         let resolved_count = app_resolved.len();
-        let mut shared_resources = config.pointer("/nova/resources")
+        let mut nova_resources = config.pointer("/nova/resources")
             .filter(|value| value.is_object()).cloned().unwrap_or_else(|| json!({}));
         for (id, path) in &app_resolved {
-            shared_resources[id] = Value::String(path.clone());
+            nova_resources[id] = Value::String(path.clone());
         }
-        config["nova"]["resources"] = shared_resources;
+        config["nova"]["resources"] = nova_resources;
         config["nova"]["resolvedDependencies"] = serde_json::to_value(app_resolved)?;
         config["nova"]["dependencyStatus"] = json!({
             "updatedAt": chrono_placeholder_timestamp(),
@@ -290,9 +290,9 @@ fn refresh_registered_configs(root: &Path, resolved: &Value) -> Result<()> {
 }
 fn dependencies_for_without_default(config: &Value) -> Vec<String> {
     let top = config.get("dependencies").and_then(Value::as_array);
-    let shared = config.pointer("/nova/dependencies").and_then(Value::as_array);
+    let nova = config.pointer("/nova/dependencies").and_then(Value::as_array);
     let mut ids = BTreeSet::new();
-    for value in top.into_iter().flatten().chain(shared.into_iter().flatten()) {
+    for value in top.into_iter().flatten().chain(nova.into_iter().flatten()) {
         // Link optional declarations too, but only when their resource is installed.
         if let Some(id) = value.get("id").and_then(Value::as_str) {
             ids.insert(id.to_owned());
@@ -391,7 +391,7 @@ pub fn record_history() -> Result<()> {
     write_json(&path, &history)
 }
 
-/// Update the visible progress while a single shared resource is being provisioned.
+/// Update the visible progress while a single nova resource is being provisioned.
 fn unix_timestamp() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
@@ -557,7 +557,7 @@ mod tests {
     #[test]
     fn example_template_promotes_forced_alignment_and_preserves_custom_dependencies() {
         let directory = std::env::temp_dir().join(format!(
-            "shared-runtime-template-test-{}",
+            "nova-runtime-template-test-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&directory);
