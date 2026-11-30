@@ -35,7 +35,7 @@ pub struct NovaDependencySummary {
 }
 
 #[tauri::command]
-pub fn get_shared_settings(app: AppHandle) -> Result<Value, String> {
+pub fn get_nova_settings(app: AppHandle) -> Result<Value, String> {
     ensure_nova_registration(&app)?;
     let example: Value = serde_json::from_str(include_str!("../../../../libs-example.json"))
         .map_err(|e| format!("libs-example.json inválido: {e}"))?;
@@ -73,7 +73,7 @@ pub fn get_shared_settings(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub fn synchronize_shared_dependencies(app: AppHandle) -> Result<(), String> {
+pub fn synchronize_nova_dependencies(app: AppHandle) -> Result<(), String> {
     let app_root = ensure_nova_registration(&app)?;
     if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("A sincronização de dependências já está em andamento.".into());
@@ -100,12 +100,12 @@ pub fn synchronize_shared_dependencies(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn shared_dependency_queue_status() -> Result<Value, String> {
+pub fn nova_dependency_queue_status() -> Result<Value, String> {
     nova_runtime::dependency_queue::status().map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-pub fn cancel_shared_dependency_queue() -> Result<(), String> {
+pub fn cancel_nova_dependency_queue() -> Result<(), String> {
     let status = nova_runtime::dependency_queue::status()
         .map_err(|e| format!("Não foi possível consultar o processamento ativo: {e:#}"))?;
     let state = status.get("status").and_then(Value::as_str).unwrap_or("idle");
@@ -120,17 +120,17 @@ pub fn cancel_shared_dependency_queue() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn list_shared_voices() -> Result<Value, String> {
+pub fn list_nova_voices() -> Result<Value, String> {
     nova_runtime::voices::list().map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-pub fn set_shared_default_voice(voice_id: String) -> Result<(), String> {
+pub fn set_nova_default_voice(voice_id: String) -> Result<(), String> {
     nova_runtime::voices::set_default(&voice_id).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-pub fn create_shared_voice_profile(name: String, filename: String, audio_base64: String, reference_text: String) -> Result<(), String> {
+pub fn create_nova_voice_profile(name: String, filename: String, audio_base64: String, reference_text: String) -> Result<(), String> {
     if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Já existe uma operação do ambiente em andamento.".into());
     }
@@ -146,7 +146,7 @@ pub fn create_shared_voice_profile(name: String, filename: String, audio_base64:
 }
 
 #[tauri::command]
-pub fn create_shared_voice_design_profile(name: String, instruct: String) -> Result<(), String> {
+pub fn create_nova_voice_design_profile(name: String, instruct: String) -> Result<(), String> {
     if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Já existe uma operação do ambiente em andamento.".into());
     }
@@ -162,37 +162,37 @@ pub fn create_shared_voice_design_profile(name: String, instruct: String) -> Res
 }
 
 #[tauri::command]
-pub fn shared_provider_catalog() -> Result<Value, String> {
+pub fn nova_provider_catalog() -> Result<Value, String> {
     nova_runtime::api::provider_catalog().map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-pub fn shared_api_providers() -> Result<Vec<nova_runtime::api::ProviderInfo>, String> {
+pub fn nova_api_providers() -> Result<Vec<nova_runtime::api::ProviderInfo>, String> {
     nova_runtime::api::providers().map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-pub fn save_shared_api_provider(provider: String, name: String, endpoint: String, model: String) -> Result<(), String> {
+pub fn save_nova_api_provider(provider: String, name: String, endpoint: String, model: String) -> Result<(), String> {
     nova_runtime::api::add(&provider, &name, &endpoint, &model).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-pub fn save_shared_api_key(provider: String, secret: String) -> Result<(), String> {
+pub fn save_nova_api_key(provider: String, secret: String) -> Result<(), String> {
     nova_runtime::api::set_key(&provider, &secret).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-pub fn authorize_shared_api_provider(provider: String) -> Result<(), String> {
+pub fn authorize_nova_api_provider(provider: String) -> Result<(), String> {
     nova_runtime::api::authorize(&provider, APPLICATION_ID).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-pub fn revoke_shared_api_provider(provider: String) -> Result<(), String> {
+pub fn revoke_nova_api_provider(provider: String) -> Result<(), String> {
     nova_runtime::api::revoke(&provider, APPLICATION_ID).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
-pub fn shared_available_api_models(provider: String) -> Result<Vec<String>, String> {
+pub fn nova_available_api_models(provider: String) -> Result<Vec<String>, String> {
     nova_runtime::api::available_models(&provider).map_err(|e| format!("{e:#}"))
 }
 
@@ -230,8 +230,8 @@ pub struct NovaProviderSummary {
 pub struct NovaRuntimeStatus {
     pub configured: bool,
     pub application_id: String,
-    pub media_shared_path: String,
-    pub media_shared_ready: bool,
+    pub media_nova_path: String,
+    pub media_nova_ready: bool,
     pub forced_alignment_path: Option<String>,
     pub forced_alignment_python_path: Option<String>,
     pub forced_alignment_runner_path: Option<String>,
@@ -276,7 +276,7 @@ fn load_config(app: &AppHandle) -> Result<(PathBuf, Value), String> {
 }
 
 /// Resolves the media cache directory from the Nova application's integrated Nova Generator config.
-pub(crate) fn resolve_media_shared_directory(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn resolve_media_nova_directory(app: &AppHandle) -> Result<PathBuf, String> {
     ensure_nova_registration(app)?;
     let (_, config) = load_config(app)?;
     let raw = config.pointer("/nova/directories/media")
@@ -348,10 +348,10 @@ pub(crate) fn resolve_provider_credential(app: &AppHandle, provider_id: &str) ->
 pub fn get_nova_runtime_status(app: AppHandle) -> Result<NovaRuntimeStatus, String> {
     ensure_nova_registration(&app)?;
     let (path, config) = load_config(&app)?;
-    let media_shared = config.pointer("/nova/directories/media")
+    let media_nova = config.pointer("/nova/directories/media")
         .and_then(Value::as_str)
         .ok_or("O Nova Generator não registrou nova.directories.media. Sincronize o vínculo desta aplicação.")?;
-    let media_path = PathBuf::from(media_shared);
+    let media_path = PathBuf::from(media_nova);
     if !media_path.is_absolute() {
         return Err("nova.directories.media precisa conter um caminho absoluto.".into());
     }
@@ -409,8 +409,8 @@ pub fn get_nova_runtime_status(app: AppHandle) -> Result<NovaRuntimeStatus, Stri
     Ok(NovaRuntimeStatus {
         configured: true,
         application_id: APPLICATION_ID.into(),
-        media_shared_ready: media_path.is_dir(),
-        media_shared_path: media_path.to_string_lossy().into_owned(),
+        media_nova_ready: media_path.is_dir(),
+        media_nova_path: media_path.to_string_lossy().into_owned(),
         forced_alignment_path: alignment_runtime.map(|value| value.to_string_lossy().into_owned()),
         forced_alignment_python_path: alignment_python.map(|value| value.to_string_lossy().into_owned()),
         forced_alignment_runner_path: alignment_runner.map(|value| value.to_string_lossy().into_owned()),
