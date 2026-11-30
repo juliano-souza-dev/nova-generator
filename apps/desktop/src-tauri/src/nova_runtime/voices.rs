@@ -91,6 +91,8 @@ fn run_cancellable(command: &mut Command, description: &str) -> Result<()> {
         }
 
         if let Some(status) = child.try_wait()? {
+            if let Some(reader) = stdout_reader { let _ = reader.join(); }
+            if let Some(reader) = stderr_reader { let _ = reader.join(); }
             while let Ok((channel, chunk)) = receiver.try_recv() {
                 let line = chunk.trim();
                 if !line.is_empty() {
@@ -99,8 +101,6 @@ fn run_cancellable(command: &mut Command, description: &str) -> Result<()> {
                     diagnostics.push('\n');
                 }
             }
-            if let Some(reader) = stdout_reader { let _ = reader.join(); }
-            if let Some(reader) = stderr_reader { let _ = reader.join(); }
             let _ = super::dependency_queue::report_process_finished();
             if status.success() {
                 return Ok(());
