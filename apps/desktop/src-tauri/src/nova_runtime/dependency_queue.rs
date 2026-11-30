@@ -6,6 +6,42 @@ static QUEUE_LOCK: Mutex<()> = Mutex::new(());
 static CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 pub fn begin_operation() { CANCEL_REQUESTED.store(false, Ordering::SeqCst); }
+
+pub fn begin_tracked_operation(kind: &str, title: &str) -> Result<()> {
+    CANCEL_REQUESTED.store(false, Ordering::SeqCst);
+    let root = root()?;
+    let status = json!({
+        "status": "installing",
+        "progress": Value::Null,
+        "progressMode": "indeterminate",
+        "current": title,
+        "taskKind": kind,
+        "taskTitle": title,
+        "logs": [{"channel":"stdout","message":format!("{title}: iniciado")}],
+        "processAlive": true,
+        "processId": std::process::id(),
+        "activityState": "active",
+        "activitySource": "audio-studio",
+        "lastActivityAt": unix_timestamp()
+    });
+    write_json(&status_path(&root), &status)
+}
+
+pub fn report_operation_log(message: &str) -> Result<()> {
+    let root = root()?;
+    let path = status_path(&root);
+    let mut status = read_json(&path)?;
+    status["current"] = json!(message);
+    status["lastActivityAt"] = json!(unix_timestamp());
+    status["processAlive"] = json!(true);
+    if let Some(logs) = status["logs"].as_array_mut() {
+        logs.push(json!({"channel":"stdout","message":message}));
+        if logs.len() > 120 { let excess = logs.len() - 120; logs.drain(0..excess); }
+    } else {
+        status["logs"] = json!([{"channel":"stdout","message":message}]);
+    }
+    write_json(&path, &status)
+}
 pub fn cancel_requested() -> bool { CANCEL_REQUESTED.load(Ordering::SeqCst) }
 pub fn request_cancel() -> Result<()> {
     CANCEL_REQUESTED.store(true, Ordering::SeqCst);
@@ -405,6 +441,16 @@ pub(crate) fn report_install_progress(_progress: u32, current: &str) -> Result<(
     status["progress"] = Value::Null;
     status["progressMode"] = json!("indeterminate");
     status["current"] = json!(current);
+    status["lastActivityAt"] = json!(unix_timestamp());
+    status["processAlive"] = json!(true);
+    if let Some(logs) = status["logs"].as_array_mut() {
+        if logs.last().and_then(|entry| entry.get("message")).and_then(Value::as_str) != Some(current) {
+            logs.push(json!({"channel":"stdout","message":current}));
+            if logs.len() > 120 { let excess = logs.len() - 120; logs.drain(0..excess); }
+        }
+    } else {
+        status["logs"] = json!([{"channel":"stdout","message":current}]);
+    }
     status["completed"] = Value::Null;
     status["total"] = Value::Null;
     status["activityState"] = json!("active");
@@ -520,10 +566,23 @@ pub fn remove_application(app_id: &str) -> Result<()> {
 
 pub fn set_failure(message: &str) -> Result<()> {
     let root = root()?;
-    write_json(&status_path(&root), &json!({
-        "status":"error","progress":0,"progressMode":"indeterminate","current":"Falha no processamento da fila",
-        "error":message,"results":[],"processAlive":false,"activityState":"failed","lastActivityAt":unix_timestamp()
-    }))?;
+    let path = status_path(&root);
+    let mut status = read_json(&path)?;
+    status["status"] = json!("error");
+    status["progress"] = Value::Null;
+    status["progressMode"] = json!("indeterminate");
+    status["current"] = json!("Falha no processamento");
+    status["error"] = json!(message);
+    status["processAlive"] = json!(false);
+    status["activityState"] = json!("failed");
+    status["lastActivityAt"] = json!(unix_timestamp());
+    if let Some(logs) = status["logs"].as_array_mut() {
+        logs.push(json!({"channel":"stderr","message":message}));
+        if logs.len() > 120 { let excess = logs.len() - 120; logs.drain(0..excess); }
+    } else {
+        status["logs"] = json!([{"channel":"stderr","message":message}]);
+    }
+    write_json(&path, &status)?;
     record_history()
 }
 
