@@ -415,6 +415,3 @@ pub(crate) fn project_media_root(app: &AppHandle, project_id: &str) -> Result<Pa
     project_dir(app, project_id)
 }
 
-pub(crate) fn nova_ffmpeg_path(app: &AppHandle) -> Result<PathBuf, String> {
-    crate::media_tools::ensure_media_tools(app).map(|tools| tools.ffmpeg)
-}
