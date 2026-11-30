@@ -14,7 +14,7 @@ const REGISTRY_FILE: &str = "registry/state.json";
 const SOX_URL: &str = "https://sourceforge.net/projects/sox/files/sox/14.4.2/sox-14.4.2-win32.zip/download";
 const SOX_VERSION: &str = "14.4.2";
 const SOX_SHA1: &str = "825b218c275687a38e96bf838dcfdd2e9bd55a25";
-const USER_AGENT: &str = "JulianoDev-SharedRuntimeManager/0.2";
+const USER_AGENT: &str = "JulianoDev-NovaGenerator/1.0";
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Registry {
@@ -79,7 +79,7 @@ pub fn root() -> Result<PathBuf> {
     #[cfg(not(windows))]
     let base = dirs::data_local_dir().context("Could not determine the local data directory")?;
 
-    Ok(base.join("JulianoDev").join("SharedRuntime"))
+    Ok(base.join("JulianoDev").join("NovaGenerator").join("Resources"))
 }
 
 /// Returns the per-user Hugging Face Hub cache without creating or moving its contents.
@@ -230,7 +230,7 @@ pub fn register_app_at_path(app_id: &str, name: &str, installation_path: &str) -
         bail!("Application installation directory does not exist: {}", requested_path.display());
     }
     let canonical_path = requested_path.canonicalize()
-        .with_context(|| format!("Could not resolve application directory: {}", requested_path.display()))?;
+        .with_context(|| format!("Could not resolve Nova application directory: {}", requested_path.display()))?;
     let base = ensure_layout()?;
     let _lock = lock_registry(&base)?;
     let mut registry = read_registry(&base)?;
@@ -280,7 +280,7 @@ fn write_application_config(shared_root: &Path, app_id: &str, app: &Application)
             .with_context(|| format!("Existing {} contains invalid JSON; refusing to overwrite it", config_path.display()))?
     } else if app_root.join("libs.json").is_file() || app_root.join("shared.config.json").is_file() {
         // One-time migration path: preserve existing project-local settings when
-        // moving an older registration into the central Shared Runtime directory.
+        // moving an older registration into the Nova resource directory.
         let legacy_path = if app_root.join("libs.json").is_file() { app_root.join("libs.json") } else { app_root.join("shared.config.json") };
         serde_json::from_slice(&fs::read(&legacy_path)
             .with_context(|| format!("Could not read legacy config {}", legacy_path.display()))?)
@@ -308,14 +308,14 @@ fn write_application_config(shared_root: &Path, app_id: &str, app: &Application)
         .filter_map(|id| resource_registry.resources.get(id).map(|resource| (id.clone(), resource.install_path.clone())))
         .collect();
 
-    // The Shared registry identity (app_id) is independent from the identity
+    // The Nova registry identity (app_id) is independent from the identity
     // declared by the consuming project's config. Never rewrite application.id
     // or application.name here: repositories may intentionally reuse a config
     // created for another app (for example, ihub-generator inside nova-generator).
     let application = document.get("application").cloned()
         .filter(|value| value.is_object()).unwrap_or_else(|| serde_json::json!({}));
 
-    // Application-owned declarations must survive every Shared refresh.
+    // Application-owned declarations must survive every Nova resource refresh.
     let mut shared = match document.get("shared") {
         Some(value) if value.is_object() => value.clone(),
         Some(_) => bail!("{} has an invalid 'shared' section; refusing to replace application declarations.", config_path.display()),
@@ -342,7 +342,7 @@ fn write_application_config(shared_root: &Path, app_id: &str, app: &Application)
     validate_declarations(&shared, "providers")?;
 
     // Resolve only resources explicitly declared by this application. Optional
-    // resources become visible after an explicit Shared installation.
+    // resources become visible after an explicit Nova installation.
     let declared_ids: std::collections::BTreeSet<String> = shared["dependencies"]
         .as_array().into_iter().flatten()
         .filter_map(|entry| entry.get("id").and_then(serde_json::Value::as_str).map(str::to_owned))
@@ -362,7 +362,7 @@ fn write_application_config(shared_root: &Path, app_id: &str, app: &Application)
         }
     }
 
-    // Shared-owned fields are refreshed from the central registry.
+    // Nova-owned fields are refreshed from the central registry.
     shared["enabled"] = serde_json::Value::Bool(true);
     shared["root"] = serde_json::Value::String(shared_root.display().to_string());
     shared["directories"] = serde_json::json!({
@@ -383,7 +383,7 @@ fn write_application_config(shared_root: &Path, app_id: &str, app: &Application)
     shared["resolvedDependencies"] = serde_json::to_value(installed_resources)?;
     // API providers are Shared-owned and are materialized only for authorized applications.
     shared["apiProviders"] = serde_json::to_value(super::api::providers_for_app(app_id)?)?;
-    // Shared-owned voice profiles are centrally stored and exposed by absolute path.
+    // Nova-owned voice profiles are centrally stored and exposed by absolute path.
     shared["voices"] = super::voices::config_for_consumers(shared_root)?;
 
     document["schemaVersion"] = serde_json::Value::String("1.0".to_owned());
