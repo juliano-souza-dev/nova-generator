@@ -230,8 +230,8 @@ pub struct NovaProviderSummary {
 pub struct NovaRuntimeStatus {
     pub configured: bool,
     pub application_id: String,
-    pub media_nova_path: String,
-    pub media_nova_ready: bool,
+    pub media_path: String,
+    pub media_ready: bool,
     pub forced_alignment_path: Option<String>,
     pub forced_alignment_python_path: Option<String>,
     pub forced_alignment_runner_path: Option<String>,
@@ -284,10 +284,10 @@ pub(crate) fn resolve_media_nova_directory(app: &AppHandle) -> Result<PathBuf, S
         .ok_or("A biblioteca local de mídia não foi configurada. Abra Configurações > Biblioteca de dependências e sincronize o ambiente.")?;
     let directory = PathBuf::from(raw);
     if !directory.is_absolute() {
-        return Err("O caminho da biblioteca compartilhada de mídia precisa ser absoluto.".into());
+        return Err("O caminho da biblioteca local de mídia precisa ser absoluto.".into());
     }
     fs::create_dir_all(&directory)
-        .map_err(|error| format!("Não foi possível preparar a biblioteca compartilhada de mídia: {error}"))?;
+        .map_err(|error| format!("Não foi possível preparar a biblioteca local de mídia: {error}"))?;
     Ok(directory)
 }
 
@@ -409,8 +409,8 @@ pub fn get_nova_runtime_status(app: AppHandle) -> Result<NovaRuntimeStatus, Stri
     Ok(NovaRuntimeStatus {
         configured: true,
         application_id: APPLICATION_ID.into(),
-        media_nova_ready: media_path.is_dir(),
-        media_nova_path: media_path.to_string_lossy().into_owned(),
+        media_ready: media_path.is_dir(),
+        media_path: media_path.to_string_lossy().into_owned(),
         forced_alignment_path: alignment_runtime.map(|value| value.to_string_lossy().into_owned()),
         forced_alignment_python_path: alignment_python.map(|value| value.to_string_lossy().into_owned()),
         forced_alignment_runner_path: alignment_runner.map(|value| value.to_string_lossy().into_owned()),
