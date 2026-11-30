@@ -70,7 +70,7 @@ impl AlignmentWorker {
                 .chain(std::env::split_paths(&current_path))
         ).map_err(|error| format!("Não foi possível preparar o PATH do WhisperX: {error}"))?;
         command.env("PATH", runtime_path);
-        crate::shared_runtime_manager::manager::configure_huggingface_command(&mut command)
+        crate::nova_runtime::manager::configure_huggingface_command(&mut command)
             .map_err(|error| format!("Não foi possível configurar o cache Hugging Face: {error}"))?;
         let mut child = command
             .arg("-u")
