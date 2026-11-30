@@ -75,7 +75,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let log_guard = logging::initialize(&app_data_directory.join("logs")).map_err(std::io::Error::other)?;
     let projects_directory = app_data_directory.join("projects");
     fs::create_dir_all(&projects_directory)?;
-    let media_shared_directory = match crate::shared_runtime::resolve_media_shared_directory(app.handle()) {
+    let media_shared_directory = match crate::runtime::resolve_media_nova_directory(app.handle()) {
         Ok(directory) => Some(directory),
         Err(error) => { tracing::error!("Não foi possível resolver mediaShared pelo Shared Runtime integrado do Nova: {error}"); None }
     };
