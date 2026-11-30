@@ -318,7 +318,7 @@ pub fn set_key_from_stdin(provider: &str) -> Result<()> {
         bail!("The API key cannot be empty.");
     }
     set_key(provider, secret)?;
-    println!("API credential encrypted and stored in Nova configurationuration for '{provider}'.");
+    println!("API credential encrypted and stored in Nova configuration for '{provider}'.");
     Ok(())
 }
 
@@ -392,7 +392,7 @@ pub fn get_provider_settings_from_config(
         .find(|item| item.get("id").and_then(serde_json::Value::as_str) == Some(provider))
         .ok_or_else(|| anyhow!("Application '{app}' is not authorized to use API '{provider}'."))?;
     serde_json::from_value(entry.clone())
-        .with_context(|| format!("Provider '{provider}' has an invalid Nova configurationuration"))
+        .with_context(|| format!("Provider '{provider}' has an invalid Nova configuration"))
 }
 
 /// Decrypts a credential from the application's local Nova configuration.
