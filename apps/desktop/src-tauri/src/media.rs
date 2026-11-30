@@ -98,7 +98,7 @@ fn run_ytdlp(s: &NovaMediaResources, args: &[String]) -> Result<std::process::Ou
     }
     cmd.output().map_err(|e| format!("Não foi possível iniciar o yt-dlp: {e}"))
 }
-fn inspect(s: &Shared, raw: &str) -> Result<YoutubeInspection, String> {
+fn inspect(s: &NovaMediaResources, raw: &str) -> Result<YoutubeInspection, String> {
     if raw.trim().is_empty() { return Err("Cole um link do YouTube.".into()); }
     let out = run_ytdlp(s, &vec!["--dump-single-json".into(), "--skip-download".into(), "--no-playlist".into(), "--no-warnings".into(), "--socket-timeout".into(), "20".into(), raw.trim().into()])?;
     if !out.status.success() { return Err(format!("Não foi possível consultar o vídeo: {}", String::from_utf8_lossy(&out.stderr).trim())); }
