@@ -77,7 +77,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(&projects_directory)?;
     let media_directory = match crate::runtime::resolve_media_nova_directory(app.handle()) {
         Ok(directory) => Some(directory),
-        Err(error) => { tracing::error!("Não foi possível resolver media pelo Shared Runtime integrado do Nova: {error}"); None }
+        Err(error) => { tracing::error!("Não foi possível resolver media pelo Nova Generator integrado do Nova: {error}"); None }
     };
     let youtube_cache = YoutubeCache::new(media_directory);
     let sound_library_directory = app_data_directory.join("sound-library");
