@@ -112,7 +112,7 @@ pub fn configure_huggingface_command(command: &mut std::process::Command) -> Res
 
 fn ensure_layout() -> Result<PathBuf> {
     let base = root()?;
-    for directory in ["registry", "applications", "cache", "tools", "runtimes", "models", "media-shared", "voices"] {
+    for directory in ["registry", "applications", "cache", "tools", "runtimes", "models", "media", "voices"] {
         fs::create_dir_all(base.join(directory))?;
     }
     Ok(base)
@@ -254,7 +254,7 @@ fn application_config_path(shared_root: &Path, app_id: &str) -> PathBuf {
     shared_root.join("applications").join(app_id).join("libs.json")
 }
 
-/// Refresh generated configuration files after the shared resource registry changes.
+/// Refresh generated configuration files after the Nova resource registry changes.
 pub(crate) fn refresh_application_configs(shared_root: &Path) -> Result<()> {
     let registry = read_registry(shared_root)?;
     for (app_id, app) in &registry.applications {
@@ -278,18 +278,18 @@ fn write_application_config(shared_root: &Path, app_id: &str, app: &Application)
             .with_context(|| format!("Could not read existing {}", config_path.display()))?;
         serde_json::from_slice(&bytes)
             .with_context(|| format!("Existing {} contains invalid JSON; refusing to overwrite it", config_path.display()))?
-    } else if app_root.join("libs.json").is_file() || app_root.join("shared.config.json").is_file() {
+    } else if app_root.join("libs.json").is_file() || app_root.join("nova.config.json").is_file() {
         // One-time migration path: preserve existing project-local settings when
         // moving an older registration into the Nova resource directory.
-        let legacy_path = if app_root.join("libs.json").is_file() { app_root.join("libs.json") } else { app_root.join("shared.config.json") };
+        let legacy_path = if app_root.join("libs.json").is_file() { app_root.join("libs.json") } else { app_root.join("nova.config.json") };
         serde_json::from_slice(&fs::read(&legacy_path)
             .with_context(|| format!("Could not read legacy config {}", legacy_path.display()))?)
             .with_context(|| format!("Legacy config {} contains invalid JSON", legacy_path.display()))?
     } else {
         let template_path = [
             app_root.join("libs-example.json"),
-            app_root.join("shared-example.config.json"),
-            app_root.join("shared.config.example.json"),
+            app_root.join("nova-example.config.json"),
+            app_root.join("nova.config.example.json"),
         ].into_iter().find(|path| path.is_file());
         if let Some(template_path) = template_path {
             serde_json::from_slice(&fs::read(&template_path)
@@ -316,7 +316,7 @@ fn write_application_config(shared_root: &Path, app_id: &str, app: &Application)
         .filter(|value| value.is_object()).unwrap_or_else(|| serde_json::json!({}));
 
     // Application-owned declarations must survive every Nova resource refresh.
-    let mut shared = match document.get("shared") {
+    let mut shared = match document.get("nova") {
         Some(value) if value.is_object() => value.clone(),
         Some(_) => bail!("{} has an invalid 'shared' section; refusing to replace application declarations.", config_path.display()),
         None => serde_json::json!({}),
@@ -331,12 +331,12 @@ fn write_application_config(shared_root: &Path, app_id: &str, app: &Application)
     // Always merge the checked-in template before resolving resources. This is
     // important when an existing local config predates a newly required resource
     // or when its application.id differs from the Shared registry key.
-    let mut template_config = serde_json::json!({ "shared": shared });
+    let mut template_config = serde_json::json!({ "nova": shared });
     super::dependency_queue::merge_example_dependencies(
         &app_root.display().to_string(),
         &mut template_config,
     )?;
-    shared = template_config["shared"].clone();
+    shared = template_config["nova"].clone();
 
     validate_declarations(&shared, "dependencies")?;
     validate_declarations(&shared, "providers")?;
@@ -371,7 +371,7 @@ fn write_application_config(shared_root: &Path, app_id: &str, app: &Application)
         "models": shared_root.join("models").display().to_string(),
         "cache": shared_root.join("cache").display().to_string(),
         "registry": shared_root.join("registry").display().to_string(),
-        "mediaShared": shared_root.join("media-shared").display().to_string(),
+        "media": shared_root.join("media").display().to_string(),
         "voices": shared_root.join("voices").display().to_string()
     });
     shared["files"] = serde_json::json!({
@@ -381,14 +381,14 @@ fn write_application_config(shared_root: &Path, app_id: &str, app: &Application)
     });
     shared["resources"] = serde_json::to_value(&installed_resources)?;
     shared["resolvedDependencies"] = serde_json::to_value(installed_resources)?;
-    // API providers are Shared-owned and are materialized only for authorized applications.
+    // API providers are Nova-owned and are materialized only for authorized applications.
     shared["apiProviders"] = serde_json::to_value(super::api::providers_for_app(app_id)?)?;
     // Nova-owned voice profiles are centrally stored and exposed by absolute path.
     shared["voices"] = super::voices::config_for_consumers(shared_root)?;
 
     document["schemaVersion"] = serde_json::Value::String("1.0".to_owned());
     document["application"] = application;
-    document["shared"] = shared;
+    document["nova"] = shared;
 
     let temporary = config_path.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(&document)?;
@@ -446,14 +446,14 @@ pub fn applications() -> Result<Vec<ApplicationInfo>> {
         if !config_path.is_empty() {
             if let Ok(bytes) = fs::read(&config_path) {
                 if let Ok(config) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                    if let Some(resolved) = config.pointer("/shared/resolvedDependencies").and_then(serde_json::Value::as_object) {
+                    if let Some(resolved) = config.pointer("/nova/resolvedDependencies").and_then(serde_json::Value::as_object) {
                         linked.extend(resolved.keys().cloned());
                     }
-                    if let Some(resources) = config.pointer("/shared/resources").and_then(serde_json::Value::as_object) {
+                    if let Some(resources) = config.pointer("/nova/resources").and_then(serde_json::Value::as_object) {
                         linked.extend(resources.keys().cloned());
                     }
                     let top = config.get("dependencies").and_then(serde_json::Value::as_array);
-                    let shared = config.pointer("/shared/dependencies").and_then(serde_json::Value::as_array);
+                    let shared = config.pointer("/nova/dependencies").and_then(serde_json::Value::as_array);
                     linked.extend(top.into_iter().flatten().chain(shared.into_iter().flatten()).filter_map(|entry| {
                         if entry.get("required").and_then(serde_json::Value::as_bool).unwrap_or(true) {
                             entry.get("id").and_then(serde_json::Value::as_str).map(str::to_owned)
@@ -526,15 +526,15 @@ pub fn delete_resource(resource_id: &str) -> Result<()> {
         let Ok(bytes) = fs::read(&config_path) else { continue; };
         let Ok(config) = serde_json::from_slice::<serde_json::Value>(&bytes) else { continue; };
         let top = config.get("dependencies").and_then(serde_json::Value::as_array);
-        let shared = config.pointer("/shared/dependencies").and_then(serde_json::Value::as_array);
+        let shared = config.pointer("/nova/dependencies").and_then(serde_json::Value::as_array);
         let declared_in_use = top.into_iter().flatten().chain(shared.into_iter().flatten()).any(|entry| {
             entry.get("required").and_then(serde_json::Value::as_bool).unwrap_or(true)
                 && entry.get("id").and_then(serde_json::Value::as_str) == Some(resource_id)
         });
-        let already_linked = config.pointer("/shared/resolvedDependencies")
+        let already_linked = config.pointer("/nova/resolvedDependencies")
             .and_then(serde_json::Value::as_object)
             .is_some_and(|items| items.contains_key(resource_id));
-        let legacy_config_linked = config.pointer("/shared/resources")
+        let legacy_config_linked = config.pointer("/nova/resources")
             .and_then(serde_json::Value::as_object)
             .is_some_and(|items| items.contains_key(resource_id));
         let in_use = declared_in_use || already_linked || legacy_config_linked;
@@ -575,7 +575,7 @@ pub fn delete_resource(resource_id: &str) -> Result<()> {
     let canonical_candidate = candidate.canonicalize()
         .with_context(|| format!("Dependency path does not exist: {}", candidate.display()))?;
     if !canonical_candidate.starts_with(&canonical_root) {
-        bail!("Dependency '{resource_id}' is outside the central Shared directory and will not be deleted.");
+        bail!("Dependency '{resource_id}' is outside the Nova resource directory and will not be deleted.");
     }
 
     match resource_id {
@@ -611,7 +611,7 @@ pub fn delete_resource(resource_id: &str) -> Result<()> {
             if model_cache.is_dir() { fs::remove_dir_all(model_cache)?; }
         }
         _ => {
-            bail!("Dependency '{resource_id}' is not stored as a safely removable resource inside Shared. Its installation is managed externally.");
+            bail!("Dependency '{resource_id}' is not stored as a safely removable resource inside Nova. Its installation is managed externally.");
         }
     }
 
@@ -908,7 +908,7 @@ pub fn list_resources() -> Result<()> {
     let base = ensure_layout()?;
     let registry = read_registry(&base)?;
     if registry.resources.is_empty() {
-        println!("No shared resources installed yet.");
+        println!("No Nova resources installed yet.");
     }
     for (id, resource) in registry.resources {
         println!("{id}\t{}\t{}", resource.version, resource.install_path);
