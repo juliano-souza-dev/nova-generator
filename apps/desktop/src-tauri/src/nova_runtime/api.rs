@@ -308,7 +308,7 @@ pub fn set_key_from_stdin(provider: &str) -> Result<()> {
     validate_id(provider)?;
     let registry = read_registry()?;
     if !registry.providers.contains_key(provider) {
-        bail!("Configure the provider before setting its key: srm api add {provider} ...");
+        bail!("Configure the provider in Nova Generator settings before setting its API key.");
     }
     let mut secret = String::new();
     std::io::stdin().read_to_string(&mut secret)
