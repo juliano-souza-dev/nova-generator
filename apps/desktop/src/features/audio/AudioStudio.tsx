@@ -108,12 +108,18 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
       await runTrackedTask("voice", mode === "design" ? "Criar perfil Voice Design" : "Clonar perfil de voz", async report => {
         if (mode === "design") {
           if (instruction.trim().length < 10) throw new Error("Descreva a voz com pelo menos 10 caracteres.");
-          await invoke("create_nova_voice_design_profile", { name: name.trim(), instruct: instruction.trim() });
+          await Promise.all([
+            invoke("create_nova_voice_design_profile", { name: name.trim(), instruct: instruction.trim() }),
+            waitForAudioQueue(report),
+          ]);
         } else {
           if (!audio) throw new Error("Selecione um áudio de referência.");
           if (!referenceText.trim()) throw new Error("A transcrição do áudio está vazia. Selecione novamente o arquivo de referência.");
           if (audio.size > 100 * 1024 * 1024) throw new Error("O áudio excede o limite de 100 MB.");
-          await invoke("create_nova_voice_profile", { name: name.trim(), filename: audio.name, audioBase64: await fileToBase64(audio), referenceText: referenceText.trim() });
+          await Promise.all([
+            invoke("create_nova_voice_profile", { name: name.trim(), filename: audio.name, audioBase64: await fileToBase64(audio), referenceText: referenceText.trim() }),
+            waitForAudioQueue(report),
+          ]);
         }
         await waitForAudioQueue(report);
       });
