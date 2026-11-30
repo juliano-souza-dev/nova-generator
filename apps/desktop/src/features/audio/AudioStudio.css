@@ -44,3 +44,8 @@
 .audio-studio-progress-track{height:5px;overflow:hidden;border-radius:8px;background:#3a3442}.audio-studio-progress-track i{display:block;height:100%;border-radius:8px;background:#a98bed;transition:width .3s}
 .audio-studio-log{max-height:110px;overflow:auto;margin-top:9px}.audio-studio-log p{margin:3px 0;color:#aaa1b7;font:10px/1.5 'DM Mono'}
 @media(max-width:650px){.audio-studio-shell{width:92%;padding:28px 0 48px}.audio-studio-header h1{font-size:30px}.audio-studio-panel{padding:16px}.audio-studio-section-title{align-items:flex-start}.audio-studio-voice{align-items:flex-start;flex-wrap:wrap}.audio-studio-voice-copy{flex-basis:calc(100% - 60px)}.audio-studio-set-default,.audio-studio-default{margin-left:51px}.audio-studio-player audio{min-width:100%}}
+
+
+.audio-studio-transcribing{display:flex;align-items:center;gap:9px;padding:13px 12px;border:1px solid #514366;border-radius:8px;background:#211c29;color:#cdb9f0;font-size:11px}
+.audio-studio-spinner{animation:audio-studio-spin 1s linear infinite}
+@keyframes audio-studio-spin{to{transform:rotate(360deg)}}

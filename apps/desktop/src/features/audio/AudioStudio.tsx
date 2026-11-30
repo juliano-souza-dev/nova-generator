@@ -16,6 +16,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
   const [instruction, setInstruction] = useState("");
   const [audio, setAudio] = useState<File | null>(null);
   const [referenceText, setReferenceText] = useState("");
+  const [transcribing, setTranscribing] = useState(false);
   const [selectedVoice, setSelectedVoice] = useState("");
   const [language, setLanguage] = useState("English");
   const [sampleText, setSampleText] = useState("Hello! It's a pleasure to meet you. What would you like to talk about today?");
@@ -63,8 +64,38 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
     });
   }
 
+  async function handleReferenceAudioChange(file: File | null) {
+    setAudio(file);
+    setReferenceText("");
+    setError("");
+    setNotice("");
+    if (!file) return;
+    if (file.size > 100 * 1024 * 1024) {
+      setAudio(null);
+      setError("O áudio excede o limite de 100 MB.");
+      return;
+    }
+
+    setTranscribing(true);
+    setNotice("Transcrevendo o áudio localmente. Na primeira utilização, o mecanismo de reconhecimento pode precisar ser preparado.");
+    try {
+      const transcript = await invoke<string>("nova_transcribe_voice_reference", {
+        audioBase64: await fileToBase64(file),
+        filename: file.name,
+      });
+      if (!transcript.trim()) throw new Error("Não foi possível identificar fala no áudio.");
+      setReferenceText(transcript.trim());
+      setNotice("Transcrição concluída. Revise o texto antes de criar o perfil de voz.");
+    } catch (e) {
+      setError(`Não foi possível transcrever o áudio: ${String(e)}`);
+      setNotice("");
+    } finally {
+      setTranscribing(false);
+    }
+  }
+
   async function createVoice() {
-    if (!name.trim() || busy || preparing) return;
+    if (!name.trim() || busy || preparing || transcribing) return;
     setBusy(true); setError(""); setNotice("");
     try {
       if (mode === "design") {
@@ -72,7 +103,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
         await invoke("create_nova_voice_design_profile", { name: name.trim(), instruct: instruction.trim() });
       } else {
         if (!audio) throw new Error("Selecione um áudio de referência.");
-        if (!referenceText.trim()) throw new Error("Informe a transcrição exata do áudio.");
+        if (!referenceText.trim()) throw new Error("A transcrição do áudio está vazia. Selecione novamente o arquivo de referência.");
         if (audio.size > 100 * 1024 * 1024) throw new Error("O áudio excede o limite de 100 MB.");
         await invoke("create_nova_voice_profile", { name: name.trim(), filename: audio.name, audioBase64: await fileToBase64(audio), referenceText: referenceText.trim() });
       }
@@ -122,9 +153,9 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
       <div className="audio-studio-mode"><button className={mode === "design" ? "active" : ""} onClick={() => setMode("design")}><Sparkles size={15}/> Voice Design</button><button className={mode === "clone" ? "active" : ""} onClick={() => setMode("clone")}><Mic2 size={15}/> Clonar voz</button></div>
       <div className="audio-studio-fields">
         <label htmlFor="audio-voice-name">Nome da voz</label><input id="audio-voice-name" value={name} onChange={e => setName(e.target.value)} placeholder="Ex.: Narrador americano"/>
-        {mode === "design" ? <><label htmlFor="audio-voice-instruction">Descrição vocal</label><textarea id="audio-voice-instruction" rows={4} value={instruction} onChange={e => setInstruction(e.target.value)} placeholder="Ex.: A warm, deep male voice in its mid-thirties, with a relaxed American accent, clear articulation and a calm, confident delivery."/></> : <><label htmlFor="audio-reference-file">Áudio de referência (10 a 200 segundos)</label><input id="audio-reference-file" type="file" accept=".mp3,.wav,.m4a,.flac,.ogg,.aac,.wma,audio/*" onChange={e => setAudio(e.target.files?.[0] ?? null)}/><label htmlFor="audio-reference-text">Transcrição exata da gravação</label><textarea id="audio-reference-text" rows={4} value={referenceText} onChange={e => setReferenceText(e.target.value)} placeholder="Digite exatamente o que é dito no áudio."/></>}
+        {mode === "design" ? <><label htmlFor="audio-voice-instruction">Descrição vocal</label><textarea id="audio-voice-instruction" rows={4} value={instruction} onChange={e => setInstruction(e.target.value)} placeholder="Ex.: A warm, deep male voice in its mid-thirties, with a relaxed American accent, clear articulation and a calm, confident delivery."/></> : <><label htmlFor="audio-reference-file">Áudio de referência (10 a 200 segundos)</label><input id="audio-reference-file" type="file" accept=".mp3,.wav,.m4a,.flac,.ogg,.aac,.wma,audio/*" onChange={e => void handleReferenceAudioChange(e.target.files?.[0] ?? null)}/>{audio && <span className="audio-studio-char-count">Arquivo selecionado: {audio.name}</span>}<label htmlFor="audio-reference-text">Transcrição automática</label>{transcribing ? <div className="audio-studio-transcribing"><LoaderCircle size={16} className="audio-studio-spinner"/> Transcrevendo o áudio...</div> : <textarea id="audio-reference-text" rows={4} value={referenceText} onChange={e => setReferenceText(e.target.value)} placeholder="A transcrição aparecerá aqui após selecionar o áudio."/>}<span className="audio-studio-char-count">A transcrição é feita localmente. Você pode revisar e corrigir o texto antes de criar o perfil.</span></>}
       </div>
-      <button className="audio-studio-primary" onClick={() => void createVoice()} disabled={busy || preparing || !name.trim()}><WandSparkles size={16}/>{busy ? "Processando..." : preparing ? "Preparando voz..." : "Criar perfil de voz"}</button>
+      <button className="audio-studio-primary" onClick={() => void createVoice()} disabled={busy || preparing || transcribing || !name.trim() || (mode === "clone" && (!audio || !referenceText.trim()))}><WandSparkles size={16}/>{transcribing ? "Transcrevendo áudio..." : busy ? "Processando..." : preparing ? "Preparando voz..." : "Criar perfil de voz"}</button>
     </section>
 
     {queueActive && <section className="audio-studio-progress"><div className="audio-studio-progress-head"><strong>{snapshot?.queue.current || "Preparando ambiente de voz..."}</strong><span>{snapshot?.queue.progress == null ? "Em andamento" : snapshot.queue.progress + "%"}</span></div><div className="audio-studio-progress-track"><i style={{ width: snapshot?.queue.progress == null ? "30%" : snapshot.queue.progress + "%" }}/></div><div className="audio-studio-log">{(snapshot?.queue.logs ?? []).slice(-8).map((line, index) => <p key={index}>{line.message}</p>)}</div></section>}
