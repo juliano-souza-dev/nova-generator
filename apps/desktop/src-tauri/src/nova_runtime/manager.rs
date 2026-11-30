@@ -550,7 +550,7 @@ pub fn resources() -> Result<Vec<ResourceInfo>> {
                 let Some(path) = value.as_str() else { continue; };
                 if Path::new(path).is_absolute() && !Path::new(path).exists() { continue; }
                 installed.entry(id.clone()).or_insert_with(|| ResourceInfo {
-                    id: id.clone(), version: "Compartilhado".to_owned(),
+                    id: id.clone(), version: "Gerenciado pelo Nova".to_owned(),
                     install_path: path.to_owned(), installed_at: 0,
                 });
             }
