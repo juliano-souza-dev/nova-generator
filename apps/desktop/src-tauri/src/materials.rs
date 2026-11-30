@@ -321,7 +321,7 @@ pub async fn extract_material_source_audio(
         let audio_dir = target.parent().ok_or("Pasta de Materiais inválida.")?.join("audio");
         fs::create_dir_all(&audio_dir).map_err(|e| format!("Não foi possível preparar a pasta de áudio: {e}"))?;
         let output = audio_dir.join(format!("{card_id}-source.wav"));
-        let ffmpeg = crate::media::shared_ffmpeg_path(&app)?;
+        let ffmpeg = crate::media::nova_ffmpeg_path(&app)?;
         let result = crate::process::hidden_command(&ffmpeg)
             .arg("-y").arg("-ss").arg(format!("{:.3}", start_ms as f64 / 1000.0))
             .arg("-i").arg(&source).arg("-t").arg(format!("{:.3}", (end_ms - start_ms) as f64 / 1000.0))
@@ -413,7 +413,7 @@ pub async fn merge_smart_learning_moment_audio(
                 };
                 inputs.push(input);
             }
-            let ffmpeg = crate::media::shared_ffmpeg_path(&app)?;
+            let ffmpeg = crate::media::nova_ffmpeg_path(&app)?;
             let mut command = crate::process::hidden_command(&ffmpeg);
             command.arg("-y");
             for input in &inputs { command.arg("-i").arg(input); }
@@ -682,7 +682,7 @@ pub async fn export_project_materials_package(
             return Err("Aprove ao menos um card Anki antes de exportar.".into());
         }
         let (python, _, _) = crate::runtime::qwen3_tts_paths(&app)?;
-        let ffmpeg = crate::media::shared_ffmpeg_path(&app)?;
+        let ffmpeg = crate::media::nova_ffmpeg_path(&app)?;
         let parent = path.parent().ok_or("Caminho de exportação inválido.")?;
         fs::create_dir_all(parent).map_err(|e| format!("Não foi possível preparar o destino do pacote: {e}"))?;
         let input_path = parent.join(format!(".nova-materials-{}-input.json", uuid::Uuid::new_v4()));
