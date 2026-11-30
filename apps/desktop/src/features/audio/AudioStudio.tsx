@@ -86,12 +86,15 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
     setNotice("Transcrevendo o áudio localmente. Na primeira utilização, o mecanismo de reconhecimento pode precisar ser preparado.");
     try {
       const transcript = await runTrackedTask("transcription", "Transcrever áudio de referência vocal", async report => {
-        const result = invoke<string>("nova_transcribe_voice_reference", {
-          audioBase64: await fileToBase64(file),
-          filename: file.name,
-        });
-        await waitForAudioQueue(report);
-        return result;
+        const audioBase64 = await fileToBase64(file);
+        const [transcript] = await Promise.all([
+          invoke<string>("nova_transcribe_voice_reference", {
+            audioBase64,
+            filename: file.name,
+          }),
+          waitForAudioQueue(report, "Transcrever áudio de referência vocal"),
+        ]);
+        return transcript;
       });
       if (!transcript.trim()) throw new Error("Não foi possível identificar fala no áudio.");
       setReferenceText(transcript.trim());
