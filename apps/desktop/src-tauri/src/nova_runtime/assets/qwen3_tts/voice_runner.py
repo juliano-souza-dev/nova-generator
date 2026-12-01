@@ -376,8 +376,6 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
             language_key, language_code_to_name.get(language_key, language_value.lower())
         )
         language_argument = "Auto" if language_name == "auto" else language_name.capitalize()
-        supplied_accent_instruction = str(request.get("style_instruct") or request.get("instruct") or "").strip()
-        accent_instruction = supplied_accent_instruction or automatic_accent_instruction(language_name)
         seed_value = request.get("seed")
         seed = int(seed_value) if seed_value is not None else None
         set_stage("voice_generation")
@@ -402,7 +400,7 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
             with contextlib.redirect_stdout(sys.stderr), torch.inference_mode():
                 if voice_mode == "voice_design":
                     design_prompt = instruct
-                    generation_instruct = accent_instruction
+                    generation_instruct = str(request.get("style_instruct") or "").strip() or automatic_accent_instruction(language_name)
                     combined_instruct = (
                         f"{design_prompt.rstrip('. ')}. {generation_instruct}"
                         if generation_instruct else design_prompt
@@ -417,7 +415,6 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
                         text=chunk_text,
                         voice_clone_prompt=prompt,
                         language=language_name,
-                        instruct=accent_instruction,
                     )
 
             if int(chunk_sample_rate) <= 0:
