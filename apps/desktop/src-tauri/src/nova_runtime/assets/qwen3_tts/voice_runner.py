@@ -185,7 +185,7 @@ _PORTUGUESE_MARKERS = frozenset({
     "isto", "mas", "me", "minha", "minhas", "meu", "meus", "na", "nas",
     "não", "no", "nos", "nós", "ou", "para", "pela", "pelas", "pelo", "pelos",
     "por", "pra", "preciso", "quero", "que", "se", "sua", "suas", "seu", "seus",
-    "um", "uma", "você", "vocês", "é", "já", "sim", "ligação", "fazer",
+    "um", "uma", "você", "vocês", "é", "já", "sim", "ligação", "fazer",\n    "olá", "tudo", "bem", "está", "também", "obrigado", "obrigada", "bom", "dia",
 })
 
 
@@ -203,7 +203,7 @@ def split_auto_language_segments(text: str, default_language: str = "english") -
     marked = []
     for word_pos, part_index in enumerate(word_indices):
         token = parts[part_index].group().casefold()
-        if re.search(r"[ãõç]", token) or token in _PORTUGUESE_MARKERS:
+        if re.search(r"[áéíóúâêôãõç]", token) or token in _PORTUGUESE_MARKERS:
             marked.append(word_pos)
     for word_pos in marked:
         labels[word_indices[word_pos]] = "portuguese"
