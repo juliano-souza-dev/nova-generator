@@ -17,6 +17,7 @@ from typing import List, Tuple
 
 import numpy as np
 
+# Chunking and crossfade behavior ported from Personal-voice/backend/utils/chunked_tts.py (MIT).
 logger = logging.getLogger("nova.voicebox.qwen.chunked-tts")
 
 # Default chunk size in characters.  Can be overridden per-request via
