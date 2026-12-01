@@ -377,8 +377,10 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
 
     if operation == "synthesize":
         voice_mode = str(request.get("voice_mode", "voice_clone"))
+        # Always initialize the optional instruction: Base/voice_clone also reads it.
+        instruct = str(request.get("instruct") or "").strip()
         if voice_mode == "voice_design":
-            instruct = str(request.get("instruct") or (profile_path / "voice_design_instruct.txt").read_text(encoding="utf-8")).strip()
+            instruct = str(instruct or (profile_path / "voice_design_instruct.txt").read_text(encoding="utf-8")).strip()
             if not 10 <= len(instruct) <= 800:
                 raise ValueError("A descrição da voz precisa ter entre 10 e 800 caracteres.")
         elif voice_mode != "voice_clone":
