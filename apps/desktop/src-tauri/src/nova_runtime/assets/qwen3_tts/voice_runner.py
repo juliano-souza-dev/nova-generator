@@ -352,19 +352,31 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
     operation = request.get("operation")
     if operation == "prepare_voice":
         set_stage("reference_audio_encoding")
+        reference_audio = str(Path(request["reference_audio"]).resolve())
+        reference_text = str(request["reference_text"])
         with contextlib.redirect_stdout(sys.stderr):
-            items = model.create_voice_clone_prompt(
-                ref_audio=str(Path(request["reference_audio"]).resolve()),
-                ref_text=str(request["reference_text"]),
+            full_prompt = model.create_voice_clone_prompt(
+                ref_audio=reference_audio,
+                ref_text=reference_text,
                 x_vector_only_mode=False,
             )
+        set_stage("reference_speaker_embedding")
+        with contextlib.redirect_stdout(sys.stderr):
+            speaker_only_prompt = model.create_voice_clone_prompt(
+                ref_audio=reference_audio,
+                ref_text=reference_text,
+                x_vector_only_mode=True,
+            )
         set_stage("voice_prompt_saving")
-        torch.save(items, profile_path / "voice_clone_prompt.pt")
+        torch.save(full_prompt, profile_path / "voice_clone_prompt.pt")
+        torch.save(speaker_only_prompt, profile_path / "voice_clone_prompt_xvector.pt")
         (profile_path / "voice_clone_mode.txt").write_text("full_prompt", encoding="utf-8")
+        (profile_path / "voice_clone_prompt_variants.txt").write_text("full_prompt,speaker_only", encoding="utf-8")
         return {
             "status": "completed",
             "profile_path": str(profile_path),
             "voice_clone_mode": "full_prompt",
+            "available_prompt_variants": ["full_prompt", "speaker_only"],
         }
 
     if operation == "prepare_voice_design":
@@ -385,14 +397,21 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
                 raise ValueError("A descrição da voz precisa ter entre 10 e 800 caracteres.")
         elif voice_mode != "voice_clone":
             raise ValueError("Modo de voz Qwen desconhecido.")
-        prompt_path = profile_path / "voice_clone_prompt.pt"
+        prompt_variant = str(request.get("clone_conditioning") or "full_prompt").strip().lower()
+        if prompt_variant not in ("full_prompt", "speaker_only"):
+            raise ValueError("Variante de condicionamento vocal inválida.")
+        prompt_path = profile_path / ("voice_clone_prompt_xvector.pt" if prompt_variant == "speaker_only" else "voice_clone_prompt.pt")
         set_stage("voice_prompt_loading")
+        if voice_mode == "voice_clone" and not prompt_path.is_file():
+            if prompt_variant == "speaker_only":
+                raise ValueError("Este perfil ainda não possui o prompt Speaker-only. Recrie o perfil para gerar as duas variantes.")
+            raise ValueError("O perfil de voz não contém o prompt Qwen.")
         prompt = torch.load(prompt_path, map_location="cpu", weights_only=False) if voice_mode == "voice_clone" else None
         # Rebuild profiles created with speaker-only conditioning using the
         # full reference prompt, preserving the original reference WAV.
         mode_path = profile_path / "voice_clone_mode.txt"
         current_mode = mode_path.read_text(encoding="utf-8").strip() if mode_path.is_file() else ""
-        if voice_mode == "voice_clone" and current_mode != "full_prompt":
+        if voice_mode == "voice_clone" and prompt_variant == "full_prompt" and current_mode != "full_prompt":
             reference_audio = request.get("reference_audio") or str(profile_path / "reference.wav")
             reference_text = str(request.get("reference_text") or "").strip()
             # Some existing app integrations send only the profile directory.
