@@ -540,18 +540,11 @@ pub fn create_voice_design_profile(name: &str, instruct: &str) -> Result<Value> 
     let id = format!("{}-{}", if slug.is_empty() { "voice" } else { &slug }, clock.as_millis());
     let profile = root.join("voices").join(&id);
     fs::create_dir_all(&profile)?;
-    let _ = super::dependency_queue::report_operation_log("Gerando a identidade vocal a partir da descrição");
-    let prepared = match run_worker(&python, &runner, &model, &profile, json!({"operation":"prepare_voice_design","instruct":instruct})) {
-        Ok(value) => value,
-        Err(error) => {
-            let _ = fs::remove_dir_all(&profile);
-            return Err(error).context("Falha ao preparar a identidade vocal com o modelo Qwen3-TTS VoiceDesign");
-        }
-    };
-    if prepared.get("status").and_then(Value::as_str) != Some("completed") {
-        let _ = fs::remove_dir_all(&profile);
-        bail!("O VoiceDesign não conseguiu preparar a voz: {}", prepared.get("error").and_then(Value::as_str).unwrap_or("erro desconhecido"));
-    }
+    // VoiceDesign profile creation is metadata-only. Do not start the Qwen worker
+    // or load the 1.7B model just to persist the text instruction; synthesis loads
+    // the model later, when the user actually requests an audio preview.
+    fs::write(profile.join("voice_design_instruct.txt"), instruct)
+        .context("Não foi possível salvar a descrição da identidade vocal")?;
     let voice = VoiceProfile {
         id: id.clone(), name: name.to_owned(), profile_path: profile.display().to_string(),
         source_audio: String::new(), reference_text: String::new(), instruct: instruct.to_owned(),
