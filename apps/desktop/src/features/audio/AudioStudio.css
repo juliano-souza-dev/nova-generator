@@ -49,3 +49,20 @@
 .audio-studio-transcribing{display:flex;align-items:center;gap:9px;padding:13px 12px;border:1px solid #514366;border-radius:8px;background:#211c29;color:#cdb9f0;font-size:11px}
 .audio-studio-spinner{animation:audio-studio-spin 1s linear infinite}
 @keyframes audio-studio-spin{to{transform:rotate(360deg)}}
+
+
+.audio-studio-audio-list{display:flex;flex-direction:column;gap:11px}
+.audio-studio-audio-item{display:grid;grid-template-columns:42px minmax(0,1fr) auto;align-items:start;gap:12px;padding:15px;border:1px solid #34303d;border-radius:10px;background:#141318}
+.audio-studio-audio-icon{width:42px;height:42px;display:grid;place-items:center;border-radius:10px;background:#18342e;color:#00e599}
+.audio-studio-audio-copy{display:flex;min-width:0;flex-direction:column;gap:5px}
+.audio-studio-audio-copy strong{color:#eeeaf4;font-size:12px;overflow-wrap:anywhere}
+.audio-studio-audio-copy>span{color:#96909e;font-size:10px;line-height:1.45}
+.audio-studio-audio-copy details{margin-top:5px;color:#bdb5c8;font-size:10px}
+.audio-studio-audio-copy summary{width:max-content;cursor:pointer;color:#9edcc5}
+.audio-studio-audio-copy details p{max-height:110px;overflow:auto;margin:7px 0 0;padding:9px;border-radius:6px;background:#1d1a22;color:#c9c2d0;line-height:1.6;white-space:pre-wrap}
+.audio-studio-audio-actions{display:flex;align-items:center;gap:6px}
+.audio-studio-audio-actions a,.audio-studio-audio-actions button{width:31px;height:31px;display:grid;place-items:center;border:1px solid #3b3544;border-radius:7px;background:#211d29;color:#c8b5eb;cursor:pointer;text-decoration:none}
+.audio-studio-audio-actions a:hover,.audio-studio-audio-actions button:hover{border-color:#00a878;color:#00e599}
+.audio-studio-audio-actions button:last-child:hover{border-color:#70494b;color:#ef9b9b}
+.audio-studio-audio-item audio{grid-column:2/4;width:100%;height:34px;margin-top:2px}
+@media(max-width:650px){.audio-studio-audio-item{grid-template-columns:36px minmax(0,1fr);gap:10px;padding:12px}.audio-studio-audio-icon{width:36px;height:36px}.audio-studio-audio-actions{grid-column:2;grid-row:2}.audio-studio-audio-item audio{grid-column:1/3;grid-row:3}.audio-studio-audio-copy{grid-column:2}.audio-studio-audio-actions a,.audio-studio-audio-actions button{width:34px;height:34px}}
