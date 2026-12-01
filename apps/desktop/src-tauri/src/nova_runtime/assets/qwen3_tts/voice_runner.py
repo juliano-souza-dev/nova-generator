@@ -197,8 +197,8 @@ def split_auto_language_segments(text: str, default_language: str = "english") -
     spans. One neighboring word is included on either side to avoid isolating
     a single accented word from its pronunciation context.
     """
-    parts = list(re.finditer(r"\\w+|[^\\w]+", text, flags=re.UNICODE))
-    word_indices = [i for i, match in enumerate(parts) if re.fullmatch(r"\\w+", match.group(), flags=re.UNICODE)]
+    parts = list(re.finditer(r"\w+|[^\\w]+", text, flags=re.UNICODE))
+    word_indices = [i for i, match in enumerate(parts) if re.fullmatch(r"\w+", match.group(), flags=re.UNICODE)]
     labels = [default_language] * len(parts)
     marked = []
     for word_pos, part_index in enumerate(word_indices):
@@ -219,7 +219,7 @@ def split_auto_language_segments(text: str, default_language: str = "english") -
     # Attach whitespace/punctuation-only pieces to the preceding language run.
     merged: List[Tuple[str, str]] = []
     for value, label in segments:
-        if not re.search(r"\\w", value) and merged:
+        if not re.search(r"\w", value) and merged:
             merged[-1] = (merged[-1][0] + value, merged[-1][1])
         elif merged and merged[-1][1] == label:
             merged[-1] = (merged[-1][0] + value, label)
