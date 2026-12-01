@@ -180,12 +180,12 @@ def _safe_hard_cut(segment: str, max_chars: int) -> int:
 # even when surrounded by English. A small function-word lexicon also catches
 # unaccented Portuguese spans without adding NLP/runtime dependencies.
 _PORTUGUESE_MARKERS = frozenset({
-    "a", "à", "ao", "aos", "as", "às", "com", "da", "das", "de", "dela", "dele",
-    "do", "dos", "e", "ela", "ele", "em", " essa", "esse", "esta", "este",
-    "eu", "foi", "isso", "isto", "mas", "me", "minha", "meu", "na", "nas",
-    "não", "no", "nos", "nós", "o", "os", "ou", "para", "pela", "pelas",
-    "pelo", "pelos", "por", "pra", "que", "se", "sua", "suas", "seu", "seus",
-    "um", "uma", "você", "vocês", "é", "já", "não", "sim", "ligação",
+    "à", "ao", "aos", "com", "da", "das", "de", "dela", "dele", "do", "dos",
+    "ela", "ele", "em", "essa", "esse", "esta", "este", "eu", "foi", "isso",
+    "isto", "mas", "me", "minha", "minhas", "meu", "meus", "na", "nas",
+    "não", "no", "nos", "nós", "ou", "para", "pela", "pelas", "pelo", "pelos",
+    "por", "pra", "preciso", "quero", "que", "se", "sua", "suas", "seu", "seus",
+    "um", "uma", "você", "vocês", "é", "já", "sim", "ligação", "fazer",
 })
 
 
@@ -206,8 +206,7 @@ def split_auto_language_segments(text: str, default_language: str = "english") -
         if re.search(r"[ãõç]", token) or token in _PORTUGUESE_MARKERS:
             marked.append(word_pos)
     for word_pos in marked:
-        for neighbor in range(max(0, word_pos - 1), min(len(word_indices), word_pos + 2)):
-            labels[word_indices[neighbor]] = "portuguese"
+        labels[word_indices[word_pos]] = "portuguese"
     segments: List[Tuple[str, str]] = []
     cursor = 0
     for part_index, match in enumerate(parts):
