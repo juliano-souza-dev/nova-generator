@@ -515,7 +515,25 @@ pub fn create_voice_design_profile(name: &str, instruct: &str) -> Result<Value> 
     let source = include_str!("assets/qwen3_tts/voice_runner.py");
     if !runner.is_file() || fs::read_to_string(&runner).ok().as_deref() != Some(source) { fs::write(&runner, source)?; }
     let model = root.join("models/qwen3-tts-voice-design/1.7B-VoiceDesign");
-    if !model.join("config.json").is_file() { bail!("O modelo VoiceDesign não está instalado. Instale Qwen3-TTS VoiceDesign na Biblioteca de dependências."); }
+    if !python.is_file() {
+        bail!("O executável Python do runtime Qwen3-TTS não foi encontrado: {}", python.display());
+    }
+    if !runner.is_file() {
+        bail!("O executor Qwen3-TTS não foi encontrado: {}", runner.display());
+    }
+    let model_config = model.join("config.json");
+    let model_weights = model.join("model.safetensors");
+    let model_index = model.join("model.safetensors.index.json");
+    // A config can be present after an interrupted/partial snapshot download.
+    // Do not treat that as an installed model: the worker also needs its weights.
+    if !model_config.is_file() || !(model_weights.is_file() || model_index.is_file()) {
+        bail!(
+            "O modelo VoiceDesign está incompleto. Arquivos verificados: config.json={}, model.safetensors={}, model.safetensors.index.json={}. Tente novamente para retomar o download.",
+            model_config.is_file(),
+            model_weights.is_file(),
+            model_index.is_file(),
+        );
+    }
     let clock = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let slug = name.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>();
     let slug = slug.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
@@ -523,7 +541,13 @@ pub fn create_voice_design_profile(name: &str, instruct: &str) -> Result<Value> 
     let profile = root.join("voices").join(&id);
     fs::create_dir_all(&profile)?;
     let _ = super::dependency_queue::report_operation_log("Gerando a identidade vocal a partir da descrição");
-    let prepared = run_worker(&python, &runner, &model, &profile, json!({"operation":"prepare_voice_design","instruct":instruct}))?;
+    let prepared = match run_worker(&python, &runner, &model, &profile, json!({"operation":"prepare_voice_design","instruct":instruct})) {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&profile);
+            return Err(error).context("Falha ao preparar a identidade vocal com o modelo Qwen3-TTS VoiceDesign");
+        }
+    };
     if prepared.get("status").and_then(Value::as_str) != Some("completed") {
         let _ = fs::remove_dir_all(&profile);
         bail!("O VoiceDesign não conseguiu preparar a voz: {}", prepared.get("error").and_then(Value::as_str).unwrap_or("erro desconhecido"));
