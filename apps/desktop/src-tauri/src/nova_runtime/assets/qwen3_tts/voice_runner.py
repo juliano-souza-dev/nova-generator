@@ -194,9 +194,8 @@ def split_auto_language_segments(text: str, default_language: str = "english") -
     """Split mixed English/Portuguese text into language-homogeneous spans.
 
     This is intentionally conservative and dependency-free: Portuguese-specific
-    diacritics and common Portuguese function words identify short code-switched
-    spans. One neighboring word is included on either side to avoid isolating
-    a single accented word from its pronunciation context.
+    diacritics and common Portuguese words identify short code-switched spans.
+    Surrounding English words remain in their original language.
     """
     parts = list(re.finditer(r"\w+|[^\w]+", text, flags=re.UNICODE))
     word_indices = [i for i, match in enumerate(parts) if re.fullmatch(r"\w+", match.group(), flags=re.UNICODE)]
@@ -209,7 +208,6 @@ def split_auto_language_segments(text: str, default_language: str = "english") -
     for word_pos in marked:
         labels[word_indices[word_pos]] = "portuguese"
     segments: List[Tuple[str, str]] = []
-    cursor = 0
     for part_index, match in enumerate(parts):
         label = labels[part_index]
         value = match.group()
