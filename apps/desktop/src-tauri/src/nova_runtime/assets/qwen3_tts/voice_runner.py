@@ -421,8 +421,7 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
             "sample_rate": int(chunk_sample_rate),
             "chunks": len(chunks),
             "effects_applied": len([item for item in applied_effects if isinstance(item, dict) and item.get("enabled", True)]),
-            "language": language,
-            "speech_rate": speech_rate,
+            "language": language_name,
         }
 
     raise ValueError("Unsupported operation: " + str(operation))
