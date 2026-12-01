@@ -165,6 +165,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
 
   const voices = snapshot?.voices.voices ?? [];
   const defaultVoice = snapshot?.voices.default_voice_id ?? "";
+  const selectedVoiceProfile = voices.find(voice => voice.id === selectedVoice);
 
   return <div className="audio-studio-shell">
     <header className="audio-studio-header">
@@ -191,7 +192,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
       <div className="audio-studio-fields audio-studio-preview-fields">
         <label htmlFor="audio-selected-voice">Perfil de voz</label><select id="audio-selected-voice" value={selectedVoice} onChange={e => { setSelectedVoice(e.target.value); setPreviewPath(""); }}><option value="">Selecione uma voz</option>{voices.map(voice => <option value={voice.id} key={voice.id}>{voice.name}</option>)}</select>
         <label htmlFor="audio-language">Idioma da fala</label><select id="audio-language" value={language} onChange={e => setLanguage(e.target.value)}>{languages.map(item => <option key={item} value={item}>{item === "Auto" ? "Automático (detectar pelo texto)" : item}</option>)}</select>
-        <label htmlFor="audio-accent-instruction">Sotaque ou pronúncia (opcional)</label><input id="audio-accent-instruction" value={accentInstruction} onChange={e => setAccentInstruction(e.target.value)} placeholder="Ex.: Speak English with a natural British accent."/><span className="audio-studio-char-count">No automático: inglês americano, português brasileiro e pronúncia nativa nos demais idiomas. Em textos mistos, o modelo tenta adaptar a pronúncia a cada idioma. Você pode substituir isso com uma instrução.</span>
+        {selectedVoiceProfile?.model_id?.includes("VoiceDesign") ? <><label htmlFor="audio-accent-instruction">Sotaque ou pronúncia (opcional)</label><input id="audio-accent-instruction" value={accentInstruction} onChange={e => setAccentInstruction(e.target.value)} placeholder="Ex.: Speak English with a natural British accent."/><span className="audio-studio-char-count">O Voice Design aceita instruções de sotaque. No automático: inglês americano, português brasileiro e pronúncia nativa nos demais idiomas.</span></> : <span className="audio-studio-char-count">O idioma é detectado automaticamente. Em vozes clonadas, o sotaque também depende da gravação de referência; o Qwen Base não oferece controle confiável de sotaque por instrução.</span>}
         <label htmlFor="audio-sample-text">Texto para sintetizar</label><textarea id="audio-sample-text" rows={4} maxLength={3000} value={sampleText} onChange={e => setSampleText(e.target.value)} placeholder="Digite o texto que deseja transformar em fala."/><span className="audio-studio-char-count">{sampleText.length}/3000 caracteres</span>
       </div>
       <button className="audio-studio-primary" onClick={() => void generatePreview()} disabled={busy || !selectedVoice || !sampleText.trim()}><Play size={16}/>{busy ? "Gerando áudio..." : "Gerar áudio"}</button>
