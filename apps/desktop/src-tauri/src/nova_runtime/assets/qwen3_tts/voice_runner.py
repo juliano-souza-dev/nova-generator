@@ -197,7 +197,7 @@ def split_auto_language_segments(text: str, default_language: str = "english") -
     spans. One neighboring word is included on either side to avoid isolating
     a single accented word from its pronunciation context.
     """
-    parts = list(re.finditer(r"\w+|[^\\w]+", text, flags=re.UNICODE))
+    parts = list(re.finditer(r"\w+|[^\w]+", text, flags=re.UNICODE))
     word_indices = [i for i, match in enumerate(parts) if re.fullmatch(r"\w+", match.group(), flags=re.UNICODE)]
     labels = [default_language] * len(parts)
     marked = []
