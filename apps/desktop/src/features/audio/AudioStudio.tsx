@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { ArrowLeft, AudioLines, Check, LoaderCircle, Mic2, Play, RefreshCw, Sparkles, Volume2, WandSparkles } from "lucide-react";
+import { ArrowLeft, AudioLines, Check, Download, LoaderCircle, Mic2, Play, RefreshCw, Sparkles, Trash2, Volume2, WandSparkles } from "lucide-react";
 import { runTrackedTask } from "../tasks/TaskCenter";
 import "./AudioStudio.css";
 
 type Voice = { id: string; name: string; duration_seconds?: number; model_id?: string };
 type Queue = { status?: string; taskTitle?: string; progress?: number | null; current?: string; logs?: Array<{ channel?: string; message?: string }> };
+type SavedAudio = { id: string; title: string; voice_id: string; voice_name: string; model_id: string; language: string; accent_instruction: string; text: string; path: string; created_at: number; size_bytes: number };
 type Snapshot = { voices: { default_voice_id?: string | null; voices?: Voice[] }; queue: Queue };
 
 const languages = ["Auto", "English", "Portuguese", "Spanish", "French", "German", "Italian", "Japanese", "Korean", "Chinese", "Russian"];
 
 export default function AudioStudio({ onBack }: { onBack: () => void }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [audioLibrary, setAudioLibrary] = useState<SavedAudio[]>([]);
+  const [audioTitle, setAudioTitle] = useState("");
   const [mode, setMode] = useState<"design" | "clone">("design");
   const [name, setName] = useState("");
   const [instruction, setInstruction] = useState("");
@@ -32,6 +35,8 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
     try {
       const data = await invoke<Snapshot>("get_nova_settings");
       setSnapshot(data);
+      const savedAudio = await invoke<SavedAudio[]>("list_nova_audio_library");
+      setAudioLibrary(savedAudio);
       const available = data.voices.voices ?? [];
       setSelectedVoice(current => available.some(v => v.id === current) ? current : data.voices.default_voice_id && available.some(v => v.id === data.voices.default_voice_id) ? data.voices.default_voice_id : available[0]?.id ?? "");
     } catch (e) { setError(String(e)); }
@@ -143,14 +148,37 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
     try {
       const path = await runTrackedTask("voice", "Gerar prévia de voz", async report => {
         report("Sintetizando áudio localmente...");
-        const output = await invoke<string>("preview_nova_voice", { voiceId: selectedVoice, text: sampleText.trim(), language, accentInstruction: accentInstruction.trim() });
+        const output = await invoke<string>("preview_nova_voice", { voiceId: selectedVoice, title: audioTitle.trim(), text: sampleText.trim(), language, accentInstruction: accentInstruction.trim() });
         report("Áudio sintetizado e salvo.", 100);
         return output;
       });
       setPreviewPath(convertFileSrc(path));
-      setNotice("Áudio gerado. Você já pode ouvir a prévia.");
+      setAudioTitle("");
+      await refresh();
+      setNotice("Áudio salvo permanentemente na biblioteca. Você já pode ouvir a produção.");
     } catch (e) { setError(String(e)); }
     finally { setBusy(false); }
+  }
+
+  async function renameAudio(item: SavedAudio) {
+    const title = window.prompt("Novo nome para o áudio:", item.title);
+    if (title === null || !title.trim()) return;
+    try { await invoke("rename_nova_audio", { id: item.id, title: title.trim() }); await refresh(); setNotice("Áudio renomeado."); }
+    catch (e) { setError(String(e)); }
+  }
+
+  async function deleteAudio(item: SavedAudio) {
+    if (!window.confirm(`Excluir definitivamente "${item.title}"? O perfil de voz será preservado.`)) return;
+    try { await invoke("delete_nova_audio", { id: item.id }); await refresh(); setNotice("Arquivo removido da biblioteca."); }
+    catch (e) { setError(String(e)); }
+  }
+
+  function formatAudioDate(timestamp: number) {
+    return new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" }).format(new Date(timestamp * 1000));
+  }
+
+  function formatAudioSize(bytes: number) {
+    return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
   }
 
   async function setDefault(id: string) {
@@ -193,11 +221,22 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
         <label htmlFor="audio-selected-voice">Perfil de voz</label><select id="audio-selected-voice" value={selectedVoice} onChange={e => { setSelectedVoice(e.target.value); setPreviewPath(""); }}><option value="">Selecione uma voz</option>{voices.map(voice => <option value={voice.id} key={voice.id}>{voice.name}</option>)}</select>
         <label htmlFor="audio-language">Idioma da fala</label><select id="audio-language" value={language} onChange={e => setLanguage(e.target.value)}>{languages.map(item => <option key={item} value={item}>{item === "Auto" ? "Automático (detectar pelo texto)" : item}</option>)}</select>
         {selectedVoiceProfile?.model_id?.includes("VoiceDesign") ? <><label htmlFor="audio-accent-instruction">Sotaque ou pronúncia (opcional)</label><input id="audio-accent-instruction" value={accentInstruction} onChange={e => setAccentInstruction(e.target.value)} placeholder="Ex.: Speak English with a natural British accent."/><span className="audio-studio-char-count">O Voice Design aceita instruções de sotaque. No automático: inglês americano, português brasileiro e pronúncia nativa nos demais idiomas.</span></> : <span className="audio-studio-char-count">O idioma é detectado automaticamente. Em vozes clonadas, o sotaque também depende da gravação de referência; o Qwen Base não oferece controle confiável de sotaque por instrução.</span>}
+        <label htmlFor="audio-output-title">Nome desta produção (opcional)</label><input id="audio-output-title" value={audioTitle} onChange={e => setAudioTitle(e.target.value)} maxLength={120} placeholder="Ex.: Aula 01 — Apresentação"/>
         <label htmlFor="audio-sample-text">Texto para sintetizar</label><textarea id="audio-sample-text" rows={4} maxLength={3000} value={sampleText} onChange={e => setSampleText(e.target.value)} placeholder="Digite o texto que deseja transformar em fala."/><span className="audio-studio-char-count">{sampleText.length}/3000 caracteres</span>
       </div>
       <button className="audio-studio-primary" onClick={() => void generatePreview()} disabled={busy || !selectedVoice || !sampleText.trim()}><Play size={16}/>{busy ? "Gerando áudio..." : "Gerar áudio"}</button>
       {previewPath && <div className="audio-studio-player"><div><AudioLines size={18}/><span>Prévia gerada</span></div><audio controls preload="metadata" src={previewPath} onError={() => { setPreviewPath(""); setError("O áudio foi sintetizado, mas o player não conseguiu abrir o arquivo. Verifique as permissões de acesso ao arquivo e gere a prévia novamente."); }}>Seu navegador não oferece suporte à reprodução de áudio.</audio></div>}
       {!voices.length && <div className="audio-studio-empty"><AudioLines size={22}/><strong>Nenhuma voz disponível ainda</strong><span>Crie um perfil acima. Se as dependências não estiverem instaladas, prepare-as em Configurações.</span></div>}
+    </section>
+
+    <section className="audio-studio-panel">
+      <div className="audio-studio-section-title"><div className="audio-studio-icon"><AudioLines size={18}/></div><div><span className="eyebrow">PRODUÇÕES SALVAS</span><h2>Biblioteca de áudio</h2><p>Histórico permanente das gerações. Cada arquivo é independente do perfil vocal.</p></div><span className="audio-studio-count">{audioLibrary.length}</span></div>
+      {audioLibrary.length ? <div className="audio-studio-audio-list">{audioLibrary.map(item => <article className="audio-studio-audio-item" key={item.id}>
+        <div className="audio-studio-audio-icon"><AudioLines size={19}/></div>
+        <div className="audio-studio-audio-copy"><strong>{item.title}</strong><span>{item.voice_name} · {item.language} · {item.model_id.includes("VoiceDesign") ? "Voice Design" : "Qwen Base"}</span><span>{formatAudioDate(item.created_at)} · WAV · {formatAudioSize(item.size_bytes)}</span><details><summary>Texto produzido</summary><p>{item.text}</p></details></div>
+        <div className="audio-studio-audio-actions"><a href={convertFileSrc(item.path)} download={item.title.replace(/[^a-z0-9-_ ]/gi, "").trim().replace(/\s+/g, "-") + ".wav"} title="Baixar áudio"><Download size={16}/></a><button title="Renomear" onClick={() => void renameAudio(item)}>✎</button><button title="Excluir arquivo" onClick={() => void deleteAudio(item)}><Trash2 size={15}/></button></div>
+        <audio controls preload="none" src={convertFileSrc(item.path)}>Seu navegador não oferece suporte à reprodução de áudio.</audio>
+      </article>)}</div> : <div className="audio-studio-empty"><AudioLines size={22}/><strong>Nenhuma produção salva</strong><span>Os áudios gerados serão armazenados aqui, mesmo depois de fechar o Audio Studio.</span></div>}
     </section>
 
     <section className="audio-studio-panel">
