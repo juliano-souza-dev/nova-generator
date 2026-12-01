@@ -471,10 +471,19 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
                         language=chunk_language_argument,
                     )
                 else:
+                    # Voicebox's Base backend forwards the optional instruct
+                    # argument to generate_voice_clone. Preserve that contract
+                    # and provide language-appropriate pronunciation guidance.
+                    profile_instruct = str(instruct or "").strip()
+                    style_instruct = str(request.get("style_instruct") or "").strip()
+                    pronunciation_instruct = automatic_accent_instruction(chunk_language)
+                    instructions = [value for value in (profile_instruct, style_instruct or pronunciation_instruct) if value]
+                    generation_instruct = " ".join(instructions)
                     wavs, chunk_sample_rate = model.generate_voice_clone(
                         text=chunk_text,
                         voice_clone_prompt=prompt,
                         language=chunk_language,
+                        instruct=generation_instruct or None,
                     )
 
             if int(chunk_sample_rate) <= 0:
