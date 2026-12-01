@@ -589,7 +589,9 @@ pub(crate) fn ensure_voice_design_runtime(root: &Path) -> Result<PathBuf> {
     }
     if !model.join("config.json").is_file() { bail!("O download do VoiceDesign terminou sem config.json."); }
     super::dependency_queue::report_install_progress(100, "Qwen3-TTS VoiceDesign pronto")?;
-    Ok(model)
+    // Callers need the runtime directory (runtime.json, Python and worker),
+    // not the model directory downloaded above.
+    Ok(runtime)
 }
 
 pub(crate) fn ensure_runtime(root: &Path) -> Result<PathBuf> {
