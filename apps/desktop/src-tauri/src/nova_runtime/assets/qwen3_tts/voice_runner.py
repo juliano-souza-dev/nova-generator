@@ -474,10 +474,14 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
                     # Voicebox's Base backend forwards the optional instruct
                     # argument to generate_voice_clone. Preserve that contract
                     # and provide language-appropriate pronunciation guidance.
+                    # Match Voicebox's Qwen Base contract: language selection is
+                    # handled by the model's language parameter. Only forward
+                    # explicit user/profile instructions; injecting an automatic
+                    # accent prompt here can compete with the cloned speaker's
+                    # reference conditioning and degrade non-English diction.
                     profile_instruct = str(instruct or "").strip()
                     style_instruct = str(request.get("style_instruct") or "").strip()
-                    pronunciation_instruct = automatic_accent_instruction(chunk_language)
-                    instructions = [value for value in (profile_instruct, style_instruct or pronunciation_instruct) if value]
+                    instructions = [value for value in (profile_instruct, style_instruct) if value]
                     generation_instruct = " ".join(instructions)
                     wavs, chunk_sample_rate = model.generate_voice_clone(
                         text=chunk_text,
