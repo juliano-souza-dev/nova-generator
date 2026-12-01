@@ -24,6 +24,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
   const [selectedVoice, setSelectedVoice] = useState("");
   const [language, setLanguage] = useState("Auto");
   const [accentInstruction, setAccentInstruction] = useState("");
+  const [cloneConditioning, setCloneConditioning] = useState<"full_prompt" | "speaker_only">("full_prompt");
   const [sampleText, setSampleText] = useState("Hello! It's a pleasure to meet you. What would you like to talk about today?");
   const [previewPath, setPreviewPath] = useState("");
   const [busy, setBusy] = useState(false);
@@ -148,7 +149,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
     try {
       const path = await runTrackedTask("voice", "Gerar prévia de voz", async report => {
         report("Sintetizando áudio localmente...");
-        const output = await invoke<string>("preview_nova_voice", { voiceId: selectedVoice, title: audioTitle.trim(), text: sampleText.trim(), language, accentInstruction: accentInstruction.trim() });
+        const output = await invoke<string>("preview_nova_voice", { voiceId: selectedVoice, title: audioTitle.trim(), text: sampleText.trim(), language, accentInstruction: accentInstruction.trim(), cloneConditioning: cloneConditioning });
         report("Áudio sintetizado e salvo.", 100);
         return output;
       });
@@ -220,7 +221,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
       <div className="audio-studio-fields audio-studio-preview-fields">
         <label htmlFor="audio-selected-voice">Perfil de voz</label><select id="audio-selected-voice" value={selectedVoice} onChange={e => { setSelectedVoice(e.target.value); setPreviewPath(""); }}><option value="">Selecione uma voz</option>{voices.map(voice => <option value={voice.id} key={voice.id}>{voice.name}</option>)}</select>
         <label htmlFor="audio-language">Idioma da fala</label><select id="audio-language" value={language} onChange={e => setLanguage(e.target.value)}>{languages.map(item => <option key={item} value={item}>{item === "Auto" ? "Automático (detectar pelo texto)" : item}</option>)}</select>
-        {selectedVoiceProfile?.model_id?.includes("VoiceDesign") ? <><label htmlFor="audio-accent-instruction">Sotaque ou pronúncia (opcional)</label><input id="audio-accent-instruction" value={accentInstruction} onChange={e => setAccentInstruction(e.target.value)} placeholder="Ex.: Speak English with a natural British accent."/><span className="audio-studio-char-count">O Voice Design aceita instruções de sotaque. No automático: inglês americano, português brasileiro e pronúncia nativa nos demais idiomas.</span></> : <span className="audio-studio-char-count">A síntese recebe orientação de pronúncia conforme o idioma selecionado. Em vozes clonadas, a gravação de referência também influencia o sotaque e a naturalidade.</span>}
+        {selectedVoiceProfile?.model_id?.includes("VoiceDesign") ? <><label htmlFor="audio-accent-instruction">Sotaque ou pronúncia (opcional)</label><input id="audio-accent-instruction" value={accentInstruction} onChange={e => setAccentInstruction(e.target.value)} placeholder="Ex.: Speak English with a natural British accent."/><span className="audio-studio-char-count">O Voice Design aceita instruções de sotaque. No automático: inglês americano, português brasileiro e pronúncia nativa nos demais idiomas.</span></> : <><label htmlFor="audio-clone-conditioning">Condicionamento da voz (teste A/B)</label><select id="audio-clone-conditioning" value={cloneConditioning} onChange={e => setCloneConditioning(e.target.value as "full_prompt" | "speaker_only")}><option value="full_prompt">A — Referência completa (atual)</option><option value="speaker_only">B — Apenas identidade vocal (Speaker-only)</option></select><span className="audio-studio-char-count">{cloneConditioning === "full_prompt" ? "Usa identidade vocal + contexto acústico e textual da gravação original." : "Usa somente o embedding de identidade vocal, sem carregar os códigos acústicos da gravação. A variante B estará disponível em perfis criados após esta atualização."} O teste não altera o perfil nem o padrão.</span></>}
         <label htmlFor="audio-output-title">Nome desta produção (opcional)</label><input id="audio-output-title" value={audioTitle} onChange={e => setAudioTitle(e.target.value)} maxLength={120} placeholder="Ex.: Aula 01 — Apresentação"/>
         <label htmlFor="audio-sample-text">Texto para sintetizar</label><textarea id="audio-sample-text" rows={4} maxLength={3000} value={sampleText} onChange={e => setSampleText(e.target.value)} placeholder="Digite o texto que deseja transformar em fala."/><span className="audio-studio-char-count">{sampleText.length}/3000 caracteres</span>
       </div>
