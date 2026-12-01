@@ -555,7 +555,7 @@ pub fn set_default(id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn preview(id: &str, title: &str, text: &str, language: &str, accent_instruction: &str) -> Result<String> {
+pub fn preview(id: &str, title: &str, text: &str, language: &str, accent_instruction: &str, clone_conditioning: &str) -> Result<String> {
     let root = root()?;
     let registry = read_registry(&root)?;
     let voice = registry.voices.iter().find(|voice| voice.id == id)
@@ -571,7 +571,7 @@ pub fn preview(id: &str, title: &str, text: &str, language: &str, accent_instruc
         "operation": "synthesize", "text": text, "language": language, "output_path": output,
         "voice_mode": if is_design { "voice_design" } else { "voice_clone" },
         "instruct": voice.instruct, "style_instruct": accent_instruction, "reference_audio": PathBuf::from(&voice.profile_path).join("reference.wav"),
-        "reference_text": voice.reference_text
+        "reference_text": voice.reference_text, "clone_conditioning": clone_conditioning
     });
     let result = run_worker(Path::new(&voice.python), Path::new(&voice.runner), Path::new(&voice.model_path),
         Path::new(&voice.profile_path), request)?;
