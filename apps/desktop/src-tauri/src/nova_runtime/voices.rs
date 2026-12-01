@@ -177,6 +177,27 @@ struct VoiceProfile {
     python: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedAudio {
+    pub id: String,
+    pub title: String,
+    pub voice_id: String,
+    pub voice_name: String,
+    pub model_id: String,
+    pub language: String,
+    pub accent_instruction: String,
+    pub text: String,
+    pub path: String,
+    pub created_at: u64,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct AudioRegistry {
+    schema_version: String,
+    items: Vec<SavedAudio>,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct VoiceRegistry {
     schema_version: String,
@@ -186,6 +207,24 @@ struct VoiceRegistry {
 
 fn root() -> Result<PathBuf> { super::manager::root() }
 fn registry_path(root: &Path) -> PathBuf { root.join("registry/voices.json") }
+fn audio_registry_path(root: &Path) -> PathBuf { root.join("registry/audio-library.json") }
+
+fn read_audio_registry(root: &Path) -> Result<AudioRegistry> {
+    let path = audio_registry_path(root);
+    if !path.is_file() { return Ok(AudioRegistry { schema_version: "1.0".into(), ..AudioRegistry::default() }); }
+    serde_json::from_slice(&fs::read(path)?).context("A biblioteca de áudio contém um JSON inválido")
+}
+
+fn write_audio_registry(root: &Path, registry: &AudioRegistry) -> Result<()> {
+    let path = audio_registry_path(root);
+    fs::create_dir_all(path.parent().unwrap())?;
+    let temporary = path.with_extension("json.tmp");
+    fs::write(&temporary, serde_json::to_vec_pretty(registry)?)?;
+    if path.exists() { fs::remove_file(&path)?; }
+    fs::rename(temporary, path)?;
+    Ok(())
+}
+
 
 fn read_registry(root: &Path) -> Result<VoiceRegistry> {
     let path = registry_path(root);
@@ -516,16 +555,16 @@ pub fn set_default(id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn preview(id: &str, text: &str, language: &str, accent_instruction: &str) -> Result<String> {
+pub fn preview(id: &str, title: &str, text: &str, language: &str, accent_instruction: &str) -> Result<String> {
     let root = root()?;
     let registry = read_registry(&root)?;
     let voice = registry.voices.iter().find(|voice| voice.id == id)
         .ok_or_else(|| anyhow!("Voz não encontrada: {id}"))?;
-    let output = PathBuf::from(&voice.profile_path).join("preview.wav");
-    // Never let a previous preview make a failed synthesis look successful.
-    if output.exists() {
-        fs::remove_file(&output).context("Não foi possível limpar a prévia anterior.")?;
-    }
+    let created_at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let item_id = format!("audio-{created_at}-{}", std::process::id());
+    let library = root.join("audio-library");
+    fs::create_dir_all(&library)?;
+    let output = library.join(format!("{item_id}.wav"));
     let is_design = voice.model_id == VOICE_DESIGN_MODEL_ID;
     let request = json!({
         "operation": "synthesize", "text": text, "language": language, "output_path": output,
@@ -549,7 +588,49 @@ pub fn preview(id: &str, text: &str, language: &str, accent_instruction: &str) -
     if &header[0..4] != b"RIFF" || &header[8..12] != b"WAVE" {
         bail!("O arquivo gerado não possui um cabeçalho WAV válido.");
     }
+    let saved = SavedAudio {
+        id: item_id,
+        title: if title.trim().is_empty() { format!("{} — {}", voice.name, created_at) } else { title.trim().to_owned() },
+        voice_id: voice.id.clone(),
+        voice_name: voice.name.clone(),
+        model_id: voice.model_id.clone(),
+        language: language.to_owned(),
+        accent_instruction: accent_instruction.to_owned(),
+        text: text.to_owned(),
+        path: output.display().to_string(),
+        created_at,
+        size_bytes: metadata.len(),
+    };
+    let mut audio_registry = read_audio_registry(&root)?;
+    audio_registry.schema_version = "1.0".into();
+    audio_registry.items.insert(0, saved);
+    write_audio_registry(&root, &audio_registry)?;
     Ok(output.display().to_string())
+}
+
+pub fn list_audio() -> Result<Vec<SavedAudio>> {
+    let root = root()?;
+    let registry = read_audio_registry(&root)?;
+    Ok(registry.items.into_iter().filter(|item| Path::new(&item.path).is_file()).collect())
+}
+
+pub fn rename_audio(id: &str, title: &str) -> Result<()> {
+    if title.trim().is_empty() || title.chars().count() > 120 { bail!("O nome deve ter entre 1 e 120 caracteres."); }
+    let root = root()?;
+    let mut registry = read_audio_registry(&root)?;
+    let item = registry.items.iter_mut().find(|item| item.id == id).ok_or_else(|| anyhow!("Áudio não encontrado."))?;
+    item.title = title.trim().to_owned();
+    write_audio_registry(&root, &registry)
+}
+
+pub fn delete_audio(id: &str) -> Result<()> {
+    let root = root()?;
+    let mut registry = read_audio_registry(&root)?;
+    let index = registry.items.iter().position(|item| item.id == id).ok_or_else(|| anyhow!("Áudio não encontrado."))?;
+    let item = registry.items.remove(index);
+    let path = PathBuf::from(&item.path);
+    if path.exists() { fs::remove_file(&path).context("Não foi possível excluir o arquivo de áudio.")?; }
+    write_audio_registry(&root, &registry)
 }
 
 pub(crate) fn config_for_consumers(root: &Path) -> Result<Value> {
