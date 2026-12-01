@@ -677,8 +677,11 @@ pub(crate) fn ensure_voice_design_runtime(root: &Path) -> Result<PathBuf> {
     let cache = super::manager::huggingface_hub_cache()?;
     fs::create_dir_all(&model)?;
     fs::create_dir_all(&cache)?;
-    if !model.join("config.json").is_file() {
-        super::dependency_queue::report_install_progress(5, "Baixando Qwen3-TTS 1.7B VoiceDesign")?;
+    let model_config = model.join("config.json");
+    let model_weights = model.join("model.safetensors");
+    let model_index = model.join("model.safetensors.index.json");
+    if !model_config.is_file() || !(model_weights.is_file() || model_index.is_file()) {
+        super::dependency_queue::report_install_progress(5, "Baixando ou retomando Qwen3-TTS 1.7B VoiceDesign")?;
         let script = "import sys; from huggingface_hub import snapshot_download; snapshot_download(repo_id='Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign', local_dir=sys.argv[1], cache_dir=sys.argv[2])";
         let mut child = silent_command(&python).arg("-c").arg(script).arg(&model).arg(&cache)
             .env("HF_HUB_DISABLE_TELEMETRY", "1").stdout(Stdio::null()).stderr(Stdio::null())
@@ -693,7 +696,14 @@ pub(crate) fn ensure_voice_design_runtime(root: &Path) -> Result<PathBuf> {
             super::dependency_queue::report_install_activity("Baixando Qwen3-TTS 1.7B VoiceDesign", directory_size(&model), 0)?;
         }
     }
-    if !model.join("config.json").is_file() { bail!("O download do VoiceDesign terminou sem config.json."); }
+    if !model_config.is_file() || !(model_weights.is_file() || model_index.is_file()) {
+        bail!(
+            "O download do VoiceDesign terminou incompleto. Arquivos verificados: config.json={}, model.safetensors={}, model.safetensors.index.json={}.",
+            model_config.is_file(),
+            model_weights.is_file(),
+            model_index.is_file(),
+        );
+    }
     super::dependency_queue::report_install_progress(100, "Qwen3-TTS VoiceDesign pronto")?;
     // Callers need the runtime directory (runtime.json, Python and worker),
     // not the model directory downloaded above.
