@@ -175,58 +175,6 @@ def _safe_hard_cut(segment: str, max_chars: int) -> int:
 
 
 
-# Lightweight code-switch detection for Portuguese/English in Auto mode.
-# Strong Portuguese orthographic markers (ã, õ, ç) catch words such as "ligação"
-# even when surrounded by English. A small function-word lexicon also catches
-# unaccented Portuguese spans without adding NLP/runtime dependencies.
-_PORTUGUESE_MARKERS = frozenset({
-    "à", "ao", "aos", "com", "da", "das", "de", "dela", "dele", "do", "dos",
-    "ela", "ele", "em", "essa", "esse", "esta", "este", "eu", "foi", "isso",
-    "isto", "mas", "me", "minha", "minhas", "meu", "meus", "na", "nas",
-    "não", "no", "nos", "nós", "ou", "para", "pela", "pelas", "pelo", "pelos",
-    "por", "pra", "preciso", "quero", "que", "se", "sua", "suas", "seu", "seus",
-    "um", "uma", "você", "vocês", "é", "já", "sim", "ligação", "fazer",
-    "olá", "tudo", "bem", "está", "também", "obrigado", "obrigada", "bom", "dia",
-})
-
-
-def split_auto_language_segments(text: str, default_language: str = "english") -> List[Tuple[str, str]]:
-    """Split mixed English/Portuguese text into language-homogeneous spans.
-
-    This is intentionally conservative and dependency-free: Portuguese-specific
-    diacritics and common Portuguese words identify short code-switched spans.
-    Surrounding English words remain in their original language.
-    """
-    parts = list(re.finditer(r"\w+|[^\w]+", text, flags=re.UNICODE))
-    word_indices = [i for i, match in enumerate(parts) if re.fullmatch(r"\w+", match.group(), flags=re.UNICODE)]
-    labels = [default_language] * len(parts)
-    marked = []
-    for word_pos, part_index in enumerate(word_indices):
-        token = parts[part_index].group().casefold()
-        if re.search(r"[áéíóúâêôãõç]", token) or token in _PORTUGUESE_MARKERS:
-            marked.append(word_pos)
-    for word_pos in marked:
-        labels[word_indices[word_pos]] = "portuguese"
-    segments: List[Tuple[str, str]] = []
-    for part_index, match in enumerate(parts):
-        label = labels[part_index]
-        value = match.group()
-        if segments and segments[-1][1] == label:
-            segments[-1] = (segments[-1][0] + value, label)
-        else:
-            segments.append((value, label))
-    # Attach whitespace/punctuation-only pieces to the preceding language run.
-    merged: List[Tuple[str, str]] = []
-    for value, label in segments:
-        if not re.search(r"\w", value) and merged:
-            merged[-1] = (merged[-1][0] + value, merged[-1][1])
-        elif merged and merged[-1][1] == label:
-            merged[-1] = (merged[-1][0] + value, label)
-        else:
-            merged.append((value, label))
-    return [(value.strip(), lang) for value, lang in merged if value.strip()]
-
-
 def concatenate_audio_chunks(
     chunks: List[np.ndarray],
     sample_rate: int,
@@ -458,10 +406,10 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
         max_chunk_chars = min(2000, max(100, max_chunk_chars))
         crossfade_ms = int(request.get("crossfade_ms", 50))
         crossfade_ms = min(250, max(0, crossfade_ms))
-        if language_name == "auto":
-            detected_segments = split_auto_language_segments(text)
-        else:
-            detected_segments = [(text, language_name)]
+        # Qwen3-TTS exposes Auto as a language mode for the complete input.
+        # Do not guess language boundaries with a local word list: that fragments
+        # bilingual sentences and can damage pronunciation/prosody.
+        detected_segments = [(text, "auto" if language_name == "auto" else language_name)]
         chunks = []
         for segment_text, segment_language in detected_segments:
             chunks.extend((chunk, segment_language) for chunk in split_text_into_chunks(segment_text, max_chunk_chars))
@@ -471,7 +419,7 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
         generated_chunks = []
         generated_sample_rate = None
         for chunk_index, (chunk_text, chunk_language) in enumerate(chunks):
-            chunk_language_argument = chunk_language.capitalize()
+            chunk_language_argument = "Auto" if chunk_language == "auto" else chunk_language.capitalize()
             chunk_seed = seed + chunk_index if seed is not None else None
             if chunk_seed is not None:
                 torch.manual_seed(chunk_seed)
@@ -507,7 +455,7 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
                     wavs, chunk_sample_rate = model.generate_voice_clone(
                         text=chunk_text,
                         voice_clone_prompt=prompt,
-                        language=chunk_language,
+                        language=chunk_language_argument,
                         instruct=generation_instruct or None,
                     )
 
