@@ -130,14 +130,29 @@ pub fn set_nova_default_voice(voice_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn preview_nova_voice(voice_id: String, text: String, language: String, accent_instruction: String) -> Result<String, String> {
+pub fn preview_nova_voice(voice_id: String, title: String, text: String, language: String, accent_instruction: String) -> Result<String, String> {
     if text.trim().is_empty() { return Err("Digite um texto para gerar a prévia.".into()); }
     if text.chars().count() > 3000 { return Err("O texto da prévia deve ter no máximo 3.000 caracteres.".into()); }
     if !matches!(language.as_str(), "Auto" | "English" | "Portuguese" | "Spanish" | "French" | "German" | "Italian" | "Japanese" | "Korean" | "Chinese" | "Russian") {
         return Err("Idioma de síntese inválido.".into());
     }
     if accent_instruction.chars().count() > 300 { return Err("A instrução de sotaque deve ter no máximo 300 caracteres.".into()); }
-    nova_runtime::voices::preview(&voice_id, text.trim(), &language, accent_instruction.trim()).map_err(|e| format!("{e:#}"))
+    nova_runtime::voices::preview(&voice_id, &title, text.trim(), &language, accent_instruction.trim()).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn list_nova_audio_library() -> Result<Vec<nova_runtime::voices::SavedAudio>, String> {
+    nova_runtime::voices::list_audio().map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn rename_nova_audio(id: String, title: String) -> Result<(), String> {
+    nova_runtime::voices::rename_audio(&id, &title).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub fn delete_nova_audio(id: String) -> Result<(), String> {
+    nova_runtime::voices::delete_audio(&id).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
