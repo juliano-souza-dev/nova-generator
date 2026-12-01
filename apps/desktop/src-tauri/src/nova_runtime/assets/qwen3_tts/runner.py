@@ -1,4 +1,4 @@
-"""Persistent JSON-lines worker for the Shared Qwen3-TTS CPU runtime."""
+"""Persistent JSON-lines worker for the Nova Generator Qwen3-TTS CustomVoice CPU runtime."""
 import contextlib
 import json
 import os
