@@ -130,14 +130,15 @@ pub fn set_nova_default_voice(voice_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn preview_nova_voice(voice_id: String, title: String, text: String, language: String, accent_instruction: String) -> Result<String, String> {
+pub fn preview_nova_voice(voice_id: String, title: String, text: String, language: String, accent_instruction: String, clone_conditioning: String) -> Result<String, String> {
     if text.trim().is_empty() { return Err("Digite um texto para gerar a prévia.".into()); }
     if text.chars().count() > 3000 { return Err("O texto da prévia deve ter no máximo 3.000 caracteres.".into()); }
     if !matches!(language.as_str(), "Auto" | "English" | "Portuguese" | "Spanish" | "French" | "German" | "Italian" | "Japanese" | "Korean" | "Chinese" | "Russian") {
         return Err("Idioma de síntese inválido.".into());
     }
     if accent_instruction.chars().count() > 300 { return Err("A instrução de sotaque deve ter no máximo 300 caracteres.".into()); }
-    nova_runtime::voices::preview(&voice_id, &title, text.trim(), &language, accent_instruction.trim()).map_err(|e| format!("{e:#}"))
+    if !matches!(clone_conditioning.as_str(), "full_prompt" | "speaker_only") { return Err("Variante de condicionamento vocal inválida.".into()); }
+    nova_runtime::voices::preview(&voice_id, &title, text.trim(), &language, accent_instruction.trim(), &clone_conditioning).map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
