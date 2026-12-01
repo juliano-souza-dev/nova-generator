@@ -185,7 +185,8 @@ _PORTUGUESE_MARKERS = frozenset({
     "isto", "mas", "me", "minha", "minhas", "meu", "meus", "na", "nas",
     "não", "no", "nos", "nós", "ou", "para", "pela", "pelas", "pelo", "pelos",
     "por", "pra", "preciso", "quero", "que", "se", "sua", "suas", "seu", "seus",
-    "um", "uma", "você", "vocês", "é", "já", "sim", "ligação", "fazer",\n    "olá", "tudo", "bem", "está", "também", "obrigado", "obrigada", "bom", "dia",
+    "um", "uma", "você", "vocês", "é", "já", "sim", "ligação", "fazer",
+    "olá", "tudo", "bem", "está", "também", "obrigado", "obrigada", "bom", "dia",
 })
 
 
