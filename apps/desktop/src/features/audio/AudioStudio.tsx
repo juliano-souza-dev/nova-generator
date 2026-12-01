@@ -193,7 +193,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
         <label htmlFor="audio-sample-text">Texto para sintetizar</label><textarea id="audio-sample-text" rows={4} maxLength={3000} value={sampleText} onChange={e => setSampleText(e.target.value)} placeholder="Digite o texto que deseja transformar em fala."/><span className="audio-studio-char-count">{sampleText.length}/3000 caracteres</span>
       </div>
       <button className="audio-studio-primary" onClick={() => void generatePreview()} disabled={busy || !selectedVoice || !sampleText.trim()}><Play size={16}/>{busy ? "Gerando áudio..." : "Gerar áudio"}</button>
-      {previewPath && <div className="audio-studio-player"><div><AudioLines size={18}/><span>Prévia gerada</span></div><audio controls src={previewPath}>Seu navegador não oferece suporte à reprodução de áudio.</audio></div>}
+      {previewPath && <div className="audio-studio-player"><div><AudioLines size={18}/><span>Prévia gerada</span></div><audio controls preload="metadata" src={previewPath} onError={() => { setPreviewPath(""); setError("O áudio foi sintetizado, mas o player não conseguiu abrir o arquivo. Verifique as permissões de acesso ao arquivo e gere a prévia novamente."); }}>Seu navegador não oferece suporte à reprodução de áudio.</audio></div>}
       {!voices.length && <div className="audio-studio-empty"><AudioLines size={22}/><strong>Nenhuma voz disponível ainda</strong><span>Crie um perfil acima. Se as dependências não estiverem instaladas, prepare-as em Configurações.</span></div>}
     </section>
 

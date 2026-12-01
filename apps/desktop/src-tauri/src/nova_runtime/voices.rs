@@ -522,6 +522,10 @@ pub fn preview(id: &str, text: &str, language: &str) -> Result<String> {
     let voice = registry.voices.iter().find(|voice| voice.id == id)
         .ok_or_else(|| anyhow!("Voz não encontrada: {id}"))?;
     let output = PathBuf::from(&voice.profile_path).join("preview.wav");
+    // Never let a previous preview make a failed synthesis look successful.
+    if output.exists() {
+        fs::remove_file(&output).context("Não foi possível limpar a prévia anterior.")?;
+    }
     let is_design = voice.model_id == VOICE_DESIGN_MODEL_ID;
     let request = json!({
         "operation": "synthesize", "text": text, "language": language, "output_path": output,
@@ -533,6 +537,17 @@ pub fn preview(id: &str, text: &str, language: &str) -> Result<String> {
         Path::new(&voice.profile_path), request)?;
     if result.get("status").and_then(Value::as_str) != Some("completed") {
         bail!("Falha ao gerar prévia: {}", result.get("error").and_then(Value::as_str).unwrap_or("erro desconhecido"));
+    }
+    let metadata = fs::metadata(&output)
+        .with_context(|| format!("O executor informou sucesso, mas não criou o arquivo de áudio: {}", output.display()))?;
+    if metadata.len() <= 44 {
+        bail!("A prévia foi criada, mas o arquivo WAV está vazio ou incompleto ({} bytes).", metadata.len());
+    }
+    let mut header = [0u8; 12];
+    fs::File::open(&output)?.read_exact(&mut header)
+        .context("Não foi possível validar o cabeçalho do áudio gerado")?;
+    if &header[0..4] != b"RIFF" || &header[8..12] != b"WAVE" {
+        bail!("O arquivo gerado não possui um cabeçalho WAV válido.");
     }
     Ok(output.display().to_string())
 }
