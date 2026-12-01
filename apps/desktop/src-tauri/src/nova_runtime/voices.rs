@@ -560,8 +560,9 @@ pub fn preview(id: &str, title: &str, text: &str, language: &str, accent_instruc
     let registry = read_registry(&root)?;
     let voice = registry.voices.iter().find(|voice| voice.id == id)
         .ok_or_else(|| anyhow!("Voz não encontrada: {id}"))?;
-    let created_at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    let item_id = format!("audio-{created_at}-{}", std::process::id());
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let created_at = now.as_secs();
+    let item_id = format!("audio-{}-{}", now.as_nanos(), std::process::id());
     let library = root.join("audio-library");
     fs::create_dir_all(&library)?;
     let output = library.join(format!("{item_id}.wav"));
