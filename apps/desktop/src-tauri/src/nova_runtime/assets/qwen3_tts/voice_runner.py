@@ -271,6 +271,30 @@ def apply_effects(waveform, sample_rate: int, effects_chain: list):
     return processed[0]
 
 
+def automatic_accent_instruction(language_name: str) -> str:
+    """Voicebox-style pronunciation guidance without adding runtime dependencies."""
+    accents = {
+        "english": "Use a natural General American English accent.",
+        "portuguese": "Use natural Brazilian Portuguese pronunciation.",
+        "spanish": "Use clear, neutral Latin American Spanish pronunciation.",
+        "french": "Use standard metropolitan French pronunciation.",
+        "german": "Use standard German pronunciation from Germany.",
+        "italian": "Use standard native Italian pronunciation.",
+        "japanese": "Use standard contemporary Tokyo Japanese pronunciation.",
+        "korean": "Use standard South Korean pronunciation.",
+        "chinese": "Use standard Mandarin pronunciation (Mainland China).",
+        "russian": "Use standard Russian pronunciation.",
+    }
+    if language_name == "auto":
+        return (
+            "Automatically follow the language spoken in the text. Use a natural General American accent "
+            "for English and natural Brazilian Portuguese pronunciation for Portuguese. For other languages, "
+            "use their standard native pronunciation. Adapt naturally when the text changes language; "
+            "do not apply English pronunciation to Portuguese words or vice versa."
+        )
+    return accents.get(language_name, "Use natural native pronunciation for the selected language.")
+
+
 def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
     operation = request.get("operation")
     if operation == "prepare_voice":
@@ -351,6 +375,9 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
         language_name = language_aliases.get(
             language_key, language_code_to_name.get(language_key, language_value.lower())
         )
+        language_argument = "Auto" if language_name == "auto" else language_name.capitalize()
+        supplied_accent_instruction = str(request.get("style_instruct") or request.get("instruct") or "").strip()
+        accent_instruction = supplied_accent_instruction or automatic_accent_instruction(language_name)
         seed_value = request.get("seed")
         seed = int(seed_value) if seed_value is not None else None
         set_stage("voice_generation")
@@ -375,7 +402,7 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
             with contextlib.redirect_stdout(sys.stderr), torch.inference_mode():
                 if voice_mode == "voice_design":
                     design_prompt = instruct
-                    generation_instruct = str(request.get("style_instruct") or "").strip()
+                    generation_instruct = accent_instruction
                     combined_instruct = (
                         f"{design_prompt.rstrip('. ')}. {generation_instruct}"
                         if generation_instruct else design_prompt
@@ -383,14 +410,14 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
                     wavs, chunk_sample_rate = model.generate_voice_design(
                         text=chunk_text,
                         instruct=combined_instruct,
-                        language=language_name.capitalize() if language_name != "auto" else "Auto",
+                        language=language_argument,
                     )
                 else:
                     wavs, chunk_sample_rate = model.generate_voice_clone(
                         text=chunk_text,
                         voice_clone_prompt=prompt,
                         language=language_name,
-                        instruct=(str(request.get("instruct") or "").strip() or None),
+                        instruct=accent_instruction,
                     )
 
             if int(chunk_sample_rate) <= 0:
