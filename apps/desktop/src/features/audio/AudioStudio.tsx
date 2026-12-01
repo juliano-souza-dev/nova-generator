@@ -8,7 +8,7 @@ type Voice = { id: string; name: string; duration_seconds?: number; model_id?: s
 type Queue = { status?: string; taskTitle?: string; progress?: number | null; current?: string; logs?: Array<{ channel?: string; message?: string }> };
 type Snapshot = { voices: { default_voice_id?: string | null; voices?: Voice[] }; queue: Queue };
 
-const languages = ["English", "Portuguese", "Spanish", "French", "German", "Italian", "Japanese", "Korean", "Chinese", "Russian"];
+const languages = ["Auto", "English", "Portuguese", "Spanish", "French", "German", "Italian", "Japanese", "Korean", "Chinese", "Russian"];
 
 export default function AudioStudio({ onBack }: { onBack: () => void }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
@@ -19,7 +19,8 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
   const [referenceText, setReferenceText] = useState("");
   const [transcribing, setTranscribing] = useState(false);
   const [selectedVoice, setSelectedVoice] = useState("");
-  const [language, setLanguage] = useState("English");
+  const [language, setLanguage] = useState("Auto");
+  const [accentInstruction, setAccentInstruction] = useState("");
   const [sampleText, setSampleText] = useState("Hello! It's a pleasure to meet you. What would you like to talk about today?");
   const [previewPath, setPreviewPath] = useState("");
   const [busy, setBusy] = useState(false);
@@ -142,7 +143,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
     try {
       const path = await runTrackedTask("voice", "Gerar prévia de voz", async report => {
         report("Sintetizando áudio localmente...");
-        const output = await invoke<string>("preview_nova_voice", { voiceId: selectedVoice, text: sampleText.trim(), language });
+        const output = await invoke<string>("preview_nova_voice", { voiceId: selectedVoice, text: sampleText.trim(), language, accentInstruction: accentInstruction.trim() });
         report("Áudio sintetizado e salvo.", 100);
         return output;
       });
@@ -189,7 +190,8 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
       <div className="audio-studio-section-title"><div className="audio-studio-icon"><Volume2 size={18}/></div><div><span className="eyebrow">GERAÇÃO DE FALA</span><h2>Testar uma voz</h2><p>Escolha um perfil, defina o idioma e gere uma amostra de áudio.</p></div></div>
       <div className="audio-studio-fields audio-studio-preview-fields">
         <label htmlFor="audio-selected-voice">Perfil de voz</label><select id="audio-selected-voice" value={selectedVoice} onChange={e => { setSelectedVoice(e.target.value); setPreviewPath(""); }}><option value="">Selecione uma voz</option>{voices.map(voice => <option value={voice.id} key={voice.id}>{voice.name}</option>)}</select>
-        <label htmlFor="audio-language">Idioma da fala</label><select id="audio-language" value={language} onChange={e => setLanguage(e.target.value)}>{languages.map(item => <option key={item} value={item}>{item}</option>)}</select>
+        <label htmlFor="audio-language">Idioma da fala</label><select id="audio-language" value={language} onChange={e => setLanguage(e.target.value)}>{languages.map(item => <option key={item} value={item}>{item === "Auto" ? "Automático (detectar pelo texto)" : item}</option>)}</select>
+        <label htmlFor="audio-accent-instruction">Sotaque ou pronúncia (opcional)</label><input id="audio-accent-instruction" value={accentInstruction} onChange={e => setAccentInstruction(e.target.value)} placeholder="Ex.: Speak English with a natural British accent."/><span className="audio-studio-char-count">No automático: inglês americano, português brasileiro e pronúncia nativa nos demais idiomas. Em textos mistos, o modelo tenta adaptar a pronúncia a cada idioma. Você pode substituir isso com uma instrução.</span>
         <label htmlFor="audio-sample-text">Texto para sintetizar</label><textarea id="audio-sample-text" rows={4} maxLength={3000} value={sampleText} onChange={e => setSampleText(e.target.value)} placeholder="Digite o texto que deseja transformar em fala."/><span className="audio-studio-char-count">{sampleText.length}/3000 caracteres</span>
       </div>
       <button className="audio-studio-primary" onClick={() => void generatePreview()} disabled={busy || !selectedVoice || !sampleText.trim()}><Play size={16}/>{busy ? "Gerando áudio..." : "Gerar áudio"}</button>
