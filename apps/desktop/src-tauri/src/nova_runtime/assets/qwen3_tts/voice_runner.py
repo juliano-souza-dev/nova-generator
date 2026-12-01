@@ -174,6 +174,61 @@ def _safe_hard_cut(segment: str, max_chars: int) -> int:
     return cut
 
 
+
+# Lightweight code-switch detection for Portuguese/English in Auto mode.
+# Strong Portuguese orthographic markers (ã, õ, ç) catch words such as "ligação"
+# even when surrounded by English. A small function-word lexicon also catches
+# unaccented Portuguese spans without adding NLP/runtime dependencies.
+_PORTUGUESE_MARKERS = frozenset({
+    "a", "à", "ao", "aos", "as", "às", "com", "da", "das", "de", "dela", "dele",
+    "do", "dos", "e", "ela", "ele", "em", " essa", "esse", "esta", "este",
+    "eu", "foi", "isso", "isto", "mas", "me", "minha", "meu", "na", "nas",
+    "não", "no", "nos", "nós", "o", "os", "ou", "para", "pela", "pelas",
+    "pelo", "pelos", "por", "pra", "que", "se", "sua", "suas", "seu", "seus",
+    "um", "uma", "você", "vocês", "é", "já", "não", "sim", "ligação",
+})
+
+
+def split_auto_language_segments(text: str, default_language: str = "english") -> List[Tuple[str, str]]:
+    """Split mixed English/Portuguese text into language-homogeneous spans.
+
+    This is intentionally conservative and dependency-free: Portuguese-specific
+    diacritics and common Portuguese function words identify short code-switched
+    spans. One neighboring word is included on either side to avoid isolating
+    a single accented word from its pronunciation context.
+    """
+    parts = list(re.finditer(r"\\w+|[^\\w]+", text, flags=re.UNICODE))
+    word_indices = [i for i, match in enumerate(parts) if re.fullmatch(r"\\w+", match.group(), flags=re.UNICODE)]
+    labels = [default_language] * len(parts)
+    marked = []
+    for word_pos, part_index in enumerate(word_indices):
+        token = parts[part_index].group().casefold()
+        if re.search(r"[ãõç]", token) or token in _PORTUGUESE_MARKERS:
+            marked.append(word_pos)
+    for word_pos in marked:
+        for neighbor in range(max(0, word_pos - 1), min(len(word_indices), word_pos + 2)):
+            labels[word_indices[neighbor]] = "portuguese"
+    segments: List[Tuple[str, str]] = []
+    cursor = 0
+    for part_index, match in enumerate(parts):
+        label = labels[part_index]
+        value = match.group()
+        if segments and segments[-1][1] == label:
+            segments[-1] = (segments[-1][0] + value, label)
+        else:
+            segments.append((value, label))
+    # Attach whitespace/punctuation-only pieces to the preceding language run.
+    merged: List[Tuple[str, str]] = []
+    for value, label in segments:
+        if not re.search(r"\\w", value) and merged:
+            merged[-1] = (merged[-1][0] + value, merged[-1][1])
+        elif merged and merged[-1][1] == label:
+            merged[-1] = (merged[-1][0] + value, label)
+        else:
+            merged.append((value, label))
+    return [(value.strip(), lang) for value, lang in merged if value.strip()]
+
+
 def concatenate_audio_chunks(
     chunks: List[np.ndarray],
     sample_rate: int,
@@ -384,13 +439,20 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
         max_chunk_chars = min(2000, max(100, max_chunk_chars))
         crossfade_ms = int(request.get("crossfade_ms", 50))
         crossfade_ms = min(250, max(0, crossfade_ms))
-        chunks = split_text_into_chunks(text, max_chunk_chars)
+        if language_name == "auto":
+            detected_segments = split_auto_language_segments(text)
+        else:
+            detected_segments = [(text, language_name)]
+        chunks = []
+        for segment_text, segment_language in detected_segments:
+            chunks.extend((chunk, segment_language) for chunk in split_text_into_chunks(segment_text, max_chunk_chars))
         if not chunks:
             raise ValueError("Não foi possível dividir o texto para síntese.")
 
         generated_chunks = []
         generated_sample_rate = None
-        for chunk_index, chunk_text in enumerate(chunks):
+        for chunk_index, (chunk_text, chunk_language) in enumerate(chunks):
+            chunk_language_argument = chunk_language.capitalize()
             chunk_seed = seed + chunk_index if seed is not None else None
             if chunk_seed is not None:
                 torch.manual_seed(chunk_seed)
@@ -400,7 +462,7 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
             with contextlib.redirect_stdout(sys.stderr), torch.inference_mode():
                 if voice_mode == "voice_design":
                     design_prompt = instruct
-                    generation_instruct = str(request.get("style_instruct") or "").strip() or automatic_accent_instruction(language_name)
+                    generation_instruct = str(request.get("style_instruct") or "").strip() or automatic_accent_instruction(chunk_language)
                     combined_instruct = (
                         f"{design_prompt.rstrip('. ')}. {generation_instruct}"
                         if generation_instruct else design_prompt
@@ -408,13 +470,13 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
                     wavs, chunk_sample_rate = model.generate_voice_design(
                         text=chunk_text,
                         instruct=combined_instruct,
-                        language=language_argument,
+                        language=chunk_language_argument,
                     )
                 else:
                     wavs, chunk_sample_rate = model.generate_voice_clone(
                         text=chunk_text,
                         voice_clone_prompt=prompt,
-                        language=language_name,
+                        language=chunk_language,
                     )
 
             if int(chunk_sample_rate) <= 0:
