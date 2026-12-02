@@ -157,7 +157,7 @@ pub fn delete_nova_audio(id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn create_nova_voice_profile(name: String, filename: String, audio_base64: String, reference_text: String) -> Result<(), String> {
+pub async fn create_nova_voice_profile(name: String, filename: String, audio_base64: String, reference_text: String) -> Result<Value, String> {
     if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Já existe uma operação do ambiente em andamento.".into());
     }
@@ -165,19 +165,28 @@ pub fn create_nova_voice_profile(name: String, filename: String, audio_base64: S
         DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
         return Err(format!("Não foi possível registrar o processamento: {error:#}"));
     }
-    std::thread::spawn(move || {
-        let result = nova_runtime::voices::create_profile(&name, &filename, &audio_base64, &reference_text);
-        match result {
-            Ok(_) => { let _ = nova_runtime::dependency_queue::mark_operation_completed("Perfil de voz clonado e salvo na biblioteca"); }
-            Err(error) => { let _ = nova_runtime::dependency_queue::set_failure(&format!("{error:#}")); }
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        match nova_runtime::voices::create_profile(&name, &filename, &audio_base64, &reference_text) {
+            Ok(profile) => {
+                nova_runtime::dependency_queue::mark_operation_completed("Perfil de voz clonado e salvo na biblioteca")
+                    .map_err(|error| format!("O perfil foi salvo, mas não foi possível concluir o registro da operação: {error:#}"))?;
+                Ok(profile)
+            }
+            Err(error) => {
+                let message = format!("{error:#}");
+                let _ = nova_runtime::dependency_queue::set_failure(&message);
+                Err(message)
+            }
         }
-        DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
-    });
-    Ok(())
+    }).await.map_err(|error| format!("A tarefa de criação da voz foi interrompida: {error}"))?;
+
+    DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+    result
 }
 
 #[tauri::command]
-pub fn create_nova_voice_design_profile(name: String, instruct: String) -> Result<(), String> {
+pub async fn create_nova_voice_design_profile(name: String, instruct: String) -> Result<Value, String> {
     if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Já existe uma operação do ambiente em andamento.".into());
     }
@@ -185,15 +194,24 @@ pub fn create_nova_voice_design_profile(name: String, instruct: String) -> Resul
         DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
         return Err(format!("Não foi possível registrar o processamento: {error:#}"));
     }
-    std::thread::spawn(move || {
-        let result = nova_runtime::voices::create_voice_design_profile(&name, &instruct);
-        match result {
-            Ok(_) => { let _ = nova_runtime::dependency_queue::mark_operation_completed("Perfil Voice Design criado e salvo na biblioteca"); }
-            Err(error) => { let _ = nova_runtime::dependency_queue::set_failure(&format!("{error:#}")); }
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        match nova_runtime::voices::create_voice_design_profile(&name, &instruct) {
+            Ok(profile) => {
+                nova_runtime::dependency_queue::mark_operation_completed("Perfil Voice Design criado e salvo na biblioteca")
+                    .map_err(|error| format!("O perfil foi salvo, mas não foi possível concluir o registro da operação: {error:#}"))?;
+                Ok(profile)
+            }
+            Err(error) => {
+                let message = format!("{error:#}");
+                let _ = nova_runtime::dependency_queue::set_failure(&message);
+                Err(message)
+            }
         }
-        DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
-    });
-    Ok(())
+    }).await.map_err(|error| format!("A tarefa de criação da voz foi interrompida: {error}"))?;
+
+    DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+    result
 }
 
 #[tauri::command]
