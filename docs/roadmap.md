@@ -1,29 +1,33 @@
-# Roadmap da reconstrução
+# Roadmap do Nova Generator
 
-## Fase 01: Fundação
-- [x] Preservar a versão anterior na branch backup.
-- [x] Reiniciar a main sem apagar o histórico Git.
-- [x] Definir arquitetura modular e identidade visual.
-- [x] Declarar dependências e provedor inicial no Shared.
-- [ ] Validar build desktop em ambiente Windows com Shared instalado.
+## Escopo do produto
 
-## Fase 02: Integração Shared
-- [ ] Registrar a aplicação no Shared Runtime Manager.
-- [ ] Validar leitura de shared.config.json e recursos resolvidos.
-- [ ] Implementar porta de acesso ao Shared sem acoplar funcionalidades ao formato interno do registry.
-- [ ] Consumir SDK ou IPC oficial para segredos quando disponível.
-- [ ] Exibir diagnóstico claro de dependências ausentes ou incompatíveis.
+O Nova Generator é responsável pelo processamento técnico de mídia. O Admin do iHub é responsável por toda a autoria pedagógica.
 
-## Fase 03: Núcleo do produto
-- [ ] Contrato versionado do projeto.
-- [ ] Persistência e ciclo de vida dos projetos.
-- [ ] Biblioteca de mídia e referências portáveis.
-- [ ] Centro de tarefas para operações longas.
+## Editor de Mídia
 
-## Fase 04: Funcionalidades
-- [ ] Pré-editorial e edição de cues.
-- [ ] Transcrição e diarização.
-- [ ] Tradução contextual.
-- [ ] Voz e narração.
-- [ ] Shadowing, Anki e PDF.
-- [ ] Exportação e empacotamento.
+- Biblioteca de arquivos de vídeo, áudio e imagem.
+- Importação de mídia local e de fontes externas.
+- Recorte e preservação da referência ao arquivo original.
+- Transcrição e edição de legendas.
+- Tradução contextual das legendas, incluindo traduções palavra por palavra e grupos semânticos para preservar o sentido.
+- Alinhamento temporal de palavras e cues.
+- Sincronização e preparação dos recursos de áudio.
+- Exportação de um pacote JSON técnico, limitado aos dados produzidos no Editor de Mídia.
+
+## Runtime e processamento
+
+- Gerenciamento de dependências, modelos e recursos locais.
+- Centralização de tarefas longas, progresso, logs, cancelamento e recuperação.
+- Audio Studio para síntese e clonagem de voz, com recursos opcionais instaláveis e removíveis.
+
+## Fora do escopo do Nova Generator
+
+- Conteúdo pedagógico e autoria de aulas.
+- SVGANKI/Anki e materiais didáticos.
+- Smart Learning Moments.
+- Reconhecimento contextual do vocabulário para aprendizagem.
+- Shadowing e atividades de prática.
+- Atividades, etapas e jornada de aprendizagem de sete dias.
+
+Esses recursos são criados e administrados no Admin do iHub. semantic_units continuam permitidos somente como recurso editorial da tradução das legendas, sem significado pedagógico no Nova Generator.
