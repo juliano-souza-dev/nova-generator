@@ -24,6 +24,10 @@ impl Drop for TadaActivityGuard {
 }
 
 pub fn begin_activity() -> Result<TadaActivityGuard> {
+    let _lock = OPERATION_LOCK.lock().map_err(|_| anyhow!("O gerenciador TADA está ocupado."))?;
+    if !status()?.installed {
+        bail!("Os recursos do TADA não estão instalados ou estão incompletos. Reinstale o motor.");
+    }
     TADA_ACTIVE.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .map_err(|_| anyhow!("O TADA já está executando outra tarefa."))?;
     Ok(TadaActivityGuard)
