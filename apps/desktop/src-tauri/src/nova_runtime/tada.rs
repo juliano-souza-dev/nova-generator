@@ -239,7 +239,7 @@ pub fn install() -> Result<TadaStatus> {
         let interpreter = super::dependency_manager::ensure_runtime_venv(&runtime)?;
         let python = interpreter.to_string_lossy().into_owned();
 
-        let torch_check = "import torch, torchaudio, torchvision; assert torch.__version__.startswith('2.8.') and torchaudio.__version__.startswith('2.8.') and torchvision.__version__.startswith('0.23.')";
+        let torch_check = "import torch, torchaudio, torchvision; assert torch.version.cuda is None and not torch.cuda.is_available(); assert torch.__version__.startswith('2.8.') and torchaudio.__version__.startswith('2.8.') and torchvision.__version__.startswith('0.23.')";
         if !python_script_succeeds(&interpreter, torch_check) {
             report("Instalando PyTorch e torchaudio para CPU no ambiente exclusivo do TADA")?;
             run_checked(
