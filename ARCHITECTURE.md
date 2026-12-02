@@ -25,8 +25,7 @@ React feature UI -> serviços tipados -> comandos Tauri -> casos de uso -> domí
 - transcription: transcrição local e em nuvem.
 - translation: tradução contextual.
 - voice: narração e geração de voz.
-- learning-materials: shadowing, Anki e documentos.
-- export: montagem e exportação.
+- media-export: pacote técnico produzido exclusivamente a partir do Editor de Mídia.
 
 A estrutura será criada progressivamente. Não criaremos arquivos vazios para simular módulos implementados.
 
@@ -54,20 +53,28 @@ Mudanças incompatíveis exigem migração explícita. Nunca apagar ou reescreve
 
 ## Contrato editorial e provedores de IA
 
-A tradução contextual e as predições editoriais usam o contrato versionado 1.3:
+A tradução das legendas usa o contrato editorial versionado 1.3. Esse contrato pertence ao processamento de mídia; não representa conteúdo pedagógico:
 
 - Entrada: `nova-generator-editorial-input/1.3`.
 - Saída: `nova-generator-editorial-suggestions/1.3`.
-- Predições selecionáveis: `word_translations` e `semantic_units`. Unidades semânticas dependem da presença de traduções por palavra.
+- Dados editoriais selecionáveis: `word_translations` e `semantic_units`. `semantic_units` existem exclusivamente para orientar a tradução contextual de grupos de palavras nas legendas. Não são marcações de vocabulário para o aluno.
 - A tradução via Groq mantém o contrato editorial interno 1.3. Para IA externa, o Generator exporta um único TXT enumerado (`entrada-editorial.txt`) e espera um JSON no contrato `nova-generator-external-editorial-output/1.0`.
 - O TXT expõe números temporários de cues e palavras, texto EN, campos PT a preencher e até duas cues anteriores/posteriores como contexto. Não expõe UUIDs internos nem timestamps.
 - O JSON externo devolve a tradução integral de cada cue, a tradução contextual de cada palavra e grupos semânticos com os números das palavras inglesas, a expressão EN e sua tradução PT.
-- Na importação, o Generator valida a cobertura, restaura os IDs e timestamps originais e converte a resposta externa para o contrato editorial interno 1.3. O iHub continua recebendo o formato que já conhece.
+- Na importação, o Generator valida a cobertura, restaura os IDs e timestamps originais e converte a resposta externa para o contrato editorial interno 1.3. O resultado é material técnico de legenda, não uma aula ou unidade de aprendizagem.
 - Unidades semânticas devem conter palavras contíguas da mesma cue, não podem se sobrepor e precisam reproduzir exatamente a sequência inglesa referenciada.
-- A resposta permanece como `draft` e exige revisão humana. Não gerar marcação pedagógica, mini-aulas, exercícios ou conteúdo Anki nesta etapa.
+- A resposta permanece como `draft` e exige revisão humana. O Nova Generator não cria marcações pedagógicas, mini-aulas, exercícios, shadowing, Anki ou jornadas de aprendizagem.
 - O resultado editorial é salvo separadamente das traduções de linha, com revisão incremental e hash da entrada para invalidar predições desatualizadas.
 
 O contrato é a fonte das instruções e do formato de resposta, não o provedor. Trocar Groq por IA externa não altera o contrato.
+
+## Fronteira de responsabilidade com o iHub
+
+O Nova Generator é responsável somente pelo processamento e pela edição técnica da mídia. Seu pacote final deve conter exclusivamente dados produzidos no Editor de Mídia: referências dos arquivos, cortes, transcrição, cues, timestamps, traduções de legendas, alinhamento de palavras e recursos de áudio associados.
+
+Não fazem parte dos dados de saída do Nova Generator: conteúdo pedagógico, SVGANKI/Anki, Smart Learning Moments, reconhecimento contextual do vocabulário para o aluno, seleção de expressões para estudo, Shadowing, atividades, etapas ou jornada de aprendizagem de sete dias. O Admin do iHub cria e administra esses elementos.
+
+A única exceção semântica é `semantic_units`: esses grupos permanecem no contrato editorial apenas para preservar o sentido na tradução das legendas. Não devem ser exportados como marcações didáticas ou como vocabulário selecionado para o aluno.
 
 ## Vozes e síntese
 
