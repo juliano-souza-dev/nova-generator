@@ -766,14 +766,34 @@ pub fn preview(id: &str, title: &str, text: &str, language: &str, accent_instruc
     fs::create_dir_all(&library)?;
     let output = library.join(format!("{item_id}.wav"));
     let is_design = voice.model_id == VOICE_DESIGN_MODEL_ID;
+    let is_tada = voice.model_id == "HumeAI/tada-3b-ml";
     let request = json!({
         "operation": "synthesize", "text": text, "language": language, "output_path": output,
         "voice_mode": if is_design { "voice_design" } else { "voice_clone" },
         "instruct": voice.instruct, "style_instruct": accent_instruction, "reference_audio": PathBuf::from(&voice.profile_path).join("reference.wav"),
         "reference_text": voice.reference_text, "clone_conditioning": clone_conditioning
     });
-    let result = run_worker(Path::new(&voice.python), Path::new(&voice.runner), Path::new(&voice.model_path),
-        Path::new(&voice.profile_path), request)?;
+    let result = if is_tada {
+        let language_code = match language {
+            "Auto" => voice.reference_language.as_str(),
+            "English" => "en", "Portuguese" => "pt", "Spanish" => "es",
+            "French" => "fr", "German" => "de", "Italian" => "it",
+            "Japanese" => "ja", "Chinese" => "zh",
+            _ => bail!("Idioma não suportado pelo TADA 3B."),
+        };
+        run_tada_worker(
+            Path::new(&voice.python), Path::new(&voice.runner), Path::new(&voice.model_path),
+            &root.join("models/tada-codec"), &root.join("models/tada-tokenizer"),
+            Path::new(&voice.profile_path),
+            json!({
+                "operation": "synthesize", "text": text, "language": language_code,
+                "reference_language": voice.reference_language, "output_path": output
+            }),
+        )?
+    } else {
+        run_worker(Path::new(&voice.python), Path::new(&voice.runner), Path::new(&voice.model_path),
+            Path::new(&voice.profile_path), request)?
+    };
     if result.get("status").and_then(Value::as_str) != Some("completed") {
         bail!("Falha ao gerar prévia: {}", result.get("error").and_then(Value::as_str).unwrap_or("erro desconhecido"));
     }
