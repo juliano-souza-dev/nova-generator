@@ -81,7 +81,7 @@ const fmt = (ms: number) => {
   return String(Math.floor(total / 60)).padStart(2, "0") + ":" + String(total % 60).padStart(2, "0") + "." + String(Math.floor(ms % 1000 / 100));
 };
 
-export default function MediaEditor({ projectId, projectName, asset, onClose, onProjectUpdated }: { projectId: string; projectName: string; asset: Asset; onClose: () => void; onProjectUpdated?: () => void }) {
+export default function MediaEditor({ projectId, asset, onClose }: { projectId: string; projectName: string; asset: Asset; onClose: () => void; onProjectUpdated?: () => void }) {
   const video = useRef<HTMLVideoElement>(null);
   const onProjectUpdatedRef = useRef(onProjectUpdated);
   useEffect(() => { onProjectUpdatedRef.current = onProjectUpdated; }, [onProjectUpdated]);
@@ -1084,7 +1084,6 @@ export default function MediaEditor({ projectId, projectName, asset, onClose, on
                 Transcrição na nuvem: <code>whisper-large-v3-turbo</code> (Groq Whisper)<br/>
                 Transcrição local: <code>Faster-Whisper {transcriptionModel}</code><br/>
                 Alinhamento palavra por palavra: <code>WhisperX</code> (runtime local do Nova Generator)<br/>
-                Anki: sem chamada de IA separada nesta etapa; os dados editoriais são organizados pelo aplicativo.
               </div>
               <div className="media-editor-contract-options">
                 <label><input type="checkbox" checked={includeWordTranslations} disabled={Boolean(editorialResult)} onChange={e => { setIncludeWordTranslations(e.target.checked); if (!e.target.checked) setIncludeSemanticUnits(false); }}/> Traduções palavra por palavra</label>
