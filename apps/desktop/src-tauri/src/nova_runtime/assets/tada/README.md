@@ -29,4 +29,4 @@ TADA's current `model.generate` interface receives the prepared voice prompt and
 
 Nova currently runs this engine on CPU with FP32 weights. A conservative preflight check requires at least 20 GB of available physical RAM before synthesis to avoid exhausting system memory. Installing the model does not guarantee that the current computer can run it.
 
-The model weights are subject to the Llama 3.2 Community License. A Hugging Face login and acceptance of the model's terms may be required for download. Inference itself runs locally; Nova does not call a hosted TTS API.
+The model weights are subject to the Llama 3.2 Community License. A Hugging Face login and acceptance of the model's terms may be required for download. Inference itself runs locally; Nova does not send reference recordings or synthesis text to a hosted TTS service.
