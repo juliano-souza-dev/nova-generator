@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     io::Read,
-    sync::Mutex,
+    sync::{mpsc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -88,7 +88,7 @@ fn report(message: &str) -> Result<()> {
     Ok(())
 }
 
-fn run_checked(command: &mut Command, label: &str) -> Result<()> {
+fn run_checked(command: &mut Command, label: &str, track_download: bool) -> Result<()> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
@@ -96,18 +96,50 @@ fn run_checked(command: &mut Command, label: &str) -> Result<()> {
         command.creation_flags(0x08000000);
     }
     let mut child = command.spawn().with_context(|| format!("Não foi possível iniciar {label}"))?;
-    let stdout_reader = child.stdout.take().map(|mut pipe| thread::spawn(move || {
-        let mut output = String::new();
-        let _ = pipe.read_to_string(&mut output);
-        output
-    }));
-    let stderr_reader = child.stderr.take().map(|mut pipe| thread::spawn(move || {
-        let mut output = String::new();
-        let _ = pipe.read_to_string(&mut output);
-        output
-    }));
+    let (sender, receiver) = mpsc::channel::<(&'static str, String)>();
+    let stdout_reader = child.stdout.take().map(|mut pipe| {
+        let sender = sender.clone();
+        thread::spawn(move || {
+            let mut buffer = [0u8; 2048];
+            loop {
+                match pipe.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => if sender.send(("stdout", String::from_utf8_lossy(&buffer[..count]).into_owned())).is_err() { break; }
+                }
+            }
+        })
+    });
+    let stderr_reader = child.stderr.take().map(|mut pipe| {
+        let sender = sender.clone();
+        thread::spawn(move || {
+            let mut buffer = [0u8; 2048];
+            loop {
+                match pipe.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => if sender.send(("stderr", String::from_utf8_lossy(&buffer[..count]).into_owned())).is_err() { break; }
+                }
+            }
+        })
+    });
+    drop(sender);
+
     let started = Instant::now();
+    let mut diagnostics = String::new();
+    let mut last_bytes = 0_u64;
+    let mut last_at = Instant::now();
     let status = loop {
+        while let Ok((channel, chunk)) = receiver.try_recv() {
+            let chunk = chunk.trim();
+            if !chunk.is_empty() {
+                let _ = super::dependency_queue::report_install_log(channel, chunk);
+                diagnostics.push_str(chunk);
+                diagnostics.push('\n');
+                if diagnostics.len() > 12000 {
+                    let excess = diagnostics.len() - 12000;
+                    diagnostics.drain(..excess);
+                }
+            }
+        }
         if super::dependency_queue::cancel_requested() {
             let _ = child.kill();
             let _ = child.wait();
@@ -117,18 +149,40 @@ fn run_checked(command: &mut Command, label: &str) -> Result<()> {
             bail!("Operação cancelada pelo usuário durante {label}.");
         }
         if let Some(status) = child.try_wait()? { break status; }
-        let _ = super::dependency_queue::report_process_activity(label, started.elapsed().as_secs());
+
+        if track_download {
+            let (runtime, model, codec, tokenizer) = paths()?;
+            let bytes = directory_size(&runtime) + directory_size(&model)
+                + directory_size(&codec) + directory_size(&tokenizer);
+            let elapsed = last_at.elapsed().as_secs_f64().max(0.001);
+            let speed = (bytes.saturating_sub(last_bytes) as f64 / elapsed) as u64;
+            // The TADA 3B weights + codec are approximately 9 GB. Keep the
+            // indicator capped below completion; validation determines 100%.
+            let percent = ((bytes as f64 / 9_000_000_000.0) * 100.0).floor().clamp(0.0, 99.0) as u32;
+            let detail = format!("Baixando recursos TADA · {:.2} GB recebidos (estimativa total ~9 GB)", bytes as f64 / 1_073_741_824.0);
+            let _ = super::dependency_queue::report_package_download_progress(
+                percent, &detail, Some(bytes), Some(speed),
+            );
+            last_bytes = bytes;
+            last_at = Instant::now();
+        } else {
+            let _ = super::dependency_queue::report_process_activity(label, started.elapsed().as_secs());
+        }
         thread::sleep(Duration::from_millis(500));
     };
-    let stdout = stdout_reader.and_then(|reader| reader.join().ok()).unwrap_or_default();
-    let stderr = stderr_reader.and_then(|reader| reader.join().ok()).unwrap_or_default();
-    let _ = super::dependency_queue::report_process_finished();
-    let details = if !stderr.trim().is_empty() { stderr.trim() } else { stdout.trim() };
-    for line in details.lines().rev().take(12).rev() {
-        let _ = super::dependency_queue::report_install_log("stderr", line);
+    if let Some(reader) = stdout_reader { let _ = reader.join(); }
+    if let Some(reader) = stderr_reader { let _ = reader.join(); }
+    while let Ok((channel, chunk)) = receiver.try_recv() {
+        let chunk = chunk.trim();
+        if !chunk.is_empty() {
+            let _ = super::dependency_queue::report_install_log(channel, chunk);
+            diagnostics.push_str(chunk);
+            diagnostics.push('\n');
+        }
     }
+    let _ = super::dependency_queue::report_process_finished();
     if !status.success() {
-        let detail = details.chars().rev().take(5000).collect::<String>().chars().rev().collect::<String>();
+        let detail: String = diagnostics.chars().rev().take(8000).collect::<String>().chars().rev().collect();
         bail!("{label} falhou (código {}). {}", status.code().unwrap_or(-1),
             if detail.trim().is_empty() { "Sem diagnóstico adicional.".to_owned() } else { detail });
     }
@@ -157,7 +211,7 @@ pub fn install() -> Result<TadaStatus> {
                 Command::new(&interpreter).args([
                     "-m", "pip", "install", "--upgrade", "pip"
                 ]),
-                "preparação do pip TADA",
+                "preparação do pip TADA", false,
             )?;
             run_checked(
                 Command::new(&interpreter).args([
@@ -165,7 +219,7 @@ pub fn install() -> Result<TadaStatus> {
                     "https://download.pytorch.org/whl/cpu",
                     "torch==2.8.0", "torchaudio==2.8.0", "torchvision==0.23.0"
                 ]),
-                "instalação PyTorch CPU TADA",
+                "instalação PyTorch CPU TADA", false,
             )?;
         }
 
@@ -180,7 +234,7 @@ pub fn install() -> Result<TadaStatus> {
                     "huggingface_hub>=0.20", "transformers>=4.36,<=4.57.6",
                     "accelerate>=0.26", "safetensors>=0.4", "librosa>=0.10"
                 ]),
-                "instalação das dependências TADA",
+                "instalação das dependências TADA", false,
             )?;
         }
 
@@ -190,7 +244,7 @@ pub fn install() -> Result<TadaStatus> {
             report("Instalando hume-tada no ambiente isolado")?;
             run_checked(
                 Command::new(&interpreter).args(["-m", "pip", "install", "--no-deps", "hume-tada"]),
-                "instalação hume-tada",
+                "instalação hume-tada", false,
             )?;
         }
 
@@ -217,7 +271,7 @@ for repo, target, patterns in jobs:
                 CODEC_REPO, codec.to_str().unwrap_or_default(),
                 TOKENIZER_REPO, tokenizer.to_str().unwrap_or_default()
             ]),
-            "download dos recursos TADA",
+            "download dos recursos TADA", true,
         )?;
 
         if !has_weights(&model) || !codec.join("encoder").join("config.json").is_file()
