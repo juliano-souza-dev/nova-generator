@@ -456,7 +456,7 @@ export default function MediaEditor({ projectId, projectName, asset, onClose }: 
 
       const path = await saveFile({
         title: "Exportar dados do Editor de Mídia",
-        defaultPath: asset.name.replace(/\\.[^.]+$/, "") + "-media.json",
+        defaultPath: (asset.name.lastIndexOf(".") > 0 ? asset.name.slice(0, asset.name.lastIndexOf(".")) : asset.name) + "-media.json",
         filters: [{ name: "JSON", extensions: ["json"] }]
       });
       if (!path) return;
