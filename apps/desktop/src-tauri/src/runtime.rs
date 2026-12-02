@@ -138,7 +138,37 @@ pub fn preview_nova_voice(voice_id: String, title: String, text: String, languag
     }
     if accent_instruction.chars().count() > 300 { return Err("A instrução de sotaque deve ter no máximo 300 caracteres.".into()); }
     if !matches!(clone_conditioning.as_str(), "full_prompt" | "speaker_only") { return Err("Variante de condicionamento vocal inválida.".into()); }
-    nova_runtime::voices::preview(&voice_id, &title, text.trim(), &language, accent_instruction.trim(), &clone_conditioning).map_err(|e| format!("{e:#}"))
+    if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("Já existe uma operação do ambiente em andamento.".into());
+    }
+    if let Err(error) = nova_runtime::dependency_queue::begin_tracked_operation("audio", "Gerar prévia de voz") {
+        DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+        return Err(format!("Não foi possível registrar o processamento: {error:#}"));
+    }
+    let result = nova_runtime::voices::preview(
+        &voice_id, &title, text.trim(), &language, accent_instruction.trim(), &clone_conditioning,
+    );
+    DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+    match result {
+        Ok(path) => {
+            if let Err(error) = nova_runtime::dependency_queue::mark_operation_completed("Prévia de voz gerada e salva") {
+                let message = format!("O áudio foi gerado, mas não foi possível concluir o registro: {error:#}");
+                let _ = nova_runtime::dependency_queue::set_failure(&message);
+                Err(message)
+            } else {
+                Ok(path)
+            }
+        }
+        Err(error) => {
+            let message = format!("{error:#}");
+            if nova_runtime::dependency_queue::cancel_requested() {
+                let _ = nova_runtime::dependency_queue::mark_cancelled();
+            } else {
+                let _ = nova_runtime::dependency_queue::set_failure(&message);
+            }
+            Err(message)
+        }
+    }
 }
 
 #[tauri::command]
