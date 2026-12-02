@@ -148,8 +148,7 @@ pub fn preview_nova_voice(voice_id: String, title: String, text: String, languag
     let result = nova_runtime::voices::preview(
         &voice_id, &title, text.trim(), &language, accent_instruction.trim(), &clone_conditioning,
     );
-    DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
-    match result {
+    let final_result = match result {
         Ok(path) => {
             if let Err(error) = nova_runtime::dependency_queue::mark_operation_completed("Prévia de voz gerada e salva") {
                 let message = format!("O áudio foi gerado, mas não foi possível concluir o registro: {error:#}");
@@ -168,7 +167,9 @@ pub fn preview_nova_voice(voice_id: String, title: String, text: String, languag
             }
             Err(message)
         }
-    }
+    };
+    DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+    final_result
 }
 
 #[tauri::command]
