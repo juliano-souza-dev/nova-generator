@@ -6,8 +6,6 @@ mod nova_runtime;
 #[path = "transcription.rs"] mod nova_transcription;
 #[path = "translation.rs"] mod nova_translation;
 mod translation_contract;
-mod prediction_listening;
-mod materials;
 mod voice_system;
 pub(crate) mod process;
 pub mod ttk;
@@ -93,7 +91,7 @@ fn create_project(app: tauri::AppHandle, name: String, project_type: String) -> 
     let name = name.trim();
     if name.is_empty() { return Err("Informe um nome para o projeto.".into()); }
     if name.chars().count() > 80 { return Err("O nome deve ter no máximo 80 caracteres.".into()); }
-    if !["materials", "ttk_media", "original"].contains(&project_type.as_str()) { return Err("Tipo de projeto inválido.".into()); }
+    if !["ttk_media", "original"].contains(&project_type.as_str()) { return Err("Tipo de projeto inválido.".into()); }
     let ttk_project_id = if project_type == "ttk_media" {
         Some(app.state::<state::AppState>().projects.create(name)?.id)
     } else { None };
@@ -151,30 +149,6 @@ fn update_project_status(app: tauri::AppHandle, id: String, status: String) -> R
 }
 
 #[tauri::command]
-fn update_project_stage(app: tauri::AppHandle, id: String, stage: String) -> Result<Project, String> {
-    if !["Editorial", "Shadowing", "Prediction Listening", "Materiais"].contains(&stage.as_str()) {
-        return Err("Etapa de projeto inválida.".into());
-    }
-    let mut projects = read_projects(&app)?;
-    let project = projects.iter_mut().find(|p| p.id == id).ok_or("Projeto não encontrado.")?;
-    let stage_rank = |value: &str| match value {
-        "Editorial" => 0,
-        "Shadowing" => 1,
-        "Prediction Listening" => 2,
-        "Materiais" => 3,
-        _ => -1,
-    };
-    // Etapas concluídas não devem regredir quando uma operação anterior for salva novamente.
-    if stage_rank(&stage) > stage_rank(&project.stage) {
-        project.stage = stage;
-        project.updated_at = now();
-    }
-    let updated = project.clone();
-    write_projects(&app, &projects)?;
-    Ok(updated)
-}
-
-#[tauri::command]
 fn save_external_translation_package(path: String, bytes: Vec<u8>) -> Result<(), String> {
     if !path.to_ascii_lowercase().ends_with(".txt") {
         return Err("A entrada editorial precisa ser salva como arquivo .txt.".into());
@@ -202,11 +176,11 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| { ttk::setup(app)?; Ok(()) })
         .invoke_handler(tauri::generate_handler![
-            list_projects, create_project, duplicate_project, delete_project, update_project_status, update_project_stage, save_external_translation_package, save_generated_json,
+            list_projects, create_project, duplicate_project, delete_project, update_project_status, save_external_translation_package, save_generated_json,
             voice_system::list_voice_engines, voice_system::list_voice_effects,
             media::nova_inspect_youtube, media::nova_prepare_youtube_cache, media::nova_authorize_youtube_preview, media::list_project_media,
             media::nova_import_media_files, media::nova_trim_youtube_cache,
-            media::open_project_media, media::load_project_subtitles, media::save_project_subtitles, media::load_shadowing_selection, media::save_shadowing_selection,
+            media::open_project_media, media::load_project_subtitles, media::save_project_subtitles,
             alignment::align_project_subtitles, alignment::align_timeline_clip_cues,
             runtime::get_nova_runtime_status,
             runtime::get_nova_settings,
@@ -237,10 +211,6 @@ pub fn run() {
             nova_translation::translate_project_subtitles, nova_translation::load_project_translations, nova_translation::save_project_translations,
             nova_translation::load_project_editorial_result, nova_translation::save_project_editorial_result, nova_translation::clear_project_editorial_result, nova_translation::approve_project_editorial_result,
             translation_contract::prepare_external_translation_package, translation_contract::prepare_timeline_clip_external_translation_package,
-            prediction_listening::prepare_prediction_listening_package, prediction_listening::load_prediction_listening_result,
-            prediction_listening::save_prediction_listening_result,
-            materials::load_project_materials, materials::save_project_materials, materials::load_smart_learning_moments, materials::save_smart_learning_moments,
-            materials::generate_material_audio, materials::extract_material_source_audio, materials::merge_smart_learning_moment_audio, materials::export_project_materials_package,
             ttk::commands::media::projects::ttk_list_projects,
             ttk::commands::media::projects::ttk_create_project,
             ttk::commands::media::projects::open_project,
