@@ -291,13 +291,14 @@ pub fn install() -> Result<TadaStatus> {
         let script = r#"import sys
 from huggingface_hub import snapshot_download
 jobs = [
-    (sys.argv[1], sys.argv[2], ["*.safetensors", "*.json", "*.txt", "*.bin", "*.model"]),
-    (sys.argv[3], sys.argv[4], ["*.safetensors", "*.json", "*.txt", "*.bin"]),
+    (sys.argv[1], sys.argv[2], None),
+    (sys.argv[3], sys.argv[4], None),
     (sys.argv[5], sys.argv[6], ["tokenizer*", "special_tokens*"]),
 ]
 for repo, target, patterns in jobs:
     print("Baixando " + repo, flush=True)
-    snapshot_download(repo_id=repo, local_dir=target, allow_patterns=patterns)
+    options = {} if patterns is None else {"allow_patterns": patterns}
+    snapshot_download(repo_id=repo, local_dir=target, **options)
 "#;
         report("Baixando modelo TADA 3B, codec de áudio e tokenizer. O download é grande e pode ser retomado.")?;
         run_checked(
