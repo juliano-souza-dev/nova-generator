@@ -786,7 +786,7 @@ pub fn preview(id: &str, title: &str, text: &str, language: &str, accent_instruc
                 .with_context(|| format!("Não foi possível atualizar o executor TADA em {}", tada_runner.display()))?;
         }
         let language_code = match language {
-            "Auto" => voice.reference_language.as_str(),
+            "Auto" => "auto",
             "English" => "en", "Portuguese" => "pt", "Spanish" => "es",
             "French" => "fr", "German" => "de", "Italian" => "it",
             "Japanese" => "ja", "Chinese" => "zh",
