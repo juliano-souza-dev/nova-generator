@@ -419,7 +419,7 @@ export default function MediaEditor({ projectId, projectName, asset, onClose }: 
           order: index + 1,
           start_ms: cue.startMs,
           end_ms: cue.endMs,
-          language: cue.language ?? transcriptionLanguage || null,
+          language: (cue.language ?? transcriptionLanguage) || null,
           text: cue.text,
           translation_pt: suggestion?.approved_pt ?? lineTranslation?.text ?? "",
           word_alignment: (cue.words ?? []).map(word => ({
