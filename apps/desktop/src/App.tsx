@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import MediaWorkspace from "./features/media/MediaWorkspace";
-import MaterialsWorkspace from "./features/media/MaterialsWorkspace";
 import TtkMediaModule from "./features/ttk/TtkMediaModule";
 import TaskCenter from "./features/tasks/TaskCenter";
 import Settings from "./features/settings/Settings";
 import AudioStudio from "./features/audio/AudioStudio";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  ArrowLeft, ArrowRight, Check, Clock3, Copy, FolderKanban, Layers3,
-  Plus, Search, Sparkles, Trash2, X, LayoutGrid, FileText, AudioLines, Settings2, Download
+  ArrowLeft, ArrowRight, Clock3, Copy, FolderKanban, Layers3,
+  Plus, Search, Sparkles, Trash2, X, LayoutGrid, AudioLines, Settings2
 } from "lucide-react";
 
 type ProjectStatus = "in_progress" | "completed";
@@ -24,9 +23,7 @@ type Project = {
 };
 type View = "home" | "project" | "settings" | "audio";
 
-const stages = ["Editorial", "Shadowing", "Prediction Listening", "Materiais"];
-const stageIcons = [FileText, AudioLines, AudioLines, Layers3];
-const stageLabel = (value: string) => stages.includes(value) ? value : "Editorial";
+const stageLabel = (_value: string) => "Editor de mídia";
 
 function dateLabel(value: string) {
   const date = new Date(value);
@@ -47,11 +44,8 @@ export default function App() {
   const [search, setSearch] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [projectName, setProjectName] = useState("");
-  const [projectType, setProjectType] = useState<"materials" | "ttk_media" | "original">("original");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [projectExportAction, setProjectExportAction] = useState<(() => void) | null>(null);
-  const registerProjectExportAction = useCallback((action: (() => void) | null) => setProjectExportAction(() => action), []);
 
   async function refreshProjects() {
     try {
@@ -74,9 +68,9 @@ export default function App() {
     if (!name || busy) return;
     setBusy(true); setError("");
     try {
-      const project = await invoke<Project>("create_project", { name, projectType });
+      const project = await invoke<Project>("create_project", { name, projectType: "original" });
       await refreshProjects();
-      setProjectName(""); setProjectType("original"); setCreateOpen(false);
+      setProjectName(""); setCreateOpen(false);
       setActiveProject(project); setView("project");
     } catch (e) { setError(String(e)); }
     finally { setBusy(false); }
@@ -105,7 +99,6 @@ export default function App() {
     } catch (e) { setError(String(e)); }
   }
   function openProject(project: Project) {
-    setProjectExportAction(null);
     setActiveProject(project); setView("project");
   }
 
@@ -126,7 +119,6 @@ export default function App() {
   }
 
   if (view === "project" && activeProject) {
-    const currentStage = Math.max(0, stages.indexOf(stageLabel(activeProject.stage)));
     return <div className="workspace-shell">
       <TaskCenter />
       <header className="workspace-topbar">
@@ -140,14 +132,9 @@ export default function App() {
       <main className="project-workspace">
         <div className="project-heading">
           <div><div className="eyebrow">ESPAÇO DO PROJETO</div><h1>{activeProject.name}</h1><p>Criado em {dateLabel(activeProject.created_at)} · Última alteração {timeLabel(activeProject.updated_at)}</p></div>
-          <div className="project-heading-actions">{projectExportAction && <button className="primary-button" onClick={projectExportAction}><Download size={16}/> Exportar JSON completo</button>}<button className="complete-button" onClick={() => void toggleStatus(activeProject)}>{activeProject.status === "completed" ? <Clock3 size={16}/> : <Check size={16}/>} {activeProject.status === "completed" ? "Reabrir projeto" : "Marcar como concluído"}</button></div>
+          <div className="project-heading-actions"><button className="complete-button" onClick={() => void toggleStatus(activeProject)}>{activeProject.status === "completed" ? <Clock3 size={16}/> : <Check size={16}/>} {activeProject.status === "completed" ? "Reabrir projeto" : "Marcar como concluído"}</button></div>
         </div>
-        {activeProject.project_type === "original" && <section className="stage-panel">
-          <div className="panel-heading"><div><span className="eyebrow">ACOMPANHAMENTO</span><h2>Etapas do projeto</h2></div><span className="stage-count">{currentStage + 1} de {stages.length}</span></div>
-          <div className="stage-track">{stages.map((stage, index) => { const Icon = stageIcons[index]; return <div className={index < currentStage ? "stage-item done" : index === currentStage ? "stage-item current" : "stage-item"} key={stage}><div className="stage-icon">{index < currentStage ? <Check size={17}/> : <Icon size={17}/>}</div><span>{stage}</span></div>; })}</div>
-          <div className="stage-note"><span className="stage-note-dot"/><div><strong>Etapa atual: {stageLabel(activeProject.stage)}</strong><p>O espaço está preparado para receber as ferramentas de produção desta etapa.</p></div></div>
-        </section>}
-        {activeProject.project_type === "materials" ? <MaterialsWorkspace projectId={activeProject.id} projectName={activeProject.name} onProjectUpdated={() => void refreshProjects()} onRegisterExportAction={registerProjectExportAction} /> : <><MediaWorkspace projectId={activeProject.id} projectName={activeProject.name} onProjectUpdated={() => void refreshProjects()} /><div style={{ display: "none" }} aria-hidden="true"><MaterialsWorkspace projectId={activeProject.id} projectName={activeProject.name} onProjectUpdated={() => void refreshProjects()} onRegisterExportAction={registerProjectExportAction} /></div></>}
+        <MediaWorkspace projectId={activeProject.id} projectName={activeProject.name} onProjectUpdated={() => void refreshProjects()} />
       </main>
     </div>;
   }
@@ -189,6 +176,6 @@ export default function App() {
         </article>)}</div> : <div className="empty-projects"><div className="empty-icon"><LayoutGrid size={22}/></div><h3>{search ? "Nenhum projeto encontrado" : filter === "completed" ? "Nenhum projeto concluído" : filter === "in_progress" ? "Nenhum projeto em andamento" : "Seu estúdio está pronto"}</h3><p>{search ? "Tente buscar por outro nome." : "Crie seu primeiro projeto para começar a organizar suas produções."}</p>{!search && filter !== "completed" && <button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={16}/> Criar projeto</button>}</div>}
       </section>
     </main>
-    {createOpen && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setCreateOpen(false); }}><form className="create-modal" onSubmit={e => { e.preventDefault(); void createProject(); }}><div className="modal-top"><div className="modal-icon"><Plus size={19}/></div><button type="button" className="icon-button" onClick={() => setCreateOpen(false)}><X size={17}/></button></div><h2>Novo projeto</h2><p>Dê um nome para sua próxima criação. Você poderá organizar as etapas dentro do projeto.</p><label htmlFor="project-name">Nome do projeto</label><input id="project-name" autoFocus value={projectName} onChange={e => setProjectName(e.target.value)} placeholder="Ex.: Microaula sobre phrasal verbs" maxLength={80}/><label htmlFor="project-type">Tipo de projeto</label><select id="project-type" value={projectType} onChange={e => setProjectType(e.target.value as "materials" | "ttk_media" | "original")}><option value="materials">Materiais</option><option value="ttk_media">TTK-media</option><option value="original">Produção original</option></select><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setCreateOpen(false)}>Cancelar</button><button type="submit" className="primary-button" disabled={!projectName.trim() || busy}>{busy ? "Criando..." : "Criar projeto"} <ArrowRight size={16}/></button></div></form></div>}
+    {createOpen && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setCreateOpen(false); }}><form className="create-modal" onSubmit={e => { e.preventDefault(); void createProject(); }}><div className="modal-top"><div className="modal-icon"><Plus size={19}/></div><button type="button" className="icon-button" onClick={() => setCreateOpen(false)}><X size={17}/></button></div><h2>Novo projeto</h2><p>Dê um nome para sua próxima criação. Você poderá organizar as etapas dentro do projeto.</p><label htmlFor="project-name">Nome do projeto</label><input id="project-name" autoFocus value={projectName} onChange={e => setProjectName(e.target.value)} placeholder="Ex.: Microaula sobre phrasal verbs" maxLength={80}/><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setCreateOpen(false)}>Cancelar</button><button type="submit" className="primary-button" disabled={!projectName.trim() || busy}>{busy ? "Criando..." : "Criar projeto"} <ArrowRight size={16}/></button></div></form></div>}
   </div>;
 }
