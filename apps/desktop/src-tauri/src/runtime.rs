@@ -333,8 +333,15 @@ pub async fn install_nova_tada() -> Result<nova_runtime::tada::TadaStatus, Strin
     }
     let result = tauri::async_runtime::spawn_blocking(nova_runtime::tada::install).await;
     DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
-    result.map_err(|error| format!("A instalação do TADA foi interrompida: {error}"))?
-        .map_err(|error| format!("{error:#}"))
+    match result {
+        Ok(Ok(status)) => Ok(status),
+        Ok(Err(error)) => Err(format!("{error:#}")),
+        Err(error) => {
+            let message = format!("A instalação do TADA foi interrompida: {error}");
+            let _ = nova_runtime::dependency_queue::set_failure(&message);
+            Err(message)
+        }
+    }
 }
 
 #[tauri::command]
