@@ -140,7 +140,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
       });
       await refresh();
       setNotice("TADA 3B Multilingual instalado e validado. O Qwen continua disponível.");
-    } catch (e) { setError(String(e)); }
+    } catch (e) { setError(String(e)); await refresh(); }
     finally { setBusy(false); }
   }
 
@@ -277,9 +277,8 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
         <span className="audio-studio-char-count">Os pesos seguem a Llama 3.2 Community License. O download pode exigir que você entre no Hugging Face e aceite os termos do modelo antes da instalação.</span>
       </div>
       <div className="audio-studio-mode">
-        {!tadaStatus?.installed
-          ? <button className="active" onClick={() => void installTada()} disabled={busy}><Download size={15}/>{busy ? "Processando..." : "Baixar e instalar TADA"}</button>
-          : <button onClick={() => void uninstallTada()} disabled={busy}><Trash2 size={15}/> Remover para liberar espaço</button>}
+        {!tadaStatus?.installed && <button className="active" onClick={() => void installTada()} disabled={busy}><Download size={15}/>{busy ? "Processando..." : "Baixar e instalar TADA"}</button>}
+        {(tadaStatus?.installed || (tadaStatus?.diskUsageBytes ?? 0) > 0) && <button onClick={() => void uninstallTada()} disabled={busy}><Trash2 size={15}/> Remover recursos e liberar espaço</button>}
         <button onClick={() => void refresh()} disabled={busy}><RefreshCw size={15}/> Verificar instalação</button>
       </div>
       <span className="audio-studio-char-count">O runtime é isolado do Qwen. Ao terminar uma geração, o processo TADA é encerrado e a memória RAM é liberada automaticamente. A remoção apaga somente os recursos exclusivos do TADA.</span>
