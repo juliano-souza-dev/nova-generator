@@ -74,6 +74,17 @@ fn has_weights(path: &Path) -> bool {
             || path.join("model.safetensors.index.json").is_file())
 }
 
+fn python_script_succeeds(python: &Path, script: &str) -> bool {
+    let mut command = Command::new(python);
+    command.args(["-c", script]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    command.output().is_ok_and(|output| output.status.success())
+}
+
 pub fn status() -> Result<TadaStatus> {
     let (runtime, model, codec, tokenizer) = paths()?;
     let runtime_ready = runtime.join("venv").is_dir()
@@ -229,8 +240,7 @@ pub fn install() -> Result<TadaStatus> {
         let python = interpreter.to_string_lossy().into_owned();
 
         let torch_check = "import torch, torchaudio, torchvision; assert torch.__version__.startswith('2.8.') and torchaudio.__version__.startswith('2.8.') and torchvision.__version__.startswith('0.23.')";
-        let check = Command::new(&interpreter).args(["-c", torch_check]).output();
-        if !check.is_ok_and(|output| output.status.success()) {
+        if !python_script_succeeds(&interpreter, torch_check) {
             report("Instalando PyTorch e torchaudio para CPU no ambiente exclusivo do TADA")?;
             run_checked(
                 Command::new(&interpreter).args([
@@ -249,8 +259,7 @@ pub fn install() -> Result<TadaStatus> {
         }
 
         let packages_check = "import numpy, soundfile, huggingface_hub, transformers, accelerate, tada";
-        let check = Command::new(&interpreter).args(["-c", packages_check]).output();
-        if !check.is_ok_and(|output| output.status.success()) {
+        if !python_script_succeeds(&interpreter, packages_check) {
             report("Instalando dependências do TADA sem alterar o ambiente Qwen")?;
             run_checked(
                 Command::new(&interpreter).args([
@@ -264,8 +273,7 @@ pub fn install() -> Result<TadaStatus> {
         }
 
         let tada_check = "import tada, torchvision";
-        let check = Command::new(&interpreter).args(["-c", tada_check]).output();
-        if !check.is_ok_and(|output| output.status.success()) {
+        if !python_script_succeeds(&interpreter, tada_check) {
             report("Instalando hume-tada no ambiente isolado")?;
             run_checked(
                 Command::new(&interpreter).args(["-m", "pip", "install", "--no-deps", "hume-tada"]),
