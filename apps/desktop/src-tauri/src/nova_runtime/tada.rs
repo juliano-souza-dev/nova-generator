@@ -102,7 +102,15 @@ fn report(message: &str) -> Result<()> {
 }
 
 fn run_checked(command: &mut Command, label: &str, track_download: bool) -> Result<()> {
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (runtime, _, _, _) = paths()?;
+    let hf_home = runtime.join("hf-home");
+    command
+        .env("PIP_CACHE_DIR", runtime.join("pip-cache"))
+        .env("HF_HOME", &hf_home)
+        .env("HF_HUB_CACHE", hf_home.join("hub"))
+        .env("HUGGINGFACE_HUB_CACHE", hf_home.join("hub"))
+        .env("HF_HUB_DISABLE_TELEMETRY", "1")
+        .stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -261,6 +269,9 @@ pub fn install() -> Result<TadaStatus> {
             )?;
         }
 
+        let pip_cache = runtime.join("pip-cache");
+        if pip_cache.exists() { fs::remove_dir_all(&pip_cache)?; }
+
         let runner = runtime.join("voice_runner.py");
         let source = include_str!("assets/tada/voice_runner.py");
         fs::write(&runner, source)?;
@@ -292,6 +303,8 @@ for repo, target, patterns in jobs:
         {
             bail!("Os arquivos baixados do TADA não passaram na validação de integridade.");
         }
+        let hf_home = runtime.join("hf-home");
+        if hf_home.exists() { fs::remove_dir_all(&hf_home)?; }
         report("Validando os módulos de inferência e o alinhador multilíngue TADA")?;
         let validation = r#"import runpy, sys
 worker = runpy.run_path(sys.argv[1])
