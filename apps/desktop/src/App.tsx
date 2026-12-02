@@ -15,15 +15,12 @@ type Project = {
   id: string;
   name: string;
   status: ProjectStatus;
-  stage: string;
   created_at: string;
   updated_at: string;
   project_type: "materials" | "ttk_media" | "original";
   ttk_project_id?: string | null;
 };
 type View = "home" | "project" | "settings" | "audio";
-
-const stageLabel = (_value: string) => "Editor de mídia";
 
 function dateLabel(value: string) {
   const date = new Date(value);
@@ -171,7 +168,7 @@ export default function App() {
           <button className={filter === "completed" ? "filter-tab active" : "filter-tab"} onClick={() => setFilter("completed")}>Concluídos <span>{completed.length}</span></button>
         </div>
         {filtered.length > 0 ? <div className="project-grid">{filtered.map(project => <article className="project-card" key={project.id}>
-          <button className="project-card-main" onClick={() => openProject(project)}><div className="project-card-art"><FolderKanban size={22}/><span className={project.status === "completed" ? "mini-status completed" : "mini-status"}/></div><div className="project-card-copy"><h3>{project.name}</h3><p>{stageLabel(project.stage)} · Atualizado {dateLabel(project.updated_at)}</p></div></button>
+          <button className="project-card-main" onClick={() => openProject(project)}><div className="project-card-art"><FolderKanban size={22}/><span className={project.status === "completed" ? "mini-status completed" : "mini-status"}/></div><div className="project-card-copy"><h3>{project.name}</h3><p>Atualizado {dateLabel(project.updated_at)}</p></div></button>
           <div className="project-card-footer"><span className={project.status === "completed" ? "status-text completed" : "status-text"}>{project.status === "completed" ? "Concluído" : "Em andamento"}</span><div className="card-actions"><button title="Duplicar" onClick={() => void duplicateProject(project)}><Copy size={15}/></button><button title="Excluir" onClick={() => void deleteProject(project)}><Trash2 size={15}/></button><button title="Abrir" onClick={() => openProject(project)}><ArrowRight size={16}/></button></div></div>
         </article>)}</div> : <div className="empty-projects"><div className="empty-icon"><LayoutGrid size={22}/></div><h3>{search ? "Nenhum projeto encontrado" : filter === "completed" ? "Nenhum projeto concluído" : filter === "in_progress" ? "Nenhum projeto em andamento" : "Seu estúdio está pronto"}</h3><p>{search ? "Tente buscar por outro nome." : "Crie seu primeiro projeto para começar a organizar suas produções."}</p>{!search && filter !== "completed" && <button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={16}/> Criar projeto</button>}</div>}
       </section>
