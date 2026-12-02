@@ -315,7 +315,18 @@ pub fn uninstall_nova_tada() -> Result<(), String> {
     if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Já existe uma operação do ambiente em andamento.".into());
     }
-    let result = nova_runtime::tada::uninstall().map_err(|error| format!("{error:#}"));
+    if let Err(error) = nova_runtime::dependency_queue::begin_tracked_operation("audio", "Remover TADA 3B Multilingual") {
+        DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+        return Err(format!("Não foi possível registrar a remoção: {error:#}"));
+    }
+    let result = nova_runtime::tada::uninstall().map_err(|error| {
+        let message = format!("{error:#}");
+        let _ = nova_runtime::dependency_queue::set_failure(&message);
+        message
+    });
+    if result.is_ok() {
+        let _ = nova_runtime::dependency_queue::mark_operation_completed("Recursos TADA removidos; perfis preservados");
+    }
     DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
     result
 }
