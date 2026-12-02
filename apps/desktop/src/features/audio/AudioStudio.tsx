@@ -120,25 +120,25 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
     setPreparing(true);
     try {
       await runTrackedTask("voice", mode === "design" ? "Criar perfil Voice Design" : "Clonar perfil de voz", async report => {
+        let created: Voice;
         if (mode === "design") {
           if (instruction.trim().length < 10) throw new Error("Descreva a voz com pelo menos 10 caracteres.");
-          await Promise.all([
-            invoke("create_nova_voice_design_profile", { name: name.trim(), instruct: instruction.trim() }),
-            waitForAudioQueue(report, "Criar perfil Voice Design"),
-          ]);
+          report("Criando perfil Voice Design e salvando na biblioteca...");
+          created = await invoke<Voice>("create_nova_voice_design_profile", { name: name.trim(), instruct: instruction.trim() });
         } else {
           if (!audio) throw new Error("Selecione um áudio de referência.");
           if (!referenceText.trim()) throw new Error("A transcrição do áudio está vazia. Selecione novamente o arquivo de referência.");
           if (audio.size > 100 * 1024 * 1024) throw new Error("O áudio excede o limite de 100 MB.");
-          await Promise.all([
-            invoke("create_nova_voice_profile", { name: name.trim(), filename: audio.name, audioBase64: await fileToBase64(audio), referenceText: referenceText.trim() }),
-            waitForAudioQueue(report, "Clonar perfil de voz"),
-          ]);
+          report("Preparando a clonagem e salvando o perfil na biblioteca...");
+          created = await invoke<Voice>("create_nova_voice_profile", { name: name.trim(), filename: audio.name, audioBase64: await fileToBase64(audio), referenceText: referenceText.trim() });
         }
+        if (!created?.id || !created?.name) throw new Error("A operação terminou, mas o backend não confirmou o perfil salvo.");
+        report("Perfil salvo. Atualizando a biblioteca...", 95);
+        await refresh();
+        setSelectedVoice(created.id);
       });
       setNotice("Perfil de voz criado e disponível na biblioteca.");
       setName(""); setInstruction(""); setReferenceText(""); setAudio(null);
-      await refresh();
     } catch (e) { setError(String(e)); }
     finally { setPreparing(false); setBusy(false); }
   }
