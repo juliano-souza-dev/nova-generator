@@ -20,7 +20,6 @@ struct Project {
     id: String,
     name: String,
     status: String,
-    stage: String,
     #[serde(default = "default_project_type")]
     project_type: String,
     #[serde(default)]
@@ -98,7 +97,7 @@ fn create_project(app: tauri::AppHandle, name: String, project_type: String) -> 
     let timestamp = now();
     let project = Project {
         id: new_id(), name: name.to_string(), status: "in_progress".into(),
-        stage: "Editorial".into(), project_type, ttk_project_id, created_at: timestamp.clone(), updated_at: timestamp,
+        project_type, ttk_project_id, created_at: timestamp.clone(), updated_at: timestamp,
     };
     let mut projects = read_projects(&app)?;
     projects.push(project.clone());
@@ -116,7 +115,7 @@ fn duplicate_project(app: tauri::AppHandle, id: String) -> Result<Project, Strin
         Some(app.state::<state::AppState>().projects.create(&copy_name)?.id)
     } else { None };
     let copy = Project {
-        id: new_id(), name: copy_name, status: "in_progress".into(), stage: "Editorial".into(),
+        id: new_id(), name: copy_name, status: "in_progress".into(),
         project_type: original.project_type.clone(), ttk_project_id,
         created_at: timestamp.clone(), updated_at: timestamp,
     };
