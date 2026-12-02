@@ -258,8 +258,10 @@ for repo, target, patterns in jobs:
 pub fn uninstall() -> Result<()> {
     let _guard = OPERATION_LOCK.lock().map_err(|_| anyhow!("Uma operação TADA já está em andamento."))?;
     let queue = super::dependency_queue::status()?;
-    if matches!(queue.get("status").and_then(serde_json::Value::as_str), Some("installing" | "queued" | "running" | "cancelling")) {
-        bail!("Não é possível remover o TADA enquanto existe um processamento ativo.");
+    let active = matches!(queue.get("status").and_then(serde_json::Value::as_str), Some("installing" | "queued" | "running" | "cancelling"));
+    let owner_pid = queue.get("processId").and_then(serde_json::Value::as_u64);
+    if active && owner_pid != Some(std::process::id() as u64) {
+        bail!("Não é possível remover o TADA enquanto existe outro processamento ativo.");
     }
     let (runtime, model, codec, tokenizer) = paths()?;
     report("Removendo somente os recursos exclusivos do TADA 3B")?;
