@@ -110,11 +110,13 @@ def load_model(model_path: Path, tokenizer_path: Path, device: str):
     return model
 
 
-def load_encoder(codec_path: Path, device: str):
+def load_encoder(codec_path: Path, device: str, language: str):
     install_dac_shim()
     from tada.modules.encoder import Encoder
+    # Hume's multilingual API selects a language-specific aligner here.
+    # The reference transcript and audio must be in this same language.
     encoder = Encoder.from_pretrained(
-        str(codec_path), subfolder="encoder", local_files_only=True
+        str(codec_path), subfolder="encoder", language=language
     ).to(device)
     encoder.eval()
     return encoder
@@ -144,7 +146,7 @@ def prepare_voice(request: dict, profile: Path, codec_path: Path) -> dict:
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     stage("Carregando encoder TADA")
-    encoder = load_encoder(codec_path, device)
+    encoder = load_encoder(codec_path, device, language)
 
     stage(f"Alinhando a transcrição de referência ({language})")
     audio_np, sample_rate = sf.read(str(reference_audio), dtype="float32")
