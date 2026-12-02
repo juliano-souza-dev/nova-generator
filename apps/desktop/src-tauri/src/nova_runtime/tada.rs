@@ -138,7 +138,10 @@ fn run_checked(command: &mut Command, label: &str, track_download: bool) -> Resu
 
     let started = Instant::now();
     let mut diagnostics = String::new();
-    let mut last_bytes = 0_u64;
+    let mut last_bytes = if track_download {
+        let (_, model, codec, tokenizer) = paths()?;
+        directory_size(&model) + directory_size(&codec) + directory_size(&tokenizer)
+    } else { 0 };
     let mut last_at = Instant::now();
     let status = loop {
         while let Ok((channel, chunk)) = receiver.try_recv() {
