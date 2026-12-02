@@ -4,6 +4,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    io::Read,
     sync::Mutex,
     thread,
     time::{Duration, Instant},
@@ -58,8 +59,6 @@ fn has_weights(path: &Path) -> bool {
 
 pub fn status() -> Result<TadaStatus> {
     let (runtime, model, codec, tokenizer) = paths()?;
-    let python = super::dependency_manager::ensure_runtime_venv;
-    let _ = python; // Do not create the venv merely to inspect optional installation.
     let runtime_ready = runtime.join("venv").is_dir()
         && runtime.join("voice_runner.py").is_file()
         && runtime.join("manifest.json").is_file();
@@ -97,36 +96,43 @@ fn run_checked(command: &mut Command, label: &str) -> Result<()> {
         command.creation_flags(0x08000000);
     }
     let mut child = command.spawn().with_context(|| format!("Não foi possível iniciar {label}"))?;
-    let start = Instant::now();
-    loop {
+    let stdout_reader = child.stdout.take().map(|mut pipe| thread::spawn(move || {
+        let mut output = String::new();
+        let _ = pipe.read_to_string(&mut output);
+        output
+    }));
+    let stderr_reader = child.stderr.take().map(|mut pipe| thread::spawn(move || {
+        let mut output = String::new();
+        let _ = pipe.read_to_string(&mut output);
+        output
+    }));
+    let started = Instant::now();
+    let status = loop {
         if super::dependency_queue::cancel_requested() {
             let _ = child.kill();
             let _ = child.wait();
+            if let Some(reader) = stdout_reader { let _ = reader.join(); }
+            if let Some(reader) = stderr_reader { let _ = reader.join(); }
             let _ = super::dependency_queue::report_process_finished();
             bail!("Operação cancelada pelo usuário durante {label}.");
         }
-        if let Some(status) = child.try_wait()? {
-            let output = child.wait_with_output().context("Não foi possível ler a saída do processo")?;
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let details = if !stderr.trim().is_empty() { stderr.trim() } else { stdout.trim() };
-            if !status.success() {
-                bail!("{label} falhou (código {}). {}", status.code().unwrap_or(-1),
-                    if details.is_empty() { "Sem diagnóstico adicional.".to_owned() } else { details.chars().rev().take(5000).collect::<String>().chars().rev().collect() });
-            }
-            if !details.is_empty() {
-                for line in details.lines().rev().take(8).rev() {
-                    let _ = super::dependency_queue::report_install_log("stdout", line);
-                }
-            }
-            let _ = super::dependency_queue::report_process_finished();
-            return Ok(());
-        }
-        if start.elapsed() > Duration::from_secs(1) {
-            let _ = super::dependency_queue::report_process_activity(label, 0);
-        }
+        if let Some(status) = child.try_wait()? { break status; }
+        let _ = super::dependency_queue::report_process_activity(label, started.elapsed().as_secs());
         thread::sleep(Duration::from_millis(500));
+    };
+    let stdout = stdout_reader.and_then(|reader| reader.join().ok()).unwrap_or_default();
+    let stderr = stderr_reader.and_then(|reader| reader.join().ok()).unwrap_or_default();
+    let _ = super::dependency_queue::report_process_finished();
+    let details = if !stderr.trim().is_empty() { stderr.trim() } else { stdout.trim() };
+    for line in details.lines().rev().take(12).rev() {
+        let _ = super::dependency_queue::report_install_log("stderr", line);
     }
+    if !status.success() {
+        let detail = details.chars().rev().take(5000).collect::<String>().chars().rev().collect::<String>();
+        bail!("{label} falhou (código {}). {}", status.code().unwrap_or(-1),
+            if detail.trim().is_empty() { "Sem diagnóstico adicional.".to_owned() } else { detail });
+    }
+    Ok(())
 }
 
 pub fn install() -> Result<TadaStatus> {
