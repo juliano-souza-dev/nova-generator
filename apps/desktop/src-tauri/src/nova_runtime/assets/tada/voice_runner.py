@@ -121,7 +121,7 @@ def ensure_cpu_memory() -> None:
     # The 3B model weights are ~7.6 GB in BF16. On this CPU-only path
     # inference uses FP32, requiring roughly twice the weight memory plus
     # codec/runtime overhead. Fail cleanly instead of letting Windows OOM.
-    minimum = 18 * 1024 * 1024 * 1024
+    minimum = 20 * 1024 * 1024 * 1024
     if available is not None and available < minimum:
         raise MemoryError(
             "Memória RAM insuficiente para executar o TADA 3B em CPU. "
