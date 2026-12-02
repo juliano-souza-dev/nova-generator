@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open } from "@tauri-apps/plugin-dialog";
-import { CheckCircle2, FileImage, Film, FolderInput, LoaderCircle, Music2, Scissors, Video, X, Play, Clock3 } from "lucide-react";
+import { open, save as saveFile } from "@tauri-apps/plugin-dialog";
+import { CheckCircle2, Download, FileImage, Film, FolderInput, LoaderCircle, Music2, Scissors, Video, X, Play, Clock3 } from "lucide-react";
 import "./MediaWorkspace.css";
 import { runTrackedTask } from "../tasks/TaskCenter";
 import MediaEditor from "./MediaEditor";
@@ -17,13 +17,59 @@ const size = (n:number) => n < 1048576 ? Math.round(n/1024) + " KB" : (n/1048576
 export default function MediaWorkspace({projectId,projectName,onProjectUpdated}:{projectId:string;projectName:string;onProjectUpdated?:()=>void}) {
  const [assets,setAssets]=useState<Asset[]>([]),[url,setUrl]=useState(""),[info,setInfo]=useState<Inspection|null>(null),[cache,setCache]=useState<Cache|null>(null);
  const [quality,setQuality]=useState(1080),[start,setStart]=useState(0),[end,setEnd]=useState(0),[busy,setBusy]=useState(false);
- const [error,setError]=useState(""),[notice,setNotice]=useState(""),[progress,setProgress]=useState<Progress|null>(null);
+ const [error,setError]=useState(""),[notice,setNotice]=useState(""),[progress,setProgress]=useState<Progress|null>(null),[exporting,setExporting]=useState(false);
  const [previewUrl,setPreviewUrl]=useState(""),[trimOpen,setTrimOpen]=useState(false),[editingAsset,setEditingAsset]=useState<Asset|null>(null);
  const videoRef=useRef<HTMLVideoElement|null>(null);
  const durationSeconds=(cache?.durationMs??info?.durationMs??0)/1000;
  const refresh=useCallback(async()=>{try{setAssets(await invoke<Asset[]>("list_project_media",{projectId}));}catch(e){setError(String(e));}},[projectId]);
  useEffect(()=>{void refresh();},[refresh]);
  useEffect(()=>{let stop:(()=>void)|undefined;listen<Progress>("media-task-progress",e=>{if(e.payload.projectId===projectId)setProgress(e.payload);}).then(fn=>stop=fn);return()=>stop?.();},[projectId]);
+ async function exportMediaPackage(){
+  if(exporting||busy)return;
+  setExporting(true);setError("");
+  try{
+   const mediaAssets=await runTrackedTask("export","Preparar JSON do Editor de Mídia",async()=>Promise.all(assets.map(async asset=>{
+    const metadata={
+     asset_id:asset.id,file_name:asset.name,kind:asset.kind,size_bytes:asset.sizeBytes,
+     relative_path:asset.relativePath,source:asset.source,duration_ms:asset.durationMs??null,
+     source_video_id:asset.sourceVideoId??null,source_start_ms:asset.sourceStartMs??null,
+     source_end_ms:asset.sourceEndMs??null
+    };
+    if(asset.kind!=="video")return metadata;
+    const [cues,translations]=await Promise.all([
+     invoke<any[]>("load_project_subtitles",{projectId,assetId:asset.id}),
+     invoke<any[]>("load_project_translations",{projectId,assetId:asset.id}).catch(()=>[])
+    ]);
+    const editorial=await invoke<any>("load_project_editorial_result",{projectId,assetId:asset.id,cues}).catch(()=>null);
+    const suggestions=Array.isArray(editorial?.suggestions)?editorial.suggestions:[];
+    const captions=cues.map((cue:any,index:number)=>{
+     const suggestion=suggestions.find((item:any)=>item.cue_id===cue.id);
+     const lineTranslation=translations.find((item:any)=>item.id===cue.id);
+     return {
+      id:cue.id,order:index+1,start_ms:cue.startMs,end_ms:cue.endMs,
+      language:cue.language??null,text:cue.text,
+      translation_pt:suggestion?.approved_pt??lineTranslation?.text??"",
+      word_alignment:(cue.words??[]).map((word:any)=>({text:word.text,start_ms:word.startMs,end_ms:word.endMs})),
+      word_translations:Array.isArray(suggestion?.word_translations)?suggestion.word_translations:[],
+      semantic_units:Array.isArray(suggestion?.semantic_units)?suggestion.semantic_units:[]
+     };
+    });
+    return {...metadata,subtitles:{language:cues.find((cue:any)=>cue.language)?.language??null,captions}};
+   })));
+   const payload={
+    contract:"nova-generator-media-editor/1.0",version:1,
+    project:{id:projectId,name:projectName},
+    assets:mediaAssets,
+    generated_at:new Date().toISOString()
+   };
+   const path=await saveFile({title:"Exportar pacote do Editor de Mídia",defaultPath:projectName.trim().replace(/[^a-z0-9-_]+/gi,"-").toLowerCase()+"-media.json",filters:[{name:"JSON",extensions:["json"]}]});
+   if(!path)return;
+   const bytes=Array.from(new TextEncoder().encode(JSON.stringify(payload,null,2)));
+   await runTrackedTask("export","Exportar JSON do Editor de Mídia",()=>invoke("save_generated_json",{path,bytes}));
+   setNotice("Pacote JSON do Editor de Mídia exportado.");
+  }catch(e){setError("Não foi possível exportar o pacote de mídia: "+String(e));}
+  finally{setExporting(false);}
+ }
  async function importLocal(){
   setError(""); const selected=await open({multiple:true,directory:false,title:"Importar mídias",filters:[{name:"Mídias",extensions:["mp4","mov","mkv","webm","mp3","wav","m4a","aac","ogg","flac","jpg","jpeg","png","webp","gif"]}]});
   if(!selected)return;setBusy(true);try{const paths=Array.isArray(selected)?selected:[selected];const result=await runTrackedTask("import","Importar mídias",()=>invoke<Asset[]>("nova_import_media_files",{projectId,paths}));setAssets(v=>[...result,...v]);setNotice(result.length+" mídia(s) importada(s).");}catch(e){setError(String(e));}finally{setBusy(false);}
@@ -50,7 +96,7 @@ export default function MediaWorkspace({projectId,projectName,onProjectUpdated}:
  function markEnd(){const current=videoRef.current?.currentTime;if(current!=null)setEnd(Math.max(current,start+.3));}
  function closeTrim(){videoRef.current?.pause();setTrimOpen(false);}
  return <section className="media-workspace">
-  <div className="media-section-heading"><div><span className="eyebrow">BIBLIOTECA DO PROJETO</span><h2>Mídias</h2><p>Importe arquivos locais ou baixe um vídeo para selecionar um trecho.</p></div><button className="primary-button" onClick={()=>void importLocal()} disabled={busy}><FolderInput size={16}/> Importar mídias</button></div>
+  <div className="media-section-heading"><div><span className="eyebrow">BIBLIOTECA DO PROJETO</span><h2>Mídias</h2><p>Importe arquivos locais ou baixe um vídeo para selecionar um trecho.</p></div><div className="media-heading-actions"><button className="secondary-button" onClick={()=>void exportMediaPackage()} disabled={busy||exporting||assets.length===0}><Download size={15}/>{exporting?"Exportando...":"Exportar JSON"}</button><button className="primary-button" onClick={()=>void importLocal()} disabled={busy}><FolderInput size={16}/> Importar mídias</button></div></div>
   {error&&<div className="media-feedback error">{error}<button onClick={()=>setError("")}><X size={14}/></button></div>}
   {notice&&<div className="media-feedback success"><CheckCircle2 size={15}/>{notice}<button onClick={()=>setNotice("")}><X size={14}/></button></div>}
   <div className="media-youtube-panel">
