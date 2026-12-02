@@ -768,6 +768,9 @@ pub fn preview(id: &str, title: &str, text: &str, language: &str, accent_instruc
     let output = library.join(format!("{item_id}.wav"));
     let is_design = voice.model_id == VOICE_DESIGN_MODEL_ID;
     let is_tada = voice.model_id == "HumeAI/tada-3b-ml";
+    if is_tada && !super::tada::status()?.installed {
+        bail!("Este perfil TADA foi preservado, mas o motor foi removido. Reinstale o TADA 3B em Audio Studio para gerar novos áudios com ele.");
+    }
     let _tada_activity = if is_tada { Some(super::tada::begin_activity()?) } else { None };
     let request = json!({
         "operation": "synthesize", "text": text, "language": language, "output_path": output,
