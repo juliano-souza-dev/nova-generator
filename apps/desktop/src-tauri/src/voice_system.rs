@@ -59,6 +59,20 @@ pub fn list_voice_engines() -> Vec<EngineOption> {
             }],
         },
         EngineOption {
+            id: "tada-3b-ml",
+            name: "TADA 3B Multilingual",
+            description: "Clonagem de voz multilíngue com referência de áudio. Instalação opcional e local.",
+            recommended: false,
+            voice_modes: &["cloned"],
+            languages: &["en", "ar", "zh", "de", "es", "fr", "it", "ja", "pl", "pt"],
+            models: vec![ModelOption {
+                id: "tada-3b-ml",
+                repository: "HumeAI/tada-3b-ml",
+                label: "3B Multilingual",
+                installation: "optional-on-demand",
+            }],
+        },
+        EngineOption {
             id: "qwen3-tts-voice-design",
             name: "Qwen3-TTS VoiceDesign",
             description: "Criação de vozes a partir de descrições textuais.",
