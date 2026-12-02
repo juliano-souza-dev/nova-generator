@@ -406,13 +406,17 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
         max_chunk_chars = min(2000, max(100, max_chunk_chars))
         crossfade_ms = int(request.get("crossfade_ms", 50))
         crossfade_ms = min(250, max(0, crossfade_ms))
-        # Qwen3-TTS exposes Auto as a language mode for the complete input.
-        # Do not guess language boundaries with a local word list: that fragments
-        # bilingual sentences and can damage pronunciation/prosody.
-        detected_segments = [(text, "auto" if language_name == "auto" else language_name)]
-        chunks = []
-        for segment_text, segment_language in detected_segments:
-            chunks.extend((chunk, segment_language) for chunk in split_text_into_chunks(segment_text, max_chunk_chars))
+
+        # Native Auto must see the complete bilingual input in one model call.
+        # Splitting it into independently synthesized chunks can reset language
+        # detection and prosody at every boundary, defeating the code-switching test.
+        if language_name == "auto":
+            chunks = [(text, "auto")]
+        else:
+            chunks = [
+                (chunk, language_name)
+                for chunk in split_text_into_chunks(text, max_chunk_chars)
+            ]
         if not chunks:
             raise ValueError("Não foi possível dividir o texto para síntese.")
 
@@ -429,7 +433,12 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
             with contextlib.redirect_stdout(sys.stderr), torch.inference_mode():
                 if voice_mode == "voice_design":
                     design_prompt = instruct
-                    generation_instruct = str(request.get("style_instruct") or "").strip() or automatic_accent_instruction(chunk_language)
+                    # In Auto mode, let Qwen infer pronunciation from the
+                    # complete text. Only add accent guidance when the user
+                    # explicitly supplied it; do not bias the native Auto test.
+                    generation_instruct = str(request.get("style_instruct") or "").strip()
+                    if not generation_instruct and chunk_language != "auto":
+                        generation_instruct = automatic_accent_instruction(chunk_language)
                     combined_instruct = (
                         f"{design_prompt.rstrip('. ')}. {generation_instruct}"
                         if generation_instruct else design_prompt
