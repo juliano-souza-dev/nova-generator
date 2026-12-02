@@ -8,11 +8,15 @@ type Voice = { id: string; name: string; duration_seconds?: number; model_id?: s
 type Queue = { status?: string; taskTitle?: string; progress?: number | null; current?: string; logs?: Array<{ channel?: string; message?: string }> };
 type SavedAudio = { id: string; title: string; voice_id: string; voice_name: string; model_id: string; language: string; accent_instruction: string; text: string; path: string; created_at: number; size_bytes: number };
 type Snapshot = { voices: { default_voice_id?: string | null; voices?: Voice[] }; queue: Queue };
+type TadaStatus = { installed: boolean; runtimeReady: boolean; modelReady: boolean; codecReady: boolean; tokenizerReady: boolean; diskUsageBytes: number };
 
 const languages = ["Auto", "English", "Portuguese", "Spanish", "French", "German", "Italian", "Japanese", "Korean", "Chinese", "Russian"];
 
 export default function AudioStudio({ onBack }: { onBack: () => void }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [tadaStatus, setTadaStatus] = useState<TadaStatus | null>(null);
+  const [cloneEngine, setCloneEngine] = useState<"qwen3-tts-base" | "tada-3b-ml">("qwen3-tts-base");
+  const [referenceLanguage, setReferenceLanguage] = useState("pt");
   const [audioLibrary, setAudioLibrary] = useState<SavedAudio[]>([]);
   const [audioTitle, setAudioTitle] = useState("");
   const [mode, setMode] = useState<"design" | "clone">("design");
@@ -34,8 +38,12 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
 
   const refresh = useCallback(async () => {
     try {
-      const data = await invoke<Snapshot>("get_nova_settings");
+      const [data, tada] = await Promise.all([
+        invoke<Snapshot>("get_nova_settings"),
+        invoke<TadaStatus>("get_nova_tada_status"),
+      ]);
       setSnapshot(data);
+      setTadaStatus(tada);
       const savedAudio = await invoke<SavedAudio[]>("list_nova_audio_library");
       setAudioLibrary(savedAudio);
       const available = data.voices.voices ?? [];
@@ -114,6 +122,31 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
     }
   }
 
+  async function installTada() {
+    if (busy) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await runTrackedTask("voice", "Instalar TADA 3B Multilingual", async report => {
+        const install = invoke<TadaStatus>("install_nova_tada");
+        await Promise.all([install, waitForAudioQueue(report, "Instalar TADA 3B Multilingual")]);
+      });
+      await refresh();
+      setNotice("TADA 3B Multilingual instalado e validado. O Qwen continua disponível.");
+    } catch (e) { setError(String(e)); }
+    finally { setBusy(false); }
+  }
+
+  async function uninstallTada() {
+    if (busy || !window.confirm("Remover o TADA 3B, o codec, o tokenizer e seu ambiente Python? Os perfis de voz, áudios e projetos serão preservados.")) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      await invoke("uninstall_nova_tada");
+      await refresh();
+      setNotice("Recursos exclusivos do TADA removidos. Seus perfis e projetos foram preservados.");
+    } catch (e) { setError(String(e)); }
+    finally { setBusy(false); }
+  }
+
   async function createVoice() {
     if (!name.trim() || busy || preparing || transcribing) return;
     setBusy(true); setError(""); setNotice("");
@@ -130,7 +163,18 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
           if (!referenceText.trim()) throw new Error("A transcrição do áudio está vazia. Selecione novamente o arquivo de referência.");
           if (audio.size > 100 * 1024 * 1024) throw new Error("O áudio excede o limite de 100 MB.");
           report("Preparando a clonagem e salvando o perfil na biblioteca...");
-          created = await invoke<Voice>("create_nova_voice_profile", { name: name.trim(), filename: audio.name, audioBase64: await fileToBase64(audio), referenceText: referenceText.trim() });
+          const audioBase64 = await fileToBase64(audio);
+          if (cloneEngine === "tada-3b-ml") {
+            if (!tadaStatus?.installed) throw new Error("Instale o TADA 3B na seção de mecanismos antes de criar um perfil com esse motor.");
+            created = await invoke<Voice>("create_nova_tada_voice_profile", {
+              name: name.trim(), filename: audio.name, audioBase64,
+              referenceText: referenceText.trim(), referenceLanguage,
+            });
+          } else {
+            created = await invoke<Voice>("create_nova_voice_profile", {
+              name: name.trim(), filename: audio.name, audioBase64, referenceText: referenceText.trim(),
+            });
+          }
         }
         if (!created?.id || !created?.name) throw new Error("A operação terminou, mas o backend não confirmou o perfil salvo.");
         report("Perfil salvo. Atualizando a biblioteca...", 95);
@@ -205,12 +249,45 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
     {error && <div className="audio-studio-alert error">{error}</div>}
     {notice && <div className="audio-studio-alert success">{notice}</div>}
 
+
+    <section className="audio-studio-panel">
+      <div className="audio-studio-section-title"><div className="audio-studio-icon"><AudioLines size={18}/></div><div><span className="eyebrow">MOTORES DE VOZ</span><h2>TADA 3B Multilingual</h2><p>Motor adicional de clonagem multilíngue, executado localmente. Não substitui o Qwen e não é baixado automaticamente.</p></div></div>
+      <div className="audio-studio-fields">
+        <span className="audio-studio-char-count">
+          {tadaStatus?.installed
+            ? "Instalado · " + (tadaStatus.diskUsageBytes / 1024 / 1024 / 1024).toFixed(2) + " GB ocupados"
+            : "Não instalado · download opcional"}
+        </span>
+        <span className="audio-studio-char-count">Modelo: HumeAI/tada-3b-ml · Codec: HumeAI/tada-codec · Tokenizer independente.</span>
+        <span className="audio-studio-char-count">A geração 3B pode exigir bastante memória RAM. A instalação não garante que o hardware consiga executar o modelo.</span>
+      </div>
+      <div className="audio-studio-mode">
+        {!tadaStatus?.installed
+          ? <button className="active" onClick={() => void installTada()} disabled={busy}><Download size={15}/>{busy ? "Processando..." : "Baixar e instalar TADA"}</button>
+          : <button onClick={() => void uninstallTada()} disabled={busy}><Trash2 size={15}/> Remover para liberar espaço</button>}
+        <button onClick={() => void refresh()} disabled={busy}><RefreshCw size={15}/> Verificar instalação</button>
+      </div>
+      <span className="audio-studio-char-count">O runtime é isolado do Qwen. Ao terminar uma geração, o processo TADA é encerrado e a memória RAM é liberada automaticamente. A remoção apaga somente os recursos exclusivos do TADA.</span>
+    </section>
+
     <section className="audio-studio-panel">
       <div className="audio-studio-section-title"><div className="audio-studio-icon"><WandSparkles size={18}/></div><div><span className="eyebrow">CRIAR VOZ</span><h2>Nova identidade vocal</h2><p>Gere uma voz a partir de uma descrição ou de uma gravação de referência.</p></div></div>
       <div className="audio-studio-mode"><button className={mode === "design" ? "active" : ""} onClick={() => setMode("design")}><Sparkles size={15}/> Voice Design</button><button className={mode === "clone" ? "active" : ""} onClick={() => setMode("clone")}><Mic2 size={15}/> Clonar voz</button></div>
       <div className="audio-studio-fields">
         <label htmlFor="audio-voice-name">Nome da voz</label><input id="audio-voice-name" value={name} onChange={e => setName(e.target.value)} placeholder="Ex.: Narrador americano"/>
-        {mode === "design" ? <><label htmlFor="audio-voice-instruction">Descrição vocal</label><textarea id="audio-voice-instruction" rows={4} value={instruction} onChange={e => setInstruction(e.target.value)} placeholder="Ex.: A warm, deep male voice in its mid-thirties, with a relaxed American accent, clear articulation and a calm, confident delivery."/></> : <><label htmlFor="audio-reference-file">Áudio de referência (10 a 200 segundos)</label><input id="audio-reference-file" type="file" accept=".mp3,.wav,.m4a,.flac,.ogg,.aac,.wma,audio/*" onChange={e => void handleReferenceAudioChange(e.target.files?.[0] ?? null)}/>{audio && <span className="audio-studio-char-count">Arquivo selecionado: {audio.name}</span>}<label htmlFor="audio-reference-text">Transcrição automática</label>{transcribing ? <div className="audio-studio-transcribing"><LoaderCircle size={16} className="audio-studio-spinner"/> Transcrevendo o áudio...</div> : <textarea id="audio-reference-text" rows={4} value={referenceText} onChange={e => setReferenceText(e.target.value)} placeholder="A transcrição aparecerá aqui após selecionar o áudio."/>}<span className="audio-studio-char-count">A transcrição é feita localmente. Você pode revisar e corrigir o texto antes de criar o perfil.</span></>}
+        {mode === "design" ? <><label htmlFor="audio-voice-instruction">Descrição vocal</label><textarea id="audio-voice-instruction" rows={4} value={instruction} onChange={e => setInstruction(e.target.value)} placeholder="Ex.: A warm, deep male voice in its mid-thirties, with a relaxed American accent, clear articulation and a calm, confident delivery."/></> : <>
+          <label htmlFor="audio-clone-engine">Motor de clonagem</label>
+          <select id="audio-clone-engine" value={cloneEngine} onChange={e => setCloneEngine(e.target.value as "qwen3-tts-base" | "tada-3b-ml")}>
+            <option value="qwen3-tts-base">Qwen3-TTS Base</option>
+            <option value="tada-3b-ml" disabled={!tadaStatus?.installed}>TADA 3B Multilingual{tadaStatus?.installed ? "" : " · instalar primeiro"}</option>
+          </select>
+          {cloneEngine === "tada-3b-ml" && <>
+            <label htmlFor="audio-reference-language">Idioma do áudio de referência</label>
+            <select id="audio-reference-language" value={referenceLanguage} onChange={e => setReferenceLanguage(e.target.value)}>
+              <option value="pt">Português</option><option value="en">Inglês</option><option value="es">Espanhol</option><option value="fr">Francês</option><option value="de">Alemão</option><option value="it">Italiano</option><option value="ja">Japonês</option><option value="zh">Chinês</option><option value="ar">Árabe</option><option value="pl">Polonês</option>
+            </select>
+          </>}
+          <label htmlFor="audio-reference-file">Áudio de referência (10 a 200 segundos)</label><input id="audio-reference-file" type="file" accept=".mp3,.wav,.m4a,.flac,.ogg,.aac,.wma,audio/*" onChange={e => void handleReferenceAudioChange(e.target.files?.[0] ?? null)}/>{audio && <span className="audio-studio-char-count">Arquivo selecionado: {audio.name}</span>}<label htmlFor="audio-reference-text">Transcrição automática</label>{transcribing ? <div className="audio-studio-transcribing"><LoaderCircle size={16} className="audio-studio-spinner"/> Transcrevendo o áudio...</div> : <textarea id="audio-reference-text" rows={4} value={referenceText} onChange={e => setReferenceText(e.target.value)} placeholder="A transcrição aparecerá aqui após selecionar o áudio."/>}<span className="audio-studio-char-count">A transcrição é feita localmente. Você pode revisar e corrigir o texto antes de criar o perfil.</span></>}
       </div>
       <button className="audio-studio-primary" onClick={() => void createVoice()} disabled={busy || preparing || transcribing || !name.trim() || (mode === "clone" && (!audio || !referenceText.trim()))}><WandSparkles size={16}/>{transcribing ? "Transcrevendo áudio..." : busy ? "Processando..." : preparing ? "Preparando voz..." : "Criar perfil de voz"}</button>
     </section>
@@ -234,7 +311,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
       <div className="audio-studio-section-title"><div className="audio-studio-icon"><AudioLines size={18}/></div><div><span className="eyebrow">PRODUÇÕES SALVAS</span><h2>Biblioteca de áudio</h2><p>Histórico permanente das gerações. Cada arquivo é independente do perfil vocal.</p></div><span className="audio-studio-count">{audioLibrary.length}</span></div>
       {audioLibrary.length ? <div className="audio-studio-audio-list">{audioLibrary.map(item => <article className="audio-studio-audio-item" key={item.id}>
         <div className="audio-studio-audio-icon"><AudioLines size={19}/></div>
-        <div className="audio-studio-audio-copy"><strong>{item.title}</strong><span>{item.voice_name} · {item.language} · {item.model_id.includes("VoiceDesign") ? "Voice Design" : "Qwen Base"}</span><span>{formatAudioDate(item.created_at)} · WAV · {formatAudioSize(item.size_bytes)}</span><details><summary>Texto produzido</summary><p>{item.text}</p></details></div>
+        <div className="audio-studio-audio-copy"><strong>{item.title}</strong><span>{item.voice_name} · {item.language} · {item.model_id.includes("VoiceDesign") ? "Voice Design" : item.model_id.includes("tada-3b-ml") ? "TADA 3B" : "Qwen Base"}</span><span>{formatAudioDate(item.created_at)} · WAV · {formatAudioSize(item.size_bytes)}</span><details><summary>Texto produzido</summary><p>{item.text}</p></details></div>
         <div className="audio-studio-audio-actions"><a href={convertFileSrc(item.path)} download={item.title.replace(/[^a-z0-9-_ ]/gi, "").trim().replace(/\s+/g, "-") + ".wav"} title="Baixar áudio"><Download size={16}/></a><button title="Renomear" onClick={() => void renameAudio(item)}>✎</button><button title="Excluir arquivo" onClick={() => void deleteAudio(item)}><Trash2 size={15}/></button></div>
         <audio controls preload="none" src={convertFileSrc(item.path)}>Seu navegador não oferece suporte à reprodução de áudio.</audio>
       </article>)}</div> : <div className="audio-studio-empty"><AudioLines size={22}/><strong>Nenhuma produção salva</strong><span>Os áudios gerados serão armazenados aqui, mesmo depois de fechar o Audio Studio.</span></div>}
@@ -242,7 +319,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
 
     <section className="audio-studio-panel">
       <div className="audio-studio-section-title"><div className="audio-studio-icon"><AudioLines size={18}/></div><div><span className="eyebrow">BIBLIOTECA</span><h2>Seus perfis de voz</h2><p>Vozes que podem ser reutilizadas nos projetos do Nova.</p></div><span className="audio-studio-count">{voices.length}</span></div>
-      {voices.length ? <div className="audio-studio-voice-list">{voices.map(voice => <article className="audio-studio-voice" key={voice.id}><div className="audio-studio-voice-icon"><Volume2 size={18}/></div><div className="audio-studio-voice-copy"><strong>{voice.name}</strong><span>{voice.model_id?.includes("VoiceDesign") ? "Voice Design" : "Clonagem de voz"}{voice.duration_seconds ? " · " + Math.round(voice.duration_seconds) + "s de referência" : ""}</span></div>{defaultVoice === voice.id ? <span className="audio-studio-default"><Check size={13}/> Padrão</span> : <button className="audio-studio-set-default" disabled={busy} onClick={() => void setDefault(voice.id)}>Definir como padrão</button>}</article>)}</div> : <div className="audio-studio-empty"><AudioLines size={22}/><strong>Sua biblioteca está vazia</strong><span>Os perfis criados ficarão disponíveis aqui.</span></div>}
+      {voices.length ? <div className="audio-studio-voice-list">{voices.map(voice => <article className="audio-studio-voice" key={voice.id}><div className="audio-studio-voice-icon"><Volume2 size={18}/></div><div className="audio-studio-voice-copy"><strong>{voice.name}</strong><span>{voice.model_id?.includes("VoiceDesign") ? "Voice Design" : voice.model_id?.includes("tada-3b-ml") ? "TADA 3B Multilingual" : "Qwen3-TTS Base"}{voice.duration_seconds ? " · " + Math.round(voice.duration_seconds) + "s de referência" : ""}</span></div>{defaultVoice === voice.id ? <span className="audio-studio-default"><Check size={13}/> Padrão</span> : <button className="audio-studio-set-default" disabled={busy} onClick={() => void setDefault(voice.id)}>Definir como padrão</button>}</article>)}</div> : <div className="audio-studio-empty"><AudioLines size={22}/><strong>Sua biblioteca está vazia</strong><span>Os perfis criados ficarão disponíveis aqui.</span></div>}
     </section>
   </div>;
 }
