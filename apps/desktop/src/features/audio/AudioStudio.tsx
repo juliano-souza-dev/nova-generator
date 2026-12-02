@@ -240,6 +240,12 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
   const defaultVoice = snapshot?.voices.default_voice_id ?? "";
   const selectedVoiceProfile = voices.find(voice => voice.id === selectedVoice);
 
+  useEffect(() => {
+    if (selectedVoiceProfile?.model_id?.includes("tada-3b-ml") && ["Korean", "Russian"].includes(language)) {
+      setLanguage("Auto");
+    }
+  }, [selectedVoiceProfile?.model_id, language]);
+
   return <div className="audio-studio-shell">
     <header className="audio-studio-header">
       <div><button className="audio-studio-back" onClick={onBack}><ArrowLeft size={16}/> Voltar aos projetos</button><div className="eyebrow">NOVA GENERATOR · ÁUDIO</div><h1>Audio Studio</h1><p>Crie, teste e organize vozes sem precisar abrir um projeto.</p></div>
@@ -258,7 +264,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
             ? "Instalado · " + (tadaStatus.diskUsageBytes / 1024 / 1024 / 1024).toFixed(2) + " GB ocupados"
             : "Não instalado · download opcional"}
         </span>
-        <span className="audio-studio-char-count">Modelo: HumeAI/tada-3b-ml · Codec: HumeAI/tada-codec · Tokenizer independente.</span>
+        <span className="audio-studio-char-count">Modelo: HumeAI/tada-3b-ml · Codec: HumeAI/tada-codec · Tokenizer independente. Reserve cerca de 9 GB para os modelos, além das dependências.</span>
         <span className="audio-studio-char-count">A execução em CPU usa FP32 e exige aproximadamente 20 GB de RAM livre. Se não houver memória suficiente, o Nova bloqueará a geração com um aviso, sem comprometer o restante do sistema.</span>
         <span className="audio-studio-char-count">Os pesos seguem a Llama 3.2 Community License. O download pode exigir que você entre no Hugging Face e aceite os termos do modelo antes da instalação.</span>
       </div>
