@@ -220,6 +220,7 @@ pub fn run() {
             runtime::rename_nova_audio,
             runtime::delete_nova_audio,
             runtime::create_nova_voice_profile,
+            runtime::create_nova_tada_voice_profile,
             runtime::create_nova_voice_design_profile,
             runtime::get_nova_tada_status,
             runtime::install_nova_tada,
