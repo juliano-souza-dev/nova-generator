@@ -17,7 +17,7 @@ import numpy as np
 import soundfile as sf
 import torch
 
-LANGUAGES = {"en", "ar", "zh", "de", "es", "fr", "it", "ja", "pl", "pt"}
+LANGUAGES = {"en", "ar", "ch", "de", "es", "fr", "it", "ja", "pl", "pt"}
 
 
 def emit(payload: dict) -> None:
@@ -31,13 +31,13 @@ def stage(message: str) -> None:
 
 def normalize_language(value: str) -> str:
     language = value.strip().lower()
-    aliases = {"english": "en", "arabic": "ar", "chinese": "zh",
+    aliases = {"english": "en", "arabic": "ar", "chinese": "ch", "zh": "ch",
                "german": "de", "spanish": "es", "french": "fr",
                "italian": "it", "japanese": "ja", "polish": "pl",
                "portuguese": "pt"}
     language = aliases.get(language, language)
     if language not in LANGUAGES:
-        raise ValueError("Idioma TADA inválido. Use en, ar, zh, de, es, fr, it, ja, pl ou pt.")
+        raise ValueError("Idioma TADA inválido. Use en, ar, ch (chinês), de, es, fr, it, ja, pl ou pt.")
     return language
 
 
