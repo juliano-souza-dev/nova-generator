@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Validate bundled Qwen workers
-        run: python -m py_compile apps/desktop/src-tauri/src/nova_runtime/assets/qwen3_tts/runner.py apps/desktop/src-tauri/src/nova_runtime/assets/qwen3_tts/voice_runner.py
+        run: python -m py_compile apps/desktop/src-tauri/src/nova_runtime/assets/qwen3_tts/runner.py apps/desktop/src-tauri/src/nova_runtime/assets/qwen3_tts/voice_runner.py apps/desktop/src-tauri/src/nova_runtime/assets/tada/voice_runner.py
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
