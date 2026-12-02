@@ -1,11 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowLeft, AudioLines, Captions, Check, Clock3, Download, Film, Languages, Layers3, Pause, Play, Plus, Save, SkipBack, SkipForward, Trash2, X } from "lucide-react";
+import { ArrowLeft, Captions, Check, Clock3, Download, Film, Languages, Pause, Play, Plus, Save, SkipBack, SkipForward, Trash2, X } from "lucide-react";
 import { runTrackedTask } from "../tasks/TaskCenter";
 import { downloadExternalTranslationPackage, type ExternalTranslationPackage } from "./translationPackage";
-import ShadowingEditor from "./ShadowingEditor";
-import MaterialsWorkspace from "./MaterialsWorkspace";
 import SubtitleTimingAdjuster, { type SubtitleTimingCue } from "./SubtitleTimingAdjuster";
 
 type Cue = { id: string; startMs: number; endMs: number; text: string; language?: string | null; wordAlignment?: string | null; wordAlignmentHash?: string | null; words?: { text: string; startMs: number; endMs: number }[] };
@@ -83,8 +81,6 @@ const fmt = (ms: number) => {
 
 export default function MediaEditor({ projectId, asset, onClose }: { projectId: string; projectName: string; asset: Asset; onClose: () => void; onProjectUpdated?: () => void }) {
   const video = useRef<HTMLVideoElement>(null);
-  const onProjectUpdatedRef = useRef(onProjectUpdated);
-  useEffect(() => { onProjectUpdatedRef.current = onProjectUpdated; }, [onProjectUpdated]);
   const translationFileInput = useRef<HTMLInputElement>(null);
   const timelineDragMoved = useRef(false);
   const [src, setSrc] = useState("");
@@ -108,12 +104,7 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
-  const [shadowingOpen, setShadowingOpen] = useState(false);
-  const [materialsOpen, setMaterialsOpen] = useState(false);
-  const [predictionPreviewMode, setPredictionPreviewMode] = useState(false);
   const [timingAdjusterOpen, setTimingAdjusterOpen] = useState(false);
-  const [shadowingComplete, setShadowingComplete] = useState(false);
-  const [shadowingSelectedCueIds, setShadowingSelectedCueIds] = useState<string[]>([]);
   const [dirty, setDirty] = useState(false);
   const [transcriptionMode, setTranscriptionMode] = useState<"auto" | "cloud" | "local">("auto");
   const [transcriptionLanguage, setTranscriptionLanguage] = useState("");
@@ -140,19 +131,6 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
   }, [isPlaying]);
 
   const activeCue = useMemo(() => cues.find(c => current >= c.startMs && current <= c.endMs), [cues, current]);
-  const shadowingSourceSignature = useMemo(() => JSON.stringify([
-    cues.map(c => [c.id,c.startMs,c.endMs,c.text]),
-    translations.map(t => [t.id,t.text]),
-    editorialResult?.suggestions?.map((s: any) => [s.cue_id,s.approved_en,s.approved_pt]) ?? []
-  ]), [cues, translations, editorialResult]);
-  const predictionListeningReady = shadowingComplete
-    && shadowingSelectedCueIds.length > 0
-    && shadowingSelectedCueIds.every(id => {
-      const cue = cues.find(item => item.id === id);
-      return cue?.wordAlignment === "whisperx" && Boolean(cue.words?.length);
-    });
-
-
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -175,38 +153,12 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
         }
         setSelected(stored[0]?.id ?? null);
         if (stored.length) setActiveTrack("transcript");
-        if (stored.length > 0) {
-          await invoke("update_project_stage", { id: projectId, stage: "Shadowing" }).then(() => onProjectUpdatedRef.current?.()).catch(error => console.warn("Não foi possível sincronizar a etapa Shadowing:", error));
-        }
       } catch (e) { if (alive) setError(String(e)); }
       finally { if (alive) setLoading(false); }
     })();
     return () => { alive = false; video.current?.pause(); };
   }, [projectId, asset.id]);
 
-
-  useEffect(() => {
-    if (loading || !cues.length) {
-      setShadowingComplete(false);
-      setShadowingSelectedCueIds([]);
-      return;
-    }
-    let alive = true;
-    invoke<{ selectedCueIds: string[]; sourceSignature: string } | null>("load_shadowing_selection", {
-      projectId, assetId: asset.id, cues, sourceSignature: shadowingSourceSignature
-    }).then(plan => {
-      if (!alive) return;
-      const fresh = Boolean(plan && plan.sourceSignature === shadowingSourceSignature && plan.selectedCueIds.length > 0);
-      setShadowingComplete(fresh);
-      setShadowingSelectedCueIds(fresh ? plan!.selectedCueIds.filter(id => cues.some(cue => cue.id === id)) : []);
-    }).catch(() => {
-      if (alive) {
-        setShadowingComplete(false);
-        setShadowingSelectedCueIds([]);
-      }
-    });
-    return () => { alive = false; };
-  }, [loading, projectId, asset.id, cues, shadowingSourceSignature]);
 
   useEffect(() => {
     let alive = true;
@@ -421,12 +373,6 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
       : "Trecho dividido. Os tempos das palavras foram preservados.");
   }
 
-  async function unlockShadowingStage(hasCues = cues.length) {
-    if (hasCues <= 0) return;
-    await invoke("update_project_stage", { id: projectId, stage: "Shadowing" });
-    onProjectUpdated?.();
-  }
-
   async function save(): Promise<boolean> {
     setSaving(true); setError("");
     try {
@@ -442,7 +388,6 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
         if (translations.length > 0 || translationDirty) {
           await invoke("save_project_translations", { projectId, assetId: asset.id, translations });
         }
-        await unlockShadowingStage(cues.length);
       });
       setSaved(true);
       setDirty(false);
@@ -498,7 +443,6 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
           includeWordTranslations, includeSemanticUnits
         });
       }
-      await unlockShadowingStage(nextCues.length);
     });
     setCues(nextCues);
     setTranslations(nextTranslations);
@@ -530,7 +474,6 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
       await invoke("save_project_subtitles", { projectId, assetId: asset.id, cues: next });
       await invoke("save_project_translations", { projectId, assetId: asset.id, translations: [] });
       await invoke("clear_project_editorial_result", { projectId, assetId: asset.id });
-      await unlockShadowingStage(next.length);
       setSaved(true); setDirty(false);
       setTranscriptionInfo(`${next.length} legendas geradas e salvas no projeto por ${result.engine === "groq" ? "Groq Whisper" : "Faster-Whisper"}${result.language ? ` · idioma detectado: ${result.language}` : ""}.`);
     } catch (e) { setError(String(e)); }
@@ -600,7 +543,6 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
       // O backend já persiste o rascunho editorial; aqui persistimos também a faixa PT-BR.
       await invoke("save_project_subtitles", { projectId, assetId: asset.id, cues });
       await invoke("save_project_translations", { projectId, assetId: asset.id, translations: result });
-      await unlockShadowingStage(cues.length);
       setTranslationDirty(false); setDirty(false); setSaved(true);
       setTranslationInfo(result.length + " trechos traduzidos e salvos no projeto. O rascunho editorial permanece disponível para revisão.");
     } catch (e) { setError(String(e)); }
@@ -962,8 +904,6 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
         <div className="media-editor-title"><span className="eyebrow">EDITOR DE MÍDIA</span><strong>{asset.name}</strong></div>
         <div className="media-editor-actions">
           {saved && <span className="media-editor-saved"><Check size={13}/> Salvo</span>}
-          <button className="secondary-button" onClick={() => setShadowingOpen(true)} disabled={!saved || cues.length === 0} title={!saved ? "Salve a Editorial para liberar o Shadowing" : "Preparar blocos para Shadowing"}><AudioLines size={15}/> Shadowing</button>
-          <button className="secondary-button" onClick={() => { video.current?.pause(); setMaterialsOpen(true); }} disabled={!saved || dirty || translationDirty || loading} title="Acesse o conteúdo pedagógico e os materiais Anki"><Layers3 size={15}/> Materiais</button>
           <button className="primary-button" onClick={() => void save()} disabled={saving || loading}><Save size={15}/> {saving ? "Salvando..." : "Salvar"}</button>
           <button className="icon-button" title="Fechar editor" onClick={() => { if (!aligning && (!dirty || window.confirm("Há alterações na transcrição ou tradução não salvas. Fechar mesmo assim?"))) onClose(); }} disabled={aligning}><X size={18}/></button>
         </div>
@@ -1138,15 +1078,5 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
         </aside>
       </div>
     </section>
-  </div>{timingAdjusterOpen && src && <SubtitleTimingAdjuster title="Ajustar sincronização das legendas" videoUrl={src} durationMs={Math.max(duration, asset.durationMs ?? 0, ...cues.map(cue => cue.endMs), 1)} cues={cues.map(cue => ({id:cue.id,text:cue.text,translation:translations.find(item=>item.id===cue.id)?.text ?? "",startMs:cue.startMs,endMs:cue.endMs,words:cue.words ?? []}))} selectedCueId={selected} onCancel={() => setTimingAdjusterOpen(false)} onSave={persistAdjustedTimings}/>}{shadowingOpen && <ShadowingEditor projectId={projectId} asset={asset} cues={cues} translations={translations} editorialResult={editorialResult} onSaved={ids => { setShadowingComplete(true); setShadowingSelectedCueIds(ids); }} onClose={() => setShadowingOpen(false)}/>}
-    {materialsOpen && <div className={"materials-flow-backdrop" + (predictionPreviewMode ? " prediction-preview-mode" : "")}><section className={"materials-flow-panel" + (predictionPreviewMode ? " prediction-preview-mode" : "")} role="dialog" aria-modal="true" aria-label="Materiais"><header className="materials-flow-toolbar"><strong>ETAPA 04 · MATERIAIS</strong><button className="secondary-button" onClick={() => setMaterialsOpen(false)}><ArrowLeft size={15}/> Voltar ao fluxo</button></header><MaterialsWorkspace projectId={projectId} projectName={projectName} initialAssetId={asset.id} onProjectUpdated={onProjectUpdated} onOpenShadowing={() => { setMaterialsOpen(false); setShadowingOpen(true); }} prediction={{
-      assetName: asset.name, cues, selectedCueIds: shadowingSelectedCueIds, sourceSignature: shadowingSourceSignature,
-      ready: predictionListeningReady && !dirty && !translationDirty,
-      onPreview: (startMs, _endMs) => { setPredictionPreviewMode(true); seek(startMs); void video.current?.play(); },
-      onPreviewModeChange: active => setPredictionPreviewMode(active),
-      onDemoSeekAndPlay: timeMs => { seek(timeMs); void video.current?.play(); },
-      onDemoPause: () => video.current?.pause(),
-      onDemoResume: timeMs => { seek(timeMs); void video.current?.play(); },
-      getCurrentTime: () => (video.current?.currentTime ?? 0) * 1000
-    }} /></section></div>}</>;
+  </div>{timingAdjusterOpen && src && <SubtitleTimingAdjuster title="Ajustar sincronização das legendas" videoUrl={src} durationMs={Math.max(duration, asset.durationMs ?? 0, ...cues.map(cue => cue.endMs), 1)} cues={cues.map(cue => ({id:cue.id,text:cue.text,translation:translations.find(item=>item.id===cue.id)?.text ?? "",startMs:cue.startMs,endMs:cue.endMs,words:cue.words ?? []}))} selectedCueId={selected} onCancel={() => setTimingAdjusterOpen(false)} onSave={persistAdjustedTimings}/></>;
 }
