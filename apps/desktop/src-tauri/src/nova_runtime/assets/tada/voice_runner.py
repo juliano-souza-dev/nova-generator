@@ -160,9 +160,13 @@ def load_encoder(codec_path: Path, device: str, language: str):
     from tada.modules.encoder import Encoder
     # Hume's multilingual API selects a language-specific aligner here.
     # The reference transcript and audio must be in this same language.
-    encoder = Encoder.from_pretrained(
-        str(codec_path), subfolder="encoder", language=language
-    ).to(device)
+    if language == "en":
+        encoder = Encoder.from_pretrained(str(codec_path), subfolder="encoder")
+    else:
+        encoder = Encoder.from_pretrained(
+            str(codec_path), subfolder="encoder", language=language
+        )
+    encoder = encoder.to(device)
     encoder.eval()
     return encoder
 
