@@ -126,7 +126,7 @@ def ensure_cpu_memory() -> None:
         raise MemoryError(
             "Memória RAM insuficiente para executar o TADA 3B em CPU. "
             f"Disponível: {available / (1024 ** 3):.1f} GB; recomendado: "
-            "pelo menos 18 GB livres. O modelo permanece instalado e o Qwen continua disponível."
+            "pelo menos 20 GB livres. O modelo permanece instalado e o Qwen continua disponível."
         )
 
 
