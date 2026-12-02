@@ -243,9 +243,10 @@ def synthesize(request: dict, profile: Path, model_path: Path,
     text = str(request.get("text", "")).strip()
     if not text:
         raise ValueError("O texto para síntese não pode estar vazio.")
-    language = normalize_language(str(request.get("language", "en")))
+    requested_language = str(request.get("language", "auto")).strip().lower()
+    language = "auto" if requested_language in ("auto", "") else normalize_language(requested_language)
     reference_language = normalize_language(
-        str(request.get("reference_language") or language)
+        str(request.get("reference_language") or ("en" if language == "auto" else language))
     )
     prompt_path = profile / f"tada_prompt_{reference_language}.pt"
     if not prompt_path.is_file():
@@ -272,7 +273,7 @@ def synthesize(request: dict, profile: Path, model_path: Path,
 
     # Voicebox's TADA backend passes language as metadata but the current
     # upstream model.generate API itself receives prompt + text only.
-    stage(f"Gerando fala ({language})")
+    stage("Gerando fala pelo idioma identificado no texto" if language == "auto" else f"Gerando fala ({language})")
     with torch.inference_mode():
         result = model.generate(prompt=prompt, text=text)
 
