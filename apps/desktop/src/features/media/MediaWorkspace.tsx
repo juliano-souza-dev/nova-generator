@@ -47,7 +47,7 @@ export default function MediaWorkspace({projectId,projectName,onProjectUpdated}:
      const lineTranslation=translations.find((item:any)=>item.id===cue.id);
      return {
       id:cue.id,order:index+1,start_ms:cue.startMs,end_ms:cue.endMs,
-      language:cue.language??null,text:cue.text,
+      language:cue.language??null,text:cue.text,word_alignment_engine:cue.wordAlignment??null,
       translation_pt:suggestion?.approved_pt??lineTranslation?.text??"",
       word_alignment:(cue.words??[]).map((word:any)=>({text:word.text,start_ms:word.startMs,end_ms:word.endMs})),
       word_translations:Array.isArray(suggestion?.word_translations)?suggestion.word_translations:[],
