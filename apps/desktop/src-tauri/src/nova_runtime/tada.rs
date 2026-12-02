@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     io::Read,
-    sync::{mpsc, Mutex},
+    sync::{atomic::{AtomicBool, Ordering}, mpsc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -15,6 +15,19 @@ const MODEL_REPO: &str = "HumeAI/tada-3b-ml";
 const CODEC_REPO: &str = "HumeAI/tada-codec";
 const TOKENIZER_REPO: &str = "unsloth/Llama-3.2-1B";
 static OPERATION_LOCK: Mutex<()> = Mutex::new(());
+static TADA_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub struct TadaActivityGuard;
+
+impl Drop for TadaActivityGuard {
+    fn drop(&mut self) { TADA_ACTIVE.store(false, Ordering::SeqCst); }
+}
+
+pub fn begin_activity() -> Result<TadaActivityGuard> {
+    TADA_ACTIVE.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .map_err(|_| anyhow!("O TADA já está executando outra tarefa."))?;
+    Ok(TadaActivityGuard)
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -308,6 +321,9 @@ for repo, target, patterns in jobs:
 
 pub fn uninstall() -> Result<()> {
     let _guard = OPERATION_LOCK.lock().map_err(|_| anyhow!("Uma operação TADA já está em andamento."))?;
+    if TADA_ACTIVE.load(Ordering::SeqCst) {
+        bail!("Não é possível remover o TADA enquanto uma voz está sendo preparada ou sintetizada.");
+    }
     let queue = super::dependency_queue::status()?;
     let active = matches!(queue.get("status").and_then(serde_json::Value::as_str), Some("installing" | "queued" | "running" | "cancelling"));
     let owner_pid = queue.get("processId").and_then(serde_json::Value::as_u64);
