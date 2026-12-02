@@ -776,6 +776,12 @@ pub fn preview(id: &str, title: &str, text: &str, language: &str, accent_instruc
         "reference_text": voice.reference_text, "clone_conditioning": clone_conditioning
     });
     let result = if is_tada {
+        let tada_runner = Path::new(&voice.runner);
+        let tada_source = include_str!("assets/tada/voice_runner.py");
+        if !tada_runner.is_file() || fs::read_to_string(tada_runner).ok().as_deref() != Some(tada_source) {
+            fs::write(tada_runner, tada_source)
+                .with_context(|| format!("Não foi possível atualizar o executor TADA em {}", tada_runner.display()))?;
+        }
         let language_code = match language {
             "Auto" => voice.reference_language.as_str(),
             "English" => "en", "Portuguese" => "pt", "Spanish" => "es",
