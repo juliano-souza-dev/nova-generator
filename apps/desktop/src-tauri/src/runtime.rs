@@ -179,10 +179,10 @@ pub async fn create_nova_voice_profile(name: String, filename: String, audio_bas
                 Err(message)
             }
         }
-    }).await.map_err(|error| format!("A tarefa de criação da voz foi interrompida: {error}"))?;
+    }).await;
 
     DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
-    result
+    result.map_err(|error| format!("A tarefa de criação da voz foi interrompida: {error}"))?
 }
 
 #[tauri::command]
@@ -208,10 +208,10 @@ pub async fn create_nova_voice_design_profile(name: String, instruct: String) ->
                 Err(message)
             }
         }
-    }).await.map_err(|error| format!("A tarefa de criação da voz foi interrompida: {error}"))?;
+    }).await;
 
     DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
-    result
+    result.map_err(|error| format!("A tarefa de criação da voz foi interrompida: {error}"))?
 }
 
 #[tauri::command]
