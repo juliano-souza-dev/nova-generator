@@ -167,6 +167,8 @@ struct VoiceProfile {
     source_audio: String,
     reference_text: String,
     #[serde(default)]
+    reference_language: String,
+    #[serde(default)]
     instruct: String,
     duration_seconds: f64,
     created_at: u64,
@@ -485,7 +487,7 @@ pub fn create_profile(name: &str, filename: &str, audio_base64: &str, reference_
     }
     let voice = VoiceProfile {
         id: id.clone(), name: name.to_owned(), profile_path: profile.display().to_string(),
-        source_audio: source.display().to_string(), reference_text: reference_text.to_owned(), instruct: String::new(),
+        source_audio: source.display().to_string(), reference_text: reference_text.to_owned(), reference_language: "en".into(), instruct: String::new(),
         duration_seconds: duration, created_at: now, model_id: MODEL_ID.to_owned(),
         runtime_path: root.join("runtimes/qwen3-tts-clone").display().to_string(),
         model_path: model.display().to_string(), runner: runner.display().to_string(), python: python.display().to_string(),
@@ -547,7 +549,7 @@ pub fn create_voice_design_profile(name: &str, instruct: &str) -> Result<Value> 
         .context("Não foi possível salvar a descrição da identidade vocal")?;
     let voice = VoiceProfile {
         id: id.clone(), name: name.to_owned(), profile_path: profile.display().to_string(),
-        source_audio: String::new(), reference_text: String::new(), instruct: instruct.to_owned(),
+        source_audio: String::new(), reference_text: String::new(), reference_language: "en".into(), instruct: instruct.to_owned(),
         duration_seconds: 0.0, created_at: clock.as_secs(), model_id: VOICE_DESIGN_MODEL_ID.to_owned(),
         runtime_path: runtime.display().to_string(), model_path: model.display().to_string(),
         runner: runner.display().to_string(), python: python.display().to_string(),
