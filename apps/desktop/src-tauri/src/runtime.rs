@@ -324,9 +324,6 @@ pub fn uninstall_nova_tada() -> Result<(), String> {
         let _ = nova_runtime::dependency_queue::set_failure(&message);
         message
     });
-    if result.is_ok() {
-        let _ = nova_runtime::dependency_queue::mark_operation_completed("Recursos TADA removidos; perfis preservados");
-    }
     DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
     result
 }
