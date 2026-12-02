@@ -195,8 +195,6 @@ pub fn install() -> Result<TadaStatus> {
     fs::create_dir_all(&model)?;
     fs::create_dir_all(&codec)?;
     fs::create_dir_all(&tokenizer)?;
-    super::dependency_queue::begin_operation();
-
     let result = (|| -> Result<()> {
         report("Preparando ambiente Python isolado do TADA 3B")?;
         let interpreter = super::dependency_manager::ensure_runtime_venv(&runtime)?;
