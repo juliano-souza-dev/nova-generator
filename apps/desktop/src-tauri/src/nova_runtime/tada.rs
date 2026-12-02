@@ -149,7 +149,7 @@ pub fn install() -> Result<TadaStatus> {
         let interpreter = super::dependency_manager::ensure_runtime_venv(&runtime)?;
         let python = interpreter.to_string_lossy().into_owned();
 
-        let torch_check = "import torch, torchaudio; assert torch.__version__ and torchaudio.__version__";
+        let torch_check = "import torch, torchaudio, torchvision; assert torch.__version__.startswith('2.8.') and torchaudio.__version__.startswith('2.8.') and torchvision.__version__.startswith('0.23.')";
         let check = Command::new(&interpreter).args(["-c", torch_check]).output();
         if !check.is_ok_and(|output| output.status.success()) {
             report("Instalando PyTorch e torchaudio para CPU no ambiente exclusivo do TADA")?;
@@ -163,13 +163,13 @@ pub fn install() -> Result<TadaStatus> {
                 Command::new(&interpreter).args([
                     "-m", "pip", "install", "--index-url",
                     "https://download.pytorch.org/whl/cpu",
-                    "torch>=2.10.0", "torchaudio>=2.10.0"
+                    "torch==2.8.0", "torchaudio==2.8.0", "torchvision==0.23.0"
                 ]),
                 "instalação PyTorch CPU TADA",
             )?;
         }
 
-        let packages_check = "import numpy, soundfile, huggingface_hub, transformers, accelerate";
+        let packages_check = "import numpy, soundfile, huggingface_hub, transformers, accelerate, tada";
         let check = Command::new(&interpreter).args(["-c", packages_check]).output();
         if !check.is_ok_and(|output| output.status.success()) {
             report("Instalando dependências do TADA sem alterar o ambiente Qwen")?;
@@ -178,13 +178,13 @@ pub fn install() -> Result<TadaStatus> {
                     "-m", "pip", "install",
                     "numpy>=1.24,<2", "soundfile>=0.12",
                     "huggingface_hub>=0.20", "transformers>=4.36,<=4.57.6",
-                    "accelerate>=0.26"
+                    "accelerate>=0.26", "safetensors>=0.4", "librosa>=0.10"
                 ]),
                 "instalação das dependências TADA",
             )?;
         }
 
-        let tada_check = "import tada";
+        let tada_check = "import tada, torchvision";
         let check = Command::new(&interpreter).args(["-c", tada_check]).output();
         if !check.is_ok_and(|output| output.status.success()) {
             report("Instalando hume-tada no ambiente isolado")?;
