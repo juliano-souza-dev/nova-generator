@@ -6,7 +6,9 @@ All model assets must already exist locally; this file never downloads anything.
 """
 from __future__ import annotations
 
+import ctypes
 import json
+import os
 import sys
 import traceback
 from pathlib import Path
@@ -83,6 +85,49 @@ def install_dac_shim() -> None:
     modules["dac.nn.layers"].Snake1d = Snake1d
     modules["dac.nn.layers"].snake = snake
     modules["dac.model.dac"].Snake1d = Snake1d
+
+
+def available_memory_bytes() -> int | None:
+    if os.name == "nt":
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+        status = MEMORYSTATUSEX()
+        status.dwLength = ctypes.sizeof(status)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return int(status.ullAvailPhys)
+        return None
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as info:
+            for line in info:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    return None
+
+
+def ensure_cpu_memory() -> None:
+    available = available_memory_bytes()
+    # The 3B model weights are ~7.6 GB in BF16. On this CPU-only path
+    # inference uses FP32, requiring roughly twice the weight memory plus
+    # codec/runtime overhead. Fail cleanly instead of letting Windows OOM.
+    minimum = 18 * 1024 * 1024 * 1024
+    if available is not None and available < minimum:
+        raise MemoryError(
+            "Memória RAM insuficiente para executar o TADA 3B em CPU. "
+            f"Disponível: {available / (1024 ** 3):.1f} GB; recomendado: "
+            "pelo menos 18 GB livres. O modelo permanece instalado e o Qwen continua disponível."
+        )
 
 
 def load_model(model_path: Path, tokenizer_path: Path, device: str):
@@ -203,6 +248,8 @@ def synthesize(request: dict, profile: Path, model_path: Path,
         )
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    if device == "cpu":
+        ensure_cpu_memory()
     stage("Carregando TADA 3B Multilingual")
     model = load_model(model_path, tokenizer_path, device)
 
