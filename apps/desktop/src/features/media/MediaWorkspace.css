@@ -256,3 +256,6 @@
 .materials-flow-panel.prediction-preview-mode>.materials-flow-toolbar{display:none}
 .materials-flow-panel.prediction-preview-mode .materials-prediction-panel{min-height:0}
 @media(max-width:760px){.materials-flow-backdrop.prediction-preview-mode{padding:8px}.materials-flow-panel.prediction-preview-mode{width:min(440px,94vw);height:calc(100vh - 16px)}}
+
+.media-section-heading .media-heading-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+@media(max-width:640px){.media-section-heading{align-items:flex-start;gap:12px;flex-direction:column}.media-section-heading .media-heading-actions{width:100%}.media-section-heading .media-heading-actions button{flex:1;justify-content:center}}
