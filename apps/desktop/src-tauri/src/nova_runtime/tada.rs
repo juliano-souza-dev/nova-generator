@@ -131,11 +131,16 @@ fn report(message: &str) -> Result<()> {
 fn run_checked(command: &mut Command, label: &str, track_download: bool) -> Result<()> {
     let (runtime, _, _, _) = paths()?;
     let hf_home = runtime.join("hf-home");
+    let global_hub_cache = super::manager::huggingface_hub_cache()?;
+    let hf_token_path = global_hub_cache.parent()
+        .ok_or_else(|| anyhow!("Não foi possível resolver o diretório de autenticação Hugging Face"))?
+        .join("token");
     command
         .env("PIP_CACHE_DIR", runtime.join("pip-cache"))
         .env("HF_HOME", &hf_home)
         .env("HF_HUB_CACHE", hf_home.join("hub"))
         .env("HUGGINGFACE_HUB_CACHE", hf_home.join("hub"))
+        .env("HF_TOKEN_PATH", hf_token_path)
         .env("HF_HUB_DISABLE_TELEMETRY", "1")
         .stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
