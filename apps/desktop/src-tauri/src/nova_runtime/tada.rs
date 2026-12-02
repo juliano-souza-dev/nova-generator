@@ -69,9 +69,23 @@ fn directory_size(path: &Path) -> u64 {
 }
 
 fn has_weights(path: &Path) -> bool {
-    path.join("config.json").is_file()
-        && (path.join("model.safetensors").is_file()
-            || path.join("model.safetensors.index.json").is_file())
+    if !path.join("config.json").is_file() {
+        return false;
+    }
+    if path.join("model.safetensors").is_file() {
+        return true;
+    }
+    let index_path = path.join("model.safetensors.index.json");
+    let Ok(index) = fs::read(&index_path) else { return false; };
+    let Ok(index): std::result::Result<serde_json::Value, _> = serde_json::from_slice(&index) else {
+        return false;
+    };
+    let Some(weight_map) = index.get("weight_map").and_then(serde_json::Value::as_object) else {
+        return false;
+    };
+    let shards = weight_map.values().filter_map(serde_json::Value::as_str)
+        .collect::<std::collections::BTreeSet<_>>();
+    !shards.is_empty() && shards.iter().all(|shard| path.join(shard).is_file())
 }
 
 fn python_script_succeeds(python: &Path, script: &str) -> bool {
@@ -91,9 +105,7 @@ pub fn status() -> Result<TadaStatus> {
         && runtime.join("voice_runner.py").is_file()
         && runtime.join("manifest.json").is_file();
     let model_ready = has_weights(&model);
-    let codec_ready = codec.join("encoder").join("config.json").is_file()
-        && (codec.join("encoder").join("model.safetensors").is_file()
-            || codec.join("encoder").join("model.safetensors.index.json").is_file());
+    let codec_ready = has_weights(&codec.join("encoder"));
     let tokenizer_ready = tokenizer.join("tokenizer.json").is_file()
         && tokenizer.join("tokenizer_config.json").is_file();
     let disk_usage_bytes = directory_size(&runtime) + directory_size(&model)
@@ -311,7 +323,7 @@ for repo, target, patterns in jobs:
             "download dos recursos TADA", true,
         )?;
 
-        if !has_weights(&model) || !codec.join("encoder").join("config.json").is_file()
+        if !has_weights(&model) || !has_weights(&codec.join("encoder"))
             || !tokenizer.join("tokenizer.json").is_file()
         {
             bail!("Os arquivos baixados do TADA não passaram na validação de integridade.");
