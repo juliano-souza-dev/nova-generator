@@ -293,7 +293,7 @@ from huggingface_hub import snapshot_download
 jobs = [
     (sys.argv[1], sys.argv[2], None),
     (sys.argv[3], sys.argv[4], None),
-    (sys.argv[5], sys.argv[6], ["tokenizer*", "special_tokens*"]),
+    (sys.argv[5], sys.argv[6], ["tokenizer*", "special_tokens*", "added_tokens.json", "config.json", "vocab.*", "merges.txt"]),
 ]
 for repo, target, patterns in jobs:
     print("Baixando " + repo, flush=True)
