@@ -598,6 +598,7 @@ pub fn create_tada_profile(
     if !installed.installed {
         bail!("O TADA 3B Multilingual ainda não está instalado. Instale-o em Audio Studio > Mecanismos de voz.");
     }
+    let _tada_activity = super::tada::begin_activity()?;
     let (runtime, model, codec, tokenizer) = (
         PathBuf::from(&installed.runtime_path), PathBuf::from(&installed.model_path),
         PathBuf::from(&installed.codec_path), PathBuf::from(&installed.tokenizer_path),
@@ -767,6 +768,7 @@ pub fn preview(id: &str, title: &str, text: &str, language: &str, accent_instruc
     let output = library.join(format!("{item_id}.wav"));
     let is_design = voice.model_id == VOICE_DESIGN_MODEL_ID;
     let is_tada = voice.model_id == "HumeAI/tada-3b-ml";
+    let _tada_activity = if is_tada { Some(super::tada::begin_activity()?) } else { None };
     let request = json!({
         "operation": "synthesize", "text": text, "language": language, "output_path": output,
         "voice_mode": if is_design { "voice_design" } else { "voice_clone" },
