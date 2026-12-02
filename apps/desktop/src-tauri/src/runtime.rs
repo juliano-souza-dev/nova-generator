@@ -289,6 +289,10 @@ pub fn get_nova_tada_status() -> Result<nova_runtime::tada::TadaStatus, String> 
 
 #[tauri::command]
 pub async fn install_nova_tada() -> Result<nova_runtime::tada::TadaStatus, String> {
+    let queue = nova_runtime::dependency_queue::status().map_err(|error| format!("{error:#}"))?;
+    if matches!(queue.get("status").and_then(Value::as_str), Some("installing" | "queued" | "running" | "cancelling")) {
+        return Err("Já existe um processamento ativo no Central Processing.".into());
+    }
     if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Já existe uma operação do ambiente em andamento.".into());
     }
@@ -304,6 +308,10 @@ pub async fn install_nova_tada() -> Result<nova_runtime::tada::TadaStatus, Strin
 
 #[tauri::command]
 pub fn uninstall_nova_tada() -> Result<(), String> {
+    let queue = nova_runtime::dependency_queue::status().map_err(|error| format!("{error:#}"))?;
+    if matches!(queue.get("status").and_then(Value::as_str), Some("installing" | "queued" | "running" | "cancelling")) {
+        return Err("Não é possível remover o TADA enquanto existe um processamento ativo.".into());
+    }
     if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Já existe uma operação do ambiente em andamento.".into());
     }
