@@ -55,12 +55,20 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
 
   async function waitForAudioQueue(report: (message: string, progress?: number | null, log?: string) => void, expectedTitle?: string) {
     let previousLogCount = 0;
+    let waitingForStart = 0;
     while (true) {
       const queue = await invoke<Queue>("nova_dependency_queue_status");
       if (expectedTitle && queue.taskTitle !== expectedTitle) {
+        const state = queue.status ?? "idle";
+        if (["installing", "queued", "running", "cancelling"].includes(state)) {
+          throw new Error("Outro processamento está ativo no Central Processing.");
+        }
+        waitingForStart += 1;
+        if (waitingForStart > 10) throw new Error("O processamento não foi iniciado no Central Processing.");
         await new Promise(resolve => window.setTimeout(resolve, 200));
         continue;
       }
+      waitingForStart = 0;
       const logs = queue.logs ?? [];
       for (const entry of logs.slice(previousLogCount)) {
         if (entry.message?.trim()) report(queue.current || "Processando áudio...", queue.progress ?? null, `${entry.channel === "stderr" ? "ERRO" : "LOG"}: ${entry.message.trim()}`);
