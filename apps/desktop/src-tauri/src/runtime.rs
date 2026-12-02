@@ -234,6 +234,42 @@ pub async fn create_nova_voice_design_profile(name: String, instruct: String) ->
     }
 }
 
+
+#[tauri::command]
+pub fn get_nova_tada_status() -> Result<nova_runtime::tada::TadaStatus, String> {
+    nova_runtime::tada::status().map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+pub async fn install_nova_tada() -> Result<nova_runtime::tada::TadaStatus, String> {
+    if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("Já existe uma operação do ambiente em andamento.".into());
+    }
+    if let Err(error) = nova_runtime::dependency_queue::begin_tracked_operation("audio", "Instalar TADA 3B Multilingual") {
+        DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+        return Err(format!("Não foi possível registrar o processamento: {error:#}"));
+    }
+    let result = tauri::async_runtime::spawn_blocking(nova_runtime::tada::install).await;
+    DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+    result.map_err(|error| format!("A instalação do TADA foi interrompida: {error}"))?
+        .map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+pub fn uninstall_nova_tada() -> Result<(), String> {
+    if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("Já existe uma operação do ambiente em andamento.".into());
+    }
+    let result = nova_runtime::tada::uninstall().map_err(|error| format!("{error:#}"));
+    DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+    result
+}
+
+#[tauri::command]
+pub fn unload_nova_tada() -> Result<String, String> {
+    nova_runtime::tada::unload().map_err(|error| format!("{error:#}"))
+}
+
 #[tauri::command]
 pub fn nova_provider_catalog() -> Result<Value, String> {
     nova_runtime::api::provider_catalog().map_err(|e| format!("{e:#}"))
