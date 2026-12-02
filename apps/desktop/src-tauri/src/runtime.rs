@@ -195,6 +195,53 @@ pub async fn create_nova_voice_profile(name: String, filename: String, audio_bas
     }
 }
 
+
+#[tauri::command]
+pub async fn create_nova_tada_voice_profile(
+    name: String, filename: String, audio_base64: String,
+    reference_text: String, reference_language: String,
+) -> Result<Value, String> {
+    if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("Já existe uma operação do ambiente em andamento.".into());
+    }
+    if let Err(error) = nova_runtime::dependency_queue::begin_tracked_operation("audio", "Clonar voz com TADA 3B") {
+        DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+        return Err(format!("Não foi possível registrar o processamento: {error:#}"));
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        match nova_runtime::voices::create_tada_profile(
+            &name, &filename, &audio_base64, &reference_text, &reference_language,
+        ) {
+            Ok(profile) => {
+                if let Err(error) = nova_runtime::dependency_queue::mark_operation_completed("Perfil TADA 3B salvo na biblioteca") {
+                    let message = format!("O perfil foi salvo, mas não foi possível concluir o registro: {error:#}");
+                    let _ = nova_runtime::dependency_queue::set_failure(&message);
+                    return Err(message);
+                }
+                Ok(profile)
+            }
+            Err(error) => {
+                let message = format!("{error:#}");
+                if nova_runtime::dependency_queue::cancel_requested() {
+                    let _ = nova_runtime::dependency_queue::mark_cancelled();
+                } else {
+                    let _ = nova_runtime::dependency_queue::set_failure(&message);
+                }
+                Err(message)
+            }
+        }
+    }).await;
+    DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+    match result {
+        Ok(result) => result,
+        Err(error) => {
+            let message = format!("A tarefa de clonagem TADA foi interrompida: {error}");
+            let _ = nova_runtime::dependency_queue::set_failure(&message);
+            Err(message)
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn create_nova_voice_design_profile(name: String, instruct: String) -> Result<Value, String> {
     if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
