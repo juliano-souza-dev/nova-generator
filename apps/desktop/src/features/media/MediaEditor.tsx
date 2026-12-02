@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { save as saveFile } from "@tauri-apps/plugin-dialog";
 import { ArrowLeft, Captions, Check, Clock3, Download, Film, Languages, Pause, Play, Plus, Save, SkipBack, SkipForward, Trash2, X } from "lucide-react";
 import { runTrackedTask } from "../tasks/TaskCenter";
 import { downloadExternalTranslationPackage, type ExternalTranslationPackage } from "./translationPackage";
@@ -80,7 +79,7 @@ const fmt = (ms: number) => {
   return String(Math.floor(total / 60)).padStart(2, "0") + ":" + String(total % 60).padStart(2, "0") + "." + String(Math.floor(ms % 1000 / 100));
 };
 
-export default function MediaEditor({ projectId, projectName, asset, onClose }: { projectId: string; projectName: string; asset: Asset; onClose: () => void; onProjectUpdated?: () => void }) {
+export default function MediaEditor({ projectId, asset, onClose }: { projectId: string; projectName: string; asset: Asset; onClose: () => void; onProjectUpdated?: () => void }) {
   const video = useRef<HTMLVideoElement>(null);
   const translationFileInput = useRef<HTMLInputElement>(null);
   const timelineDragMoved = useRef(false);
@@ -103,7 +102,6 @@ export default function MediaEditor({ projectId, projectName, asset, onClose }: 
   const [activeTrack, setActiveTrack] = useState<"video" | "transcript" | "translation" | "wordbyword">("video");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const [timingAdjusterOpen, setTimingAdjusterOpen] = useState(false);
@@ -400,76 +398,6 @@ export default function MediaEditor({ projectId, projectName, asset, onClose }: 
       return false;
     } finally { setSaving(false); }
   }
-  async function exportMediaJson() {
-    if (exporting || loading || saving) return;
-    setExporting(true);
-    setError("");
-    try {
-      if (dirty || translationDirty) {
-        const didSave = await save();
-        if (!didSave) return;
-      }
-
-      const suggestions = Array.isArray(editorialResult?.suggestions) ? editorialResult.suggestions : [];
-      const captions = cues.map((cue, index) => {
-        const suggestion = suggestions.find((item: any) => item.cue_id === cue.id);
-        const lineTranslation = translations.find(item => item.id === cue.id);
-        return {
-          id: cue.id,
-          order: index + 1,
-          start_ms: cue.startMs,
-          end_ms: cue.endMs,
-          language: (cue.language ?? transcriptionLanguage) || null,
-          text: cue.text,
-          translation_pt: suggestion?.approved_pt ?? lineTranslation?.text ?? "",
-          word_alignment: (cue.words ?? []).map(word => ({
-            text: word.text,
-            start_ms: word.startMs,
-            end_ms: word.endMs
-          })),
-          word_translations: Array.isArray(suggestion?.word_translations) ? suggestion.word_translations : [],
-          // Grupos semânticos são preservados somente como apoio à tradução da legenda.
-          semantic_units: Array.isArray(suggestion?.semantic_units) ? suggestion.semantic_units : []
-        };
-      });
-
-      const payload = {
-        contract: "nova-generator-media-editor/1.0",
-        version: 1,
-        project: { id: projectId, name: projectName },
-        media: {
-          asset_id: asset.id,
-          file_name: asset.name,
-          relative_path: asset.relativePath ?? null,
-          source: asset.source ?? null,
-          source_video_id: asset.sourceVideoId ?? null,
-          duration_ms: duration || asset.durationMs || null,
-          source_start_ms: asset.sourceStartMs ?? null,
-          source_end_ms: asset.sourceEndMs ?? null
-        },
-        subtitles: {
-          language: transcriptionLanguage || null,
-          captions
-        },
-        generated_at: new Date().toISOString()
-      };
-
-      const path = await saveFile({
-        title: "Exportar dados do Editor de Mídia",
-        defaultPath: (asset.name.lastIndexOf(".") > 0 ? asset.name.slice(0, asset.name.lastIndexOf(".")) : asset.name) + "-media.json",
-        filters: [{ name: "JSON", extensions: ["json"] }]
-      });
-      if (!path) return;
-      const bytes = Array.from(new TextEncoder().encode(JSON.stringify(payload, null, 2)));
-      await runTrackedTask("export", "Exportar JSON do Editor de Mídia", () =>
-        invoke("save_generated_json", { path, bytes }));
-    } catch (e) {
-      setError("Não foi possível exportar o JSON de mídia: " + String(e));
-    } finally {
-      setExporting(false);
-    }
-  }
-
   async function persistAdjustedTimings(adjusted: SubtitleTimingCue[]) {
     const adjustedById = new Map(adjusted.map(cue => [cue.id, cue]));
     const nextCues = cues.map(cue => {
@@ -976,7 +904,6 @@ export default function MediaEditor({ projectId, projectName, asset, onClose }: 
         <div className="media-editor-title"><span className="eyebrow">EDITOR DE MÍDIA</span><strong>{asset.name}</strong></div>
         <div className="media-editor-actions">
           {saved && <span className="media-editor-saved"><Check size={13}/> Salvo</span>}
-          <button className="secondary-button" onClick={() => void exportMediaJson()} disabled={exporting || saving || loading}><Download size={15}/> {exporting ? "Exportando..." : "Exportar JSON"}</button>
           <button className="primary-button" onClick={() => void save()} disabled={saving || loading}><Save size={15}/> {saving ? "Salvando..." : "Salvar"}</button>
           <button className="icon-button" title="Fechar editor" onClick={() => { if (!aligning && (!dirty || window.confirm("Há alterações na transcrição ou tradução não salvas. Fechar mesmo assim?"))) onClose(); }} disabled={aligning}><X size={18}/></button>
         </div>
