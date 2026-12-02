@@ -169,8 +169,11 @@ pub async fn create_nova_voice_profile(name: String, filename: String, audio_bas
     let result = tauri::async_runtime::spawn_blocking(move || {
         match nova_runtime::voices::create_profile(&name, &filename, &audio_base64, &reference_text) {
             Ok(profile) => {
-                nova_runtime::dependency_queue::mark_operation_completed("Perfil de voz clonado e salvo na biblioteca")
-                    .map_err(|error| format!("O perfil foi salvo, mas não foi possível concluir o registro da operação: {error:#}"))?;
+                if let Err(error) = nova_runtime::dependency_queue::mark_operation_completed("Perfil de voz clonado e salvo na biblioteca") {
+                    let message = format!("O perfil foi salvo, mas não foi possível concluir o registro da operação: {error:#}");
+                    let _ = nova_runtime::dependency_queue::set_failure(&message);
+                    return Err(message);
+                }
                 Ok(profile)
             }
             Err(error) => {
@@ -182,7 +185,14 @@ pub async fn create_nova_voice_profile(name: String, filename: String, audio_bas
     }).await;
 
     DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
-    result.map_err(|error| format!("A tarefa de criação da voz foi interrompida: {error}"))?
+    match result {
+        Ok(result) => result,
+        Err(error) => {
+            let message = format!("A tarefa de criação da voz foi interrompida: {error}");
+            let _ = nova_runtime::dependency_queue::set_failure(&message);
+            Err(message)
+        }
+    }
 }
 
 #[tauri::command]
@@ -198,8 +208,11 @@ pub async fn create_nova_voice_design_profile(name: String, instruct: String) ->
     let result = tauri::async_runtime::spawn_blocking(move || {
         match nova_runtime::voices::create_voice_design_profile(&name, &instruct) {
             Ok(profile) => {
-                nova_runtime::dependency_queue::mark_operation_completed("Perfil Voice Design criado e salvo na biblioteca")
-                    .map_err(|error| format!("O perfil foi salvo, mas não foi possível concluir o registro da operação: {error:#}"))?;
+                if let Err(error) = nova_runtime::dependency_queue::mark_operation_completed("Perfil Voice Design criado e salvo na biblioteca") {
+                    let message = format!("O perfil foi salvo, mas não foi possível concluir o registro da operação: {error:#}");
+                    let _ = nova_runtime::dependency_queue::set_failure(&message);
+                    return Err(message);
+                }
                 Ok(profile)
             }
             Err(error) => {
@@ -211,7 +224,14 @@ pub async fn create_nova_voice_design_profile(name: String, instruct: String) ->
     }).await;
 
     DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
-    result.map_err(|error| format!("A tarefa de criação da voz foi interrompida: {error}"))?
+    match result {
+        Ok(result) => result,
+        Err(error) => {
+            let message = format!("A tarefa de criação da voz foi interrompida: {error}");
+            let _ = nova_runtime::dependency_queue::set_failure(&message);
+            Err(message)
+        }
+    }
 }
 
 #[tauri::command]
