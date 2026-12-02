@@ -85,7 +85,7 @@ fn has_weights(path: &Path) -> bool {
     };
     let shards = weight_map.values().filter_map(serde_json::Value::as_str)
         .collect::<std::collections::BTreeSet<_>>();
-    !shards.is_empty() && shards.iter().all(|shard| path.join(shard).is_file())
+    !shards.is_empty() && shards.iter().all(|shard| path.join(*shard).is_file())
 }
 
 fn python_script_succeeds(python: &Path, script: &str) -> bool {
