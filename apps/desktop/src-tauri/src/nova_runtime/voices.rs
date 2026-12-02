@@ -395,6 +395,75 @@ fn run_worker(python: &Path, runner: &Path, model: &Path, profile: &Path, reques
     Ok(response)
 }
 
+
+fn run_tada_worker(
+    python: &Path, runner: &Path, model: &Path, codec: &Path,
+    tokenizer: &Path, profile: &Path, request: Value,
+) -> Result<Value> {
+    let mut child = silent_command(python)
+        .arg(runner).arg(model).arg(codec).arg(tokenizer).arg(profile)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().context("Não foi possível iniciar o executor TADA 3B")?;
+    child.stdin.take().ok_or_else(|| anyhow!("Entrada do executor TADA indisponível"))?
+        .write_all(format!("{}\n", serde_json::to_string(&request)?).as_bytes())?;
+    let stdout_pipe = child.stdout.take().ok_or_else(|| anyhow!("Saída do executor TADA indisponível"))?;
+    let stderr_pipe = child.stderr.take().ok_or_else(|| anyhow!("Diagnóstico do executor TADA indisponível"))?;
+    let stdout_reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut std::io::BufReader::new(stdout_pipe), &mut bytes);
+        bytes
+    });
+    let stderr_reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut std::io::BufReader::new(stderr_pipe), &mut bytes);
+        bytes
+    });
+    let status = loop {
+        if super::dependency_queue::cancel_requested() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_reader.join();
+            let _ = stderr_reader.join();
+            bail!("Operação TADA cancelada pelo usuário.");
+        }
+        if let Some(status) = child.try_wait()? { break status; }
+        thread::sleep(Duration::from_millis(250));
+    };
+    let output = std::process::Output {
+        status,
+        stdout: stdout_reader.join().unwrap_or_default(),
+        stderr: stderr_reader.join().unwrap_or_default(),
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let (response, stdout_warning) = parse_worker_response(&stdout).with_context(|| {
+        format!(
+            "O executor TADA não retornou JSON válido. Código: {}.\nstdout: {}\nstderr: {}",
+            output.status,
+            diagnostic_excerpt(&stdout, 5000),
+            diagnostic_excerpt(&stderr, 5000),
+        )
+    })?;
+    if !stdout_warning.is_empty() {
+        eprintln!("Aviso do executor TADA: {}", diagnostic_excerpt(&stdout_warning, 1500));
+    }
+    if !output.status.success() || response.get("status").and_then(Value::as_str) != Some("completed") {
+        let error = response.get("error").and_then(Value::as_str).unwrap_or("O worker não informou a causa.");
+        let traceback = response.get("traceback").and_then(Value::as_str).unwrap_or("");
+        let mut detail = format!("Falha no executor TADA 3B. Código: {}.\nCausa: {error}", output.status);
+        if !traceback.trim().is_empty() {
+            detail.push_str("\n\nRastreamento Python:\n");
+            detail.push_str(&diagnostic_excerpt(traceback, 8000));
+        }
+        if !stderr.trim().is_empty() {
+            detail.push_str("\n\nDiagnóstico (stderr):\n");
+            detail.push_str(&diagnostic_excerpt(&stderr, 5000));
+        }
+        bail!("{detail}");
+    }
+    Ok(response)
+}
+
 pub fn list() -> Result<Value> {
     let root = root()?;
     // Refresh the installed worker whenever the voice library is opened.
