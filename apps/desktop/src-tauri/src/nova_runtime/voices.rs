@@ -572,6 +572,117 @@ pub fn create_profile(name: &str, filename: &str, audio_base64: &str, reference_
 }
 
 
+
+pub fn create_tada_profile(
+    name: &str, filename: &str, audio_base64: &str,
+    reference_text: &str, reference_language: &str,
+) -> Result<Value> {
+    let name = name.trim();
+    let reference_text = reference_text.trim();
+    let language = reference_language.trim().to_ascii_lowercase();
+    if name.is_empty() { bail!("Informe um nome para a voz."); }
+    if reference_text.is_empty() { bail!("Informe a transcrição exata do áudio de referência."); }
+    if !["en", "ar", "zh", "de", "es", "fr", "it", "ja", "pl", "pt"].contains(&language.as_str()) {
+        bail!("Idioma de referência inválido para o TADA 3B.");
+    }
+    let extension = Path::new(filename).extension().and_then(|v| v.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !["mp3", "wav", "m4a", "flac", "ogg", "aac", "wma"].contains(&extension.as_str()) {
+        bail!("Formato de áudio não suportado. Use MP3, WAV, M4A, FLAC, OGG, AAC ou WMA.");
+    }
+    let bytes = STANDARD.decode(audio_base64).context("O áudio enviado não está em Base64 válido")?;
+    if bytes.is_empty() || bytes.len() > 100 * 1024 * 1024 { bail!("O arquivo está vazio ou excede o limite de 100 MB."); }
+    if super::dependency_queue::cancel_requested() { bail!("Operação cancelada pelo usuário."); }
+
+    let root = root()?;
+    let installed = super::tada::status()?;
+    if !installed.installed {
+        bail!("O TADA 3B Multilingual ainda não está instalado. Instale-o em Audio Studio > Mecanismos de voz.");
+    }
+    let (runtime, model, codec, tokenizer) = (
+        PathBuf::from(&installed.runtime_path), PathBuf::from(&installed.model_path),
+        PathBuf::from(&installed.codec_path), PathBuf::from(&installed.tokenizer_path),
+    );
+    let manifest: Value = serde_json::from_slice(&fs::read(runtime.join("manifest.json"))
+        .context("Manifesto do runtime TADA não encontrado")?)?;
+    let python = PathBuf::from(manifest.get("python").and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("Runtime TADA sem caminho do Python"))?);
+    let runner = runtime.join("voice_runner.py");
+    let runner_source = include_str!("assets/tada/voice_runner.py");
+    if !runner.is_file() || fs::read_to_string(&runner).ok().as_deref() != Some(runner_source) {
+        fs::write(&runner, runner_source)?;
+    }
+
+    let ffmpeg = executable(&root, "ffmpeg")?;
+    let ffprobe = executable(&root, "ffprobe")?;
+    let clock = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let now = clock.as_secs();
+    let slug: String = name.to_ascii_lowercase().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect();
+    let slug = slug.split('-').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-");
+    let id = format!("{}-{}", if slug.is_empty() { "voice" } else { &slug }, clock.as_millis());
+    let profile = root.join("voices").join(&id);
+    fs::create_dir_all(&profile)?;
+    let source = profile.join(format!("reference.{extension}"));
+    fs::write(&source, bytes)?;
+
+    let duration_output = silent_command(&ffprobe).args([
+        "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+    ]).arg(&source).output().context("Não foi possível analisar a duração do áudio")?;
+    if !duration_output.status.success() {
+        let _ = fs::remove_dir_all(&profile);
+        bail!("O arquivo enviado não contém um áudio válido.");
+    }
+    let duration: f64 = String::from_utf8_lossy(&duration_output.stdout).trim().parse()
+        .context("Não foi possível determinar a duração do áudio")?;
+    if !(10.0..=200.0).contains(&duration) {
+        let _ = fs::remove_dir_all(&profile);
+        bail!("O áudio precisa ter entre 10 e 200 segundos. Duração detectada: {:.1}s.", duration);
+    }
+
+    let normalized = profile.join("reference.wav");
+    let normalize = silent_command(&ffmpeg).args(["-y", "-i"]).arg(&source)
+        .args(["-vn", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le"])
+        .arg(&normalized).output().context("Não foi possível preparar o áudio de referência")?;
+    if !normalize.status.success() {
+        let _ = fs::remove_dir_all(&profile);
+        bail!("Falha ao converter o áudio: {}", String::from_utf8_lossy(&normalize.stderr).trim());
+    }
+
+    let _ = super::dependency_queue::report_operation_log(&format!("Preparando prompt vocal TADA em {language}"));
+    let prepared = match run_tada_worker(&python, &runner, &model, &codec, &tokenizer, &profile, json!({
+        "operation": "prepare_voice",
+        "reference_audio": normalized,
+        "reference_text": reference_text,
+        "reference_language": language
+    })) {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&profile);
+            return Err(error);
+        }
+    };
+    if prepared.get("status").and_then(Value::as_str) != Some("completed") {
+        let _ = fs::remove_dir_all(&profile);
+        bail!("O TADA não conseguiu preparar a referência vocal.");
+    }
+
+    let voice = VoiceProfile {
+        id: id.clone(), name: name.to_owned(), profile_path: profile.display().to_string(),
+        source_audio: source.display().to_string(), reference_text: reference_text.to_owned(),
+        reference_language: language, instruct: String::new(), duration_seconds: duration,
+        created_at: now, model_id: "HumeAI/tada-3b-ml".to_owned(),
+        runtime_path: runtime.display().to_string(), model_path: model.display().to_string(),
+        runner: runner.display().to_string(), python: python.display().to_string(),
+    };
+    let mut registry = read_registry(&root)?;
+    registry.schema_version = "1.0".into();
+    if registry.default_voice_id.is_none() { registry.default_voice_id = Some(id); }
+    registry.voices.push(voice.clone());
+    write_registry(&root, &registry)?;
+    super::manager::refresh_application_configs(&root)?;
+    Ok(serde_json::to_value(voice)?)
+}
+
 pub fn create_voice_design_profile(name: &str, instruct: &str) -> Result<Value> {
     let name = name.trim();
     let instruct = instruct.trim();
