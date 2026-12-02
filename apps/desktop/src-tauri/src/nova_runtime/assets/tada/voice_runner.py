@@ -103,7 +103,10 @@ def available_memory_bytes() -> int | None:
             ]
         status = MEMORYSTATUSEX()
         status.dwLength = ctypes.sizeof(status)
-        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        memory_status = ctypes.windll.kernel32.GlobalMemoryStatusEx
+        memory_status.argtypes = [ctypes.POINTER(MEMORYSTATUSEX)]
+        memory_status.restype = ctypes.c_bool
+        if memory_status(ctypes.byref(status)):
             return int(status.ullAvailPhys)
         return None
     try:
