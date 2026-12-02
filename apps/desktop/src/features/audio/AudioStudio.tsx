@@ -259,7 +259,8 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
             : "Não instalado · download opcional"}
         </span>
         <span className="audio-studio-char-count">Modelo: HumeAI/tada-3b-ml · Codec: HumeAI/tada-codec · Tokenizer independente.</span>
-        <span className="audio-studio-char-count">A geração 3B pode exigir bastante memória RAM. A instalação não garante que o hardware consiga executar o modelo.</span>
+        <span className="audio-studio-char-count">A geração 3B em CPU pode exigir mais memória RAM do que alguns computadores possuem. Este PC pode não conseguir executar o modelo mesmo após o download.</span>
+        <span className="audio-studio-char-count">Os pesos seguem a Llama 3.2 Community License. O download pode exigir que você entre no Hugging Face e aceite os termos do modelo antes da instalação.</span>
       </div>
       <div className="audio-studio-mode">
         {!tadaStatus?.installed
