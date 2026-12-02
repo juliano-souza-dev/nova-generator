@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import MediaWorkspace from "./features/media/MediaWorkspace";
 import TtkMediaModule from "./features/ttk/TtkMediaModule";
 import TaskCenter from "./features/tasks/TaskCenter";
@@ -6,7 +6,7 @@ import Settings from "./features/settings/Settings";
 import AudioStudio from "./features/audio/AudioStudio";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  ArrowLeft, ArrowRight, Clock3, Copy, FolderKanban, Layers3,
+  ArrowLeft, ArrowRight, Check, Clock3, Copy, FolderKanban, Layers3,
   Plus, Search, Sparkles, Trash2, X, LayoutGrid, AudioLines, Settings2
 } from "lucide-react";
 
