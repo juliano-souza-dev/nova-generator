@@ -1,14 +1,12 @@
-"""Local TADA 3B Multilingual worker.
+"""Local TADA 3B Multilingual worker, ported from Voicebox's Hume backend.
 
-The inference flow follows the MIT-licensed Voicebox Hume TADA backend,
-adapted to Nova's one-request JSON worker contract. The model, codec and
-tokenizer are supplied as local paths; this worker never downloads models.
+Voicebox source: https://github.com/jamiepine/voicebox
+Voicebox is MIT licensed. This worker keeps Nova's one-shot JSON process contract.
+All model assets must already exist locally; this file never downloads anything.
 """
 from __future__ import annotations
 
-import contextlib
 import json
-import os
 import sys
 import traceback
 from pathlib import Path
@@ -17,10 +15,7 @@ import numpy as np
 import soundfile as sf
 import torch
 
-MODEL_REPO = "HumeAI/tada-3b-ml"
-CODEC_REPO = "HumeAI/tada-codec"
-TOKENIZER_REPO = "unsloth/Llama-3.2-1B"
-LANGUAGES = {"en", "ar", "ch", "de", "es", "fr", "it", "ja", "pl", "pt"}
+LANGUAGES = {"en", "ar", "zh", "de", "es", "fr", "it", "ja", "pl", "pt"}
 
 
 def emit(payload: dict) -> None:
@@ -28,12 +23,24 @@ def emit(payload: dict) -> None:
     sys.stdout.flush()
 
 
-def stage(name: str) -> None:
-    print(f"[TADA] {name}", file=sys.stderr, flush=True)
+def stage(message: str) -> None:
+    print(f"[TADA] {message}", file=sys.stderr, flush=True)
+
+
+def normalize_language(value: str) -> str:
+    language = value.strip().lower()
+    aliases = {"english": "en", "arabic": "ar", "chinese": "zh",
+               "german": "de", "spanish": "es", "french": "fr",
+               "italian": "it", "japanese": "ja", "polish": "pl",
+               "portuguese": "pt"}
+    language = aliases.get(language, language)
+    if language not in LANGUAGES:
+        raise ValueError("Idioma TADA inválido. Use en, ar, zh, de, es, fr, it, ja, pl ou pt.")
+    return language
 
 
 def install_dac_shim() -> None:
-    """Install Voicebox's lightweight DAC Snake1d compatibility shim."""
+    """Port of Voicebox's lightweight DAC Snake1d compatibility shim."""
     import types
     import torch.nn as nn
 
@@ -78,48 +85,70 @@ def install_dac_shim() -> None:
     modules["dac.model.dac"].Snake1d = Snake1d
 
 
-def normalize_language(value: str) -> str:
-    aliases = {
-        "english": "en", "arabic": "ar", "chinese": "ch", "german": "de",
-        "spanish": "es", "french": "fr", "italian": "it", "japanese": "ja",
-        "polish": "pl", "portuguese": "pt",
-        "zh": "ch",
-    }
-    language = aliases.get(value.strip().lower(), value.strip().lower())
-    if language not in LANGUAGES:
-        raise ValueError(
-            "TADA 3B aceita os idiomas: en, ar, zh, de, es, fr, it, ja, pl e pt."
-        )
-    return language
+def load_model(model_path: Path, tokenizer_path: Path, device: str):
+    install_dac_shim()
+    from tada.modules.aligner import AlignerConfig
+    from tada.modules.tada import TadaConfig, TadaForCausalLM
+
+    # TADA defaults to a gated Meta tokenizer. Voicebox redirects the
+    # Aligner config to this ungated tokenizer mirror.
+    AlignerConfig.tokenizer_name = str(tokenizer_path)
+    dtype = torch.float32
+    if device == "cuda":
+        try:
+            if torch.cuda.is_bf16_supported():
+                dtype = torch.bfloat16
+        except Exception:
+            pass
+
+    config = TadaConfig.from_pretrained(str(model_path), local_files_only=True)
+    config.tokenizer_name = str(tokenizer_path)
+    model = TadaForCausalLM.from_pretrained(
+        str(model_path), config=config, torch_dtype=dtype, local_files_only=True
+    ).to(device)
+    model.eval()
+    return model
 
 
-def load_encoder(codec_path: Path, language: str, device: str):
+def load_encoder(codec_path: Path, device: str):
+    install_dac_shim()
     from tada.modules.encoder import Encoder
-
-    # Critical multilingual behavior: the aligner is language-specific.
-    # A prompt encoded with the default English aligner is not interchangeable.
     encoder = Encoder.from_pretrained(
-        str(codec_path), subfolder="encoder", language=language, local_files_only=True
+        str(codec_path), subfolder="encoder", local_files_only=True
     ).to(device)
     encoder.eval()
     return encoder
 
 
-def prepare_voice(request: dict, profile: Path, codec_path: Path, language: str) -> dict:
+def serialize_prompt(prompt) -> dict:
+    encoded = {}
+    for field_name in prompt.__dataclass_fields__:
+        value = getattr(prompt, field_name)
+        if isinstance(value, torch.Tensor):
+            encoded[field_name] = value.detach().cpu()
+        elif isinstance(value, (list, int, float, str, type(None))):
+            encoded[field_name] = value
+        else:
+            encoded[field_name] = value
+    return encoded
+
+
+def prepare_voice(request: dict, profile: Path, codec_path: Path) -> dict:
     reference_audio = Path(request["reference_audio"]).resolve()
     reference_text = str(request.get("reference_text", "")).strip()
+    language = normalize_language(str(request.get("reference_language", "en")))
     if not reference_text:
         raise ValueError("Informe a transcrição exata do áudio de referência.")
     if not reference_audio.is_file():
         raise FileNotFoundError(f"Áudio de referência não encontrado: {reference_audio}")
 
-    stage(f"Carregando alinhador do idioma de referência ({language})")
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    encoder = load_encoder(codec_path, language, device)
+    stage("Carregando encoder TADA")
+    encoder = load_encoder(codec_path, device)
 
-    stage("Codificando áudio e alinhando a transcrição")
+    stage(f"Alinhando a transcrição de referência ({language})")
     audio_np, sample_rate = sf.read(str(reference_audio), dtype="float32")
-    audio = torch.from_numpy(np.asarray(audio_np, dtype=np.float32))
+    audio = torch.from_numpy(np.asarray(audio_np, dtype=np.float32)).float()
     if audio.ndim == 1:
         audio = audio.unsqueeze(0)
     else:
@@ -131,63 +160,53 @@ def prepare_voice(request: dict, profile: Path, codec_path: Path, language: str)
 
     profile.mkdir(parents=True, exist_ok=True)
     prompt_path = profile / f"tada_prompt_{language}.pt"
-    prompt.save(str(prompt_path))
-    del encoder
+    torch.save(serialize_prompt(prompt), prompt_path)
+    del encoder, prompt
     if device == "cuda":
         torch.cuda.empty_cache()
 
-    return {
-        "status": "completed",
-        "profile_path": str(profile),
-        "prompt_path": str(prompt_path),
-        "reference_language": language,
-    }
+    return {"status": "completed", "prompt_path": str(prompt_path),
+            "reference_language": language}
 
 
-def load_model(model_path: Path, tokenizer_path: Path, device: str):
-    install_dac_shim()
-    from tada.modules.aligner import AlignerConfig
-    from tada.modules.tada import TadaConfig, TadaForCausalLM
-
-    # Voicebox uses an ungated tokenizer mirror because TADA's default
-    # tokenizer points to gated Meta weights. Keep this patch scoped to TADA.
-    AlignerConfig.tokenizer_name = str(tokenizer_path)
-    dtype = torch.float32
-    if device == "cuda" and torch.cuda.is_bf16_supported():
-        dtype = torch.bfloat16
-
-    config = TadaConfig.from_pretrained(str(model_path), local_files_only=True)
-    config.tokenizer_name = str(tokenizer_path)
-    model = TadaForCausalLM.from_pretrained(
-        str(model_path), config=config, torch_dtype=dtype, local_files_only=True
-    ).to(device)
-    model.eval()
-    return model
+def restore_prompt(prompt_data: dict, model, device: str):
+    from tada.modules.encoder import EncoderOutput
+    restored = {}
+    model_dtype = next(model.parameters()).dtype
+    for key, value in prompt_data.items():
+        if isinstance(value, torch.Tensor):
+            if value.is_floating_point():
+                restored[key] = value.to(device=device, dtype=model_dtype)
+            else:
+                restored[key] = value.to(device=device)
+        else:
+            restored[key] = value
+    return EncoderOutput(**restored)
 
 
 def synthesize(request: dict, profile: Path, model_path: Path,
-               codec_path: Path, tokenizer_path: Path) -> dict:
+               tokenizer_path: Path) -> dict:
     text = str(request.get("text", "")).strip()
     if not text:
         raise ValueError("O texto para síntese não pode estar vazio.")
     language = normalize_language(str(request.get("language", "en")))
-    prompt_language = normalize_language(
+    reference_language = normalize_language(
         str(request.get("reference_language") or language)
     )
-    prompt_path = profile / f"tada_prompt_{prompt_language}.pt"
+    prompt_path = profile / f"tada_prompt_{reference_language}.pt"
     if not prompt_path.is_file():
         raise FileNotFoundError(
-            "Este perfil ainda não possui alinhamento para o idioma da referência "
-            f"({prompt_language}). Reprepare a voz com o áudio e a transcrição nesse idioma."
+            f"Perfil sem prompt TADA preparado para {reference_language}. "
+            "Recrie o prompt a partir do áudio e da transcrição de referência."
         )
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    stage("Carregando o prompt vocal preparado")
-    from tada.modules.encoder import EncoderOutput
-    prompt = EncoderOutput.load(str(prompt_path), device=device)
-
     stage("Carregando TADA 3B Multilingual")
     model = load_model(model_path, tokenizer_path, device)
+
+    stage("Restaurando o prompt vocal")
+    prompt_data = torch.load(prompt_path, map_location="cpu", weights_only=False)
+    prompt = restore_prompt(prompt_data, model, device)
 
     seed = request.get("seed")
     if seed is not None:
@@ -195,13 +214,15 @@ def synthesize(request: dict, profile: Path, model_path: Path,
         if device == "cuda":
             torch.cuda.manual_seed_all(int(seed))
 
-    stage(f"Gerando fala em {language}")
+    # Voicebox's TADA backend passes language as metadata but the current
+    # upstream model.generate API itself receives prompt + text only.
+    stage(f"Gerando fala ({language})")
     with torch.inference_mode():
         result = model.generate(prompt=prompt, text=text)
 
     if not result.audio or result.audio[0] is None:
         raise RuntimeError("TADA não retornou áudio.")
-    audio = result.audio[0].detach().float().cpu().numpy().squeeze().astype(np.float32)
+    audio = result.audio[0].detach().cpu().numpy().squeeze().astype(np.float32)
     if audio.size == 0 or not np.isfinite(audio).all():
         raise RuntimeError("TADA retornou áudio vazio ou inválido.")
 
@@ -209,16 +230,12 @@ def synthesize(request: dict, profile: Path, model_path: Path,
     output_path.parent.mkdir(parents=True, exist_ok=True)
     sf.write(str(output_path), audio, 24000, subtype="PCM_16")
 
-    del model, prompt
+    del model, prompt, prompt_data
     if device == "cuda":
         torch.cuda.empty_cache()
-    return {
-        "status": "completed",
-        "output_path": str(output_path),
-        "sample_rate": 24000,
-        "language": language,
-        "reference_language": prompt_language,
-    }
+    return {"status": "completed", "output_path": str(output_path),
+            "sample_rate": 24000, "language": language,
+            "reference_language": reference_language}
 
 
 def main() -> None:
@@ -230,26 +247,16 @@ def main() -> None:
     operation = request.get("operation")
     try:
         if operation == "prepare_voice":
-            result = prepare_voice(
-                request, profile, codec_path,
-                normalize_language(str(request.get("reference_language", "en"))),
-            )
+            result = prepare_voice(request, profile, codec_path)
         elif operation == "synthesize":
-            result = synthesize(
-                request, profile, model_path, codec_path, tokenizer_path
-            )
+            result = synthesize(request, profile, model_path, tokenizer_path)
         else:
             raise ValueError(f"Operação TADA desconhecida: {operation}")
         emit(result)
     except Exception as error:
-        emit({
-            "status": "error",
-            "operation": operation,
-            "stage": "worker",
-            "error_type": type(error).__name__,
-            "error": str(error),
-            "traceback": traceback.format_exc(),
-        })
+        emit({"status": "error", "operation": operation,
+              "error_type": type(error).__name__, "error": str(error),
+              "traceback": traceback.format_exc()})
         raise
 
 
