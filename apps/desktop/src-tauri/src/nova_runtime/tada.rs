@@ -289,6 +289,20 @@ for repo, target, patterns in jobs:
         {
             bail!("Os arquivos baixados do TADA não passaram na validação de integridade.");
         }
+        report("Validando os módulos de inferência e o alinhador multilíngue TADA")?;
+        let validation = r#"import runpy, sys
+worker = runpy.run_path(sys.argv[1])
+worker["install_dac_shim"]()
+from tada.modules.aligner import AlignerConfig
+from tada.modules.encoder import Encoder, EncoderOutput
+from tada.modules.tada import TadaConfig, TadaForCausalLM
+assert Encoder is not None and EncoderOutput is not None
+assert TadaConfig is not None and TadaForCausalLM is not None
+"#;
+        run_checked(
+            Command::new(&interpreter).args(["-c", validation, runner.to_str().unwrap_or_default()]),
+            "validação do runtime TADA", false,
+        )?;
         fs::write(runtime.join("manifest.json"), serde_json::to_vec_pretty(&serde_json::json!({
             "schemaVersion": "1.0",
             "engine": RUNTIME_ID,
