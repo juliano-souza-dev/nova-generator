@@ -131,7 +131,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
   }
 
   async function installTada() {
-    if (busy) return;
+    if (busy || !window.confirm("O TADA 3B baixa cerca de 9 GB de modelos, além das dependências Python. O download é local e pode ser retomado se for interrompido. Deseja continuar?")) return;
     setBusy(true); setError(""); setNotice("");
     try {
       await runTrackedTask("voice", "Instalar TADA 3B Multilingual", async report => {
