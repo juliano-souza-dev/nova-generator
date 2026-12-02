@@ -151,9 +151,8 @@ fn run_checked(command: &mut Command, label: &str, track_download: bool) -> Resu
         if let Some(status) = child.try_wait()? { break status; }
 
         if track_download {
-            let (runtime, model, codec, tokenizer) = paths()?;
-            let bytes = directory_size(&runtime) + directory_size(&model)
-                + directory_size(&codec) + directory_size(&tokenizer);
+            let (_, model, codec, tokenizer) = paths()?;
+            let bytes = directory_size(&model) + directory_size(&codec) + directory_size(&tokenizer);
             let elapsed = last_at.elapsed().as_secs_f64().max(0.001);
             let speed = (bytes.saturating_sub(last_bytes) as f64 / elapsed) as u64;
             // The TADA 3B weights + codec are approximately 9 GB. Keep the
