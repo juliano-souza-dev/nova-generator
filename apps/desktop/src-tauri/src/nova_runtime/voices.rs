@@ -866,7 +866,7 @@ pub(crate) fn config_for_consumers(root: &Path) -> Result<Value> {
     let available: Vec<Value> = registry.voices.iter().map(|voice| json!({
         "id": voice.id, "name": voice.name, "profile_path": voice.profile_path,
         "runtime_path": voice.runtime_path, "model_path": voice.model_path,
-        "runner": voice.runner, "python": voice.python, "model_id": voice.model_id, "instruct": voice.instruct
+        "runner": voice.runner, "python": voice.python, "model_id": voice.model_id, "reference_language": voice.reference_language, "instruct": voice.instruct
     })).collect();
     Ok(json!({ "default": registry.default_voice_id, "available": available }))
 }
