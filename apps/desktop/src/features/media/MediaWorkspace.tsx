@@ -64,7 +64,8 @@ export default function MediaWorkspace({projectId,projectName,onProjectUpdated}:
    for(const asset of mediaAssets){
     if(!asset.asset_id||assetIds.has(asset.asset_id))throw new Error("O pacote contém uma mídia sem identificador ou com identificador duplicado.");
     assetIds.add(asset.asset_id);
-    for(const caption of asset.subtitles?.captions??[]){
+    const captions="subtitles" in asset ? asset.subtitles?.captions??[] : [];
+    for(const caption of captions){
      if(!caption.id||!Number.isFinite(caption.start_ms)||!Number.isFinite(caption.end_ms)||caption.end_ms<=caption.start_ms)
       throw new Error("Há uma legenda com identificador ou intervalo de tempo inválido.");
      for(const word of caption.word_alignment??[]){
