@@ -50,12 +50,30 @@ export default function MediaWorkspace({projectId,projectName,onProjectUpdated}:
       language:cue.language??null,text:cue.text,word_alignment_engine:cue.wordAlignment??null,
       translation_pt:suggestion?.approved_pt??lineTranslation?.text??"",
       word_alignment:(cue.words??[]).map((word:any)=>({text:word.text,start_ms:word.startMs,end_ms:word.endMs})),
-      word_translations:Array.isArray(suggestion?.word_translations)?suggestion.word_translations:[],
-      semantic_units:Array.isArray(suggestion?.semantic_units)?suggestion.semantic_units:[]
+      word_translations:Array.isArray(suggestion?.word_translations)?suggestion.word_translations.map((word:any)=>({
+       word_id:word.word_id,order:word.order,leading:word.leading??"",
+       text:word.surface,start_ms:word.start_ms,end_ms:word.end_ms,
+       translation_pt:word.pt
+      })):[]
      };
     });
     return {...metadata,subtitles:{language:cues.find((cue:any)=>cue.language)?.language??null,captions}};
    })));
+   if(mediaAssets.length===0)throw new Error("Adicione ao menos uma mídia ao projeto antes de exportar.");
+   const assetIds=new Set<string>();
+   for(const asset of mediaAssets){
+    if(!asset.asset_id||assetIds.has(asset.asset_id))throw new Error("O pacote contém uma mídia sem identificador ou com identificador duplicado.");
+    assetIds.add(asset.asset_id);
+    const captions="subtitles" in asset ? asset.subtitles?.captions??[] : [];
+    for(const caption of captions){
+     if(!caption.id||!Number.isFinite(caption.start_ms)||!Number.isFinite(caption.end_ms)||caption.end_ms<=caption.start_ms)
+      throw new Error("Há uma legenda com identificador ou intervalo de tempo inválido.");
+     for(const word of caption.word_alignment??[]){
+      if(!Number.isFinite(word.start_ms)||!Number.isFinite(word.end_ms)||word.end_ms<=word.start_ms)
+       throw new Error("Há uma palavra com intervalo de sincronização inválido.");
+     }
+    }
+   }
    const payload={
     contract:"nova-generator-media-editor/1.0",version:1,
     project:{id:projectId,name:projectName},
@@ -96,7 +114,7 @@ export default function MediaWorkspace({projectId,projectName,onProjectUpdated}:
  function markEnd(){const current=videoRef.current?.currentTime;if(current!=null)setEnd(Math.max(current,start+.3));}
  function closeTrim(){videoRef.current?.pause();setTrimOpen(false);}
  return <section className="media-workspace">
-  <div className="media-section-heading"><div><span className="eyebrow">BIBLIOTECA DO PROJETO</span><h2>Mídias</h2><p>Importe arquivos locais ou baixe um vídeo para selecionar um trecho.</p></div><div className="media-heading-actions"><button className="secondary-button" onClick={()=>void exportMediaPackage()} disabled={busy||exporting||assets.length===0}><Download size={15}/>{exporting?"Exportando...":"Exportar JSON"}</button><button className="primary-button" onClick={()=>void importLocal()} disabled={busy}><FolderInput size={16}/> Importar mídias</button></div></div>
+  <div className="media-section-heading"><div><span className="eyebrow">BIBLIOTECA DO PROJETO</span><h2>Mídias</h2><p>Importe arquivos locais ou baixe um vídeo para selecionar um trecho.</p></div><div className="media-heading-actions"><button className="secondary-button" onClick={()=>void exportMediaPackage()} disabled={busy||exporting||assets.length===0} title="Exporta somente os dados do Editor de Mídia para importação no iHub"><Download size={15}/>{exporting?"Exportando...":"Exportar para o iHub"}</button><button className="primary-button" onClick={()=>void importLocal()} disabled={busy}><FolderInput size={16}/> Importar mídias</button></div></div>
   {error&&<div className="media-feedback error">{error}<button onClick={()=>setError("")}><X size={14}/></button></div>}
   {notice&&<div className="media-feedback success"><CheckCircle2 size={15}/>{notice}<button onClick={()=>setNotice("")}><X size={14}/></button></div>}
   <div className="media-youtube-panel">
