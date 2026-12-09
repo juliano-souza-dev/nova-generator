@@ -229,24 +229,59 @@ fn ensure_python_package(python: &str, module: &str, package: &str) -> Result<()
         .with_context(|| format!("Could not install missing Python package {package}"))
 }
 
+fn ytdlp_executable_name() -> &'static str {
+    if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" }
+}
+
+/// The yt-dlp executable inside a tools directory, if present.
+///
+/// `ensure_yt_dlp` used to return the containing directory itself, which made
+/// the backend try to execute a directory as yt-dlp. On Windows that fails
+/// with "Acesso negado (os error 5)". Callers always need the file, never
+/// the directory, so every return path below resolves to the executable.
+fn ytdlp_executable_in(directory: &Path) -> Option<PathBuf> {
+    let candidate = directory.join(ytdlp_executable_name());
+    if candidate.is_file() { Some(candidate) } else { None }
+}
+
+fn valid_ytdlp_executable(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    silent_command(path)
+        .arg("--version")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false)
+}
+
 fn ensure_yt_dlp(root: &Path) -> Result<PathBuf> {
-    let command = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
-    if let Some(found) = command_output(command, "path") {
+    let executable = ytdlp_executable_name();
+    if let Some(found) = command_output(executable, "path") {
         let path = PathBuf::from(found);
-        println!("yt-dlp is already available on PATH; keeping the existing installation.");
-        return Ok(path.parent().unwrap_or(Path::new(".")).to_path_buf());
+        if valid_ytdlp_executable(&path) {
+            println!("yt-dlp is already available on PATH; keeping the existing installation.");
+            return Ok(path);
+        }
+        println!("yt-dlp found on PATH did not pass validation; falling back to the Nova-managed copy.");
     }
     let directory = root.join("tools/yt-dlp");
-    let executable = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
     if let Some(existing) = find_existing_binary(&root.join("tools"), executable)? {
-        println!("yt-dlp already exists in the Nova tools directory; keeping the existing installation.");
-        return Ok(existing.parent().unwrap_or(Path::new(".")).to_path_buf());
+        if valid_ytdlp_executable(&existing) {
+            println!("yt-dlp already exists in the Nova tools directory; keeping the existing installation.");
+            return Ok(existing);
+        }
+        println!("Existing yt-dlp copy did not pass validation; downloading a fresh copy.");
+        let _ = fs::remove_file(&existing);
+    }
+    if let Some(target) = ytdlp_executable_in(&directory) {
+        if valid_ytdlp_executable(&target) {
+            println!("yt-dlp already exists; keeping the existing installation.");
+            return Ok(target);
+        }
+        let _ = fs::remove_file(&target);
     }
     let target = directory.join(executable);
-    if target.is_file() {
-        println!("yt-dlp already exists; keeping the existing installation.");
-        return Ok(directory);
-    }
     let url = if cfg!(windows) { YT_DLP_WINDOWS } else { YT_DLP_LINUX };
     download(url, &target)?;
     #[cfg(unix)]
@@ -254,7 +289,10 @@ fn ensure_yt_dlp(root: &Path) -> Result<PathBuf> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&target, fs::Permissions::from_mode(0o755))?;
     }
-    Ok(directory)
+    if !valid_ytdlp_executable(&target) {
+        bail!("O yt-dlp baixado não pôde ser executado. Verifique se o antivírus/Windows Defender não está bloqueando {} e tente novamente.", target.display());
+    }
+    Ok(target)
 }
 
 fn python_command(python: &str, args: &[&str]) -> Result<()> {
@@ -1056,5 +1094,14 @@ mod tests {
         for id in ["yt-dlp", "python", "faster-whisper", "pyav", "whisper-models"] {
             assert!(ids.contains(&id));
         }
+    }
+
+    #[test]
+    fn ytdlp_executable_in_returns_the_file_not_the_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(ytdlp_executable_in(dir.path()), None);
+        let exe = dir.path().join(ytdlp_executable_name());
+        fs::write(&exe, b"fake").unwrap();
+        assert_eq!(ytdlp_executable_in(dir.path()), Some(exe));
     }
 }

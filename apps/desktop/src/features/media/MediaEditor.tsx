@@ -1078,5 +1078,5 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
         </aside>
       </div>
     </section>
-  </div>{timingAdjusterOpen && src && <SubtitleTimingAdjuster title="Ajustar sincronização das legendas" videoUrl={src} durationMs={Math.max(duration, asset.durationMs ?? 0, ...cues.map(cue => cue.endMs), 1)} cues={cues.map(cue => ({id:cue.id,text:cue.text,translation:translations.find(item=>item.id===cue.id)?.text ?? "",startMs:cue.startMs,endMs:cue.endMs,words:cue.words ?? []}))} selectedCueId={selected} onCancel={() => setTimingAdjusterOpen(false)} onSave={persistAdjustedTimings}/></>;
+  </div>{timingAdjusterOpen && src && <SubtitleTimingAdjuster title="Ajustar sincronização das legendas" videoUrl={src} durationMs={Math.max(duration, asset.durationMs ?? 0, ...cues.map(cue => cue.endMs), 1)} cues={cues.map(cue => ({id:cue.id,text:cue.text,translation:translations.find(item=>item.id===cue.id)?.text ?? "",startMs:cue.startMs,endMs:cue.endMs,words:cue.words ?? []}))} selectedCueId={selected} onCancel={() => setTimingAdjusterOpen(false)} onSave={persistAdjustedTimings}/>}</>;
 }
