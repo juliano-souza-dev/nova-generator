@@ -291,6 +291,7 @@ fn runtime_info(root: &Path) -> Result<(PathBuf, PathBuf, PathBuf)> {
     if !runner.is_file() || fs::read_to_string(&runner).ok().as_deref() != Some(source) {
         fs::write(&runner, source).with_context(|| format!("Não foi possível atualizar o executor em {}", runner.display()))?;
     }
+    sync_text_normalization(&runner)?;
     Ok((python, runner, model))
 }
 
@@ -464,6 +465,70 @@ fn run_tada_worker(
     Ok(response)
 }
 
+
+fn sync_text_normalization(runner: &Path) -> Result<()> {
+    if let Some(directory) = runner.parent() {
+        let target = directory.join("text_normalization.py");
+        let source = include_str!("assets/shared/text_normalization.py");
+        if !target.is_file() || fs::read_to_string(&target).ok().as_deref() != Some(source) {
+            fs::write(&target, source)
+                .with_context(|| format!("Não foi possível atualizar {}", target.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Generic JSON-lines worker used by the optional Kokoro/Chatterbox engines:
+/// `python voice_runner.py <model-dir> <profile-dir>` with one request on stdin.
+fn run_simple_worker(python: &Path, runner: &Path, model: &Path, profile: &Path, request: Value, label: &str) -> Result<Value> {
+    let mut child = silent_command(python)
+        .arg(runner).arg(model).arg(profile)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().with_context(|| format!("Não foi possível iniciar o executor {label}"))?;
+    child.stdin.take().ok_or_else(|| anyhow!("Entrada do executor {label} indisponível"))?
+        .write_all(format!("{}\n", serde_json::to_string(&request)?).as_bytes())?;
+    let stdout_pipe = child.stdout.take().ok_or_else(|| anyhow!("Saída do executor {label} indisponível"))?;
+    let stderr_pipe = child.stderr.take().ok_or_else(|| anyhow!("Diagnóstico do executor {label} indisponível"))?;
+    let stdout_reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut std::io::BufReader::new(stdout_pipe), &mut bytes);
+        bytes
+    });
+    let stderr_reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut std::io::BufReader::new(stderr_pipe), &mut bytes);
+        bytes
+    });
+    let status = loop {
+        if super::dependency_queue::cancel_requested() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_reader.join();
+            let _ = stderr_reader.join();
+            bail!("Operação cancelada pelo usuário.");
+        }
+        if let Some(status) = child.try_wait()? { break status; }
+        thread::sleep(Duration::from_millis(250));
+    };
+    let stdout = String::from_utf8_lossy(&stdout_reader.join().unwrap_or_default()).into_owned();
+    let stderr = String::from_utf8_lossy(&stderr_reader.join().unwrap_or_default()).into_owned();
+    let (response, _) = parse_worker_response(&stdout).with_context(|| {
+        format!("O executor {label} não retornou JSON válido. Código: {status}.\nstdout: {}\nstderr: {}",
+            diagnostic_excerpt(&stdout, 5000), diagnostic_excerpt(&stderr, 5000))
+    })?;
+    if !status.success() || response.get("status").and_then(Value::as_str) != Some("completed") {
+        let error = response.get("error").and_then(Value::as_str).unwrap_or("O worker não informou a causa.");
+        let traceback = response.get("traceback").and_then(Value::as_str).unwrap_or("");
+        let mut detail = format!("Falha no executor {label}. Código: {status}.\nCausa: {error}");
+        if !traceback.trim().is_empty() {
+            detail.push_str("\n\nRastreamento Python:\n");
+            detail.push_str(&diagnostic_excerpt(traceback, 8000));
+        }
+        bail!("{detail}");
+    }
+    Ok(response)
+}
+
 pub fn list() -> Result<Value> {
     let root = root()?;
     // Refresh the installed worker whenever the voice library is opened.
@@ -472,11 +537,15 @@ pub fn list() -> Result<Value> {
     Ok(json!({ "default_voice_id": registry.default_voice_id, "voices": registry.voices }))
 }
 
-pub fn create_profile(name: &str, filename: &str, audio_base64: &str, reference_text: &str) -> Result<Value> {
+pub fn create_profile(name: &str, filename: &str, audio_base64: &str, reference_text: &str, reference_language: &str) -> Result<Value> {
     let name = name.trim();
     let reference_text = reference_text.trim();
     if name.is_empty() { bail!("Informe um nome para a voz."); }
     if reference_text.is_empty() { bail!("Informe a transcrição exata do áudio de referência."); }
+    let reference_language = reference_language.trim().to_ascii_lowercase();
+    if !["zh", "en", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"].contains(&reference_language.as_str()) {
+        bail!("Idioma de referência inválido para o Qwen3-TTS Base.");
+    }
     let extension = Path::new(filename).extension().and_then(|v| v.to_str()).unwrap_or("").to_ascii_lowercase();
     if !["mp3", "wav", "m4a", "flac", "ogg", "aac", "wma"].contains(&extension.as_str()) {
         bail!("Formato de áudio não suportado. Use MP3, WAV, M4A, FLAC, OGG, AAC ou WMA.");
@@ -556,7 +625,7 @@ pub fn create_profile(name: &str, filename: &str, audio_base64: &str, reference_
     }
     let voice = VoiceProfile {
         id: id.clone(), name: name.to_owned(), profile_path: profile.display().to_string(),
-        source_audio: source.display().to_string(), reference_text: reference_text.to_owned(), reference_language: "en".into(), instruct: String::new(),
+        source_audio: source.display().to_string(), reference_text: reference_text.to_owned(), reference_language, instruct: String::new(),
         duration_seconds: duration, created_at: now, model_id: MODEL_ID.to_owned(),
         runtime_path: root.join("runtimes/qwen3-tts-clone").display().to_string(),
         model_path: model.display().to_string(), runner: runner.display().to_string(), python: python.display().to_string(),
@@ -697,6 +766,7 @@ pub fn create_voice_design_profile(name: &str, instruct: &str) -> Result<Value> 
     let runner = runtime.join("voice_runner.py");
     let source = include_str!("assets/qwen3_tts/voice_runner.py");
     if !runner.is_file() || fs::read_to_string(&runner).ok().as_deref() != Some(source) { fs::write(&runner, source)?; }
+    sync_text_normalization(&runner)?;
     let model = root.join("models/qwen3-tts-voice-design/1.7B-VoiceDesign");
     if !python.is_file() {
         bail!("O executável Python do runtime Qwen3-TTS não foi encontrado: {}", python.display());
@@ -745,6 +815,126 @@ pub fn create_voice_design_profile(name: &str, instruct: &str) -> Result<Value> 
     Ok(serde_json::to_value(voice)?)
 }
 
+
+/// Kokoro preset voices offered in the Audio Studio (id, language code).
+pub const KOKORO_PRESET_VOICES: &[(&str, &str)] = &[
+    ("pf_dora", "pt-br"), ("pm_alex", "pt-br"), ("pm_santa", "pt-br"),
+    ("af_heart", "en-us"), ("af_bella", "en-us"), ("af_nicole", "en-us"),
+    ("af_sarah", "en-us"), ("am_adam", "en-us"), ("am_michael", "en-us"),
+    ("am_onyx", "en-us"), ("bf_emma", "en-gb"), ("bf_isabella", "en-gb"),
+    ("bm_george", "en-gb"), ("bm_lewis", "en-gb"),
+];
+
+pub fn create_kokoro_profile(name: &str, preset_voice: &str) -> Result<Value> {
+    let name = name.trim();
+    if name.is_empty() { bail!("Informe um nome para a voz."); }
+    let preset = preset_voice.trim();
+    let language = KOKORO_PRESET_VOICES.iter()
+        .find(|(id, _)| *id == preset)
+        .map(|(_, language)| *language)
+        .ok_or_else(|| anyhow!("Voz pronta do Kokoro desconhecida: {preset}"))?;
+    let root = root()?;
+    let (python, runner, model) = super::extra_engines::runtime_paths(super::extra_engines::KOKORO_ENGINE_ID)?;
+    let clock = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let slug = name.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>();
+    let slug = slug.split('-').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-");
+    let id = format!("{}-{}", if slug.is_empty() { "voice" } else { &slug }, clock.as_millis());
+    let profile = root.join("voices").join(&id);
+    fs::create_dir_all(&profile)?;
+    fs::write(profile.join("kokoro_preset.txt"), preset)?;
+    let voice = VoiceProfile {
+        id: id.clone(), name: name.to_owned(), profile_path: profile.display().to_string(),
+        source_audio: String::new(), reference_text: String::new(),
+        reference_language: language.to_owned(), instruct: preset.to_owned(),
+        duration_seconds: 0.0, created_at: clock.as_secs(),
+        model_id: super::extra_engines::KOKORO_MODEL_ID.to_owned(),
+        runtime_path: root.join("runtimes/kokoro-82m").display().to_string(),
+        model_path: model.display().to_string(), runner: runner.display().to_string(),
+        python: python.display().to_string(),
+    };
+    let mut registry = read_registry(&root)?;
+    registry.schema_version = "1.0".into();
+    if registry.default_voice_id.is_none() { registry.default_voice_id = Some(id); }
+    registry.voices.push(voice.clone());
+    write_registry(&root, &registry)?;
+    super::manager::refresh_application_configs(&root)?;
+    Ok(serde_json::to_value(voice)?)
+}
+
+pub fn create_chatterbox_profile(
+    name: &str, filename: &str, audio_base64: &str,
+    reference_text: &str, reference_language: &str,
+) -> Result<Value> {
+    let name = name.trim();
+    let reference_text = reference_text.trim();
+    let language = reference_language.trim().to_ascii_lowercase();
+    if name.is_empty() { bail!("Informe um nome para a voz."); }
+    if reference_text.is_empty() { bail!("Informe a transcrição exata do áudio de referência."); }
+    if !["ar", "da", "de", "el", "en", "es", "fi", "fr", "he", "hi", "it", "ja", "ko", "ms", "nl", "no", "pl", "pt", "ru", "sv", "sw", "tr", "zh"].contains(&language.as_str()) {
+        bail!("Idioma de referência inválido para o Chatterbox.");
+    }
+    let extension = Path::new(filename).extension().and_then(|v| v.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !["mp3", "wav", "m4a", "flac", "ogg", "aac", "wma"].contains(&extension.as_str()) {
+        bail!("Formato de áudio não suportado. Use MP3, WAV, M4A, FLAC, OGG, AAC ou WMA.");
+    }
+    let bytes = STANDARD.decode(audio_base64).context("O áudio enviado não está em Base64 válido")?;
+    if bytes.is_empty() || bytes.len() > 100 * 1024 * 1024 { bail!("O arquivo está vazio ou excede o limite de 100 MB."); }
+    if super::dependency_queue::cancel_requested() { bail!("Operação cancelada pelo usuário."); }
+    let root = root()?;
+    let (python, runner, model) = super::extra_engines::runtime_paths(super::extra_engines::CHATTERBOX_ENGINE_ID)?;
+    let ffmpeg = executable(&root, "ffmpeg")?;
+    let ffprobe = executable(&root, "ffprobe")?;
+    let clock = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let slug = name.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>();
+    let slug = slug.split('-').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-");
+    let id = format!("{}-{}", if slug.is_empty() { "voice" } else { &slug }, clock.as_millis());
+    let profile = root.join("voices").join(&id);
+    fs::create_dir_all(&profile)?;
+    let source = profile.join(format!("reference.{extension}"));
+    fs::write(&source, bytes)?;
+    let duration_output = silent_command(&ffprobe).args([
+        "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+    ]).arg(&source).output().context("Não foi possível analisar a duração do áudio")?;
+    if !duration_output.status.success() {
+        let _ = fs::remove_dir_all(&profile);
+        bail!("O arquivo enviado não contém um áudio válido.");
+    }
+    let duration: f64 = String::from_utf8_lossy(&duration_output.stdout).trim().parse()
+        .context("Não foi possível determinar a duração do áudio")?;
+    if !(5.0..=200.0).contains(&duration) {
+        let _ = fs::remove_dir_all(&profile);
+        bail!("O áudio precisa ter entre 5 e 200 segundos. Duração detectada: {:.1}s.", duration);
+    }
+    let normalized = profile.join("reference.wav");
+    let normalize = silent_command(&ffmpeg).args(["-y", "-i"]).arg(&source)
+        .args(["-vn", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le"])
+        .arg(&normalized).output().context("Não foi possível preparar o áudio de referência")?;
+    if !normalize.status.success() {
+        let _ = fs::remove_dir_all(&profile);
+        bail!("Falha ao converter o áudio: {}", String::from_utf8_lossy(&normalize.stderr).trim());
+    }
+    // Chatterbox clones zero-shot from the reference clip at synthesis time,
+    // so profile creation is metadata + normalized reference only.
+    let voice = VoiceProfile {
+        id: id.clone(), name: name.to_owned(), profile_path: profile.display().to_string(),
+        source_audio: source.display().to_string(), reference_text: reference_text.to_owned(),
+        reference_language: language, instruct: String::new(), duration_seconds: duration,
+        created_at: clock.as_secs(),
+        model_id: super::extra_engines::CHATTERBOX_MODEL_ID.to_owned(),
+        runtime_path: root.join("runtimes/chatterbox-pt-br").display().to_string(),
+        model_path: model.display().to_string(), runner: runner.display().to_string(),
+        python: python.display().to_string(),
+    };
+    let mut registry = read_registry(&root)?;
+    registry.schema_version = "1.0".into();
+    if registry.default_voice_id.is_none() { registry.default_voice_id = Some(id); }
+    registry.voices.push(voice.clone());
+    write_registry(&root, &registry)?;
+    super::manager::refresh_application_configs(&root)?;
+    Ok(serde_json::to_value(voice)?)
+}
+
 pub fn set_default(id: &str) -> Result<()> {
     let root = root()?;
     let mut registry = read_registry(&root)?;
@@ -755,7 +945,7 @@ pub fn set_default(id: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn preview(id: &str, title: &str, text: &str, language: &str, accent_instruction: &str, clone_conditioning: &str) -> Result<String> {
+pub fn preview(id: &str, title: &str, text: &str, language: &str, accent_instruction: &str, clone_conditioning: &str, seed: Option<i64>, accent_guidance: bool) -> Result<String> {
     let root = root()?;
     let registry = read_registry(&root)?;
     let voice = registry.voices.iter().find(|voice| voice.id == id)
@@ -768,6 +958,8 @@ pub fn preview(id: &str, title: &str, text: &str, language: &str, accent_instruc
     let output = library.join(format!("{item_id}.wav"));
     let is_design = voice.model_id == VOICE_DESIGN_MODEL_ID;
     let is_tada = voice.model_id == "HumeAI/tada-3b-ml";
+    let is_kokoro = voice.model_id == super::extra_engines::KOKORO_MODEL_ID;
+    let is_chatterbox = voice.model_id == super::extra_engines::CHATTERBOX_MODEL_ID;
     if is_tada && !super::tada::status()?.installed {
         bail!("Este perfil TADA foi preservado, mas o motor foi removido. Reinstale o TADA 3B em Audio Studio para gerar novos áudios com ele.");
     }
@@ -776,9 +968,39 @@ pub fn preview(id: &str, title: &str, text: &str, language: &str, accent_instruc
         "operation": "synthesize", "text": text, "language": language, "output_path": output,
         "voice_mode": if is_design { "voice_design" } else { "voice_clone" },
         "instruct": voice.instruct, "style_instruct": accent_instruction, "reference_audio": PathBuf::from(&voice.profile_path).join("reference.wav"),
-        "reference_text": voice.reference_text, "clone_conditioning": clone_conditioning
+        "reference_text": voice.reference_text, "clone_conditioning": clone_conditioning,
+        "seed": seed, "accent_guidance": accent_guidance, "normalize_text": true,
+        "max_chunk_chars": 260
     });
-    let result = if is_tada {
+    let result = if is_kokoro {
+        let (python, runner, model) = super::extra_engines::runtime_paths(super::extra_engines::KOKORO_ENGINE_ID)?;
+        // The preset voice fixes the pronunciation language (pt-BR/en-US/en-GB);
+        // an explicit UI language only overrides within the same family.
+        let kokoro_language = match language {
+            "Portuguese" => "pt-br",
+            "English" => if voice.reference_language == "en-gb" { "en-gb" } else { "en-us" },
+            _ => voice.reference_language.as_str(),
+        };
+        run_simple_worker(&python, &runner, &model, Path::new(&voice.profile_path), json!({
+            "operation": "synthesize", "text": text, "voice": voice.instruct,
+            "language": kokoro_language, "output_path": output, "normalize_text": true
+        }), "Kokoro-82M")?
+    } else if is_chatterbox {
+        let (python, runner, model) = super::extra_engines::runtime_paths(super::extra_engines::CHATTERBOX_ENGINE_ID)?;
+        let language_id = match language {
+            "Auto" => if voice.reference_language.is_empty() { "pt" } else { voice.reference_language.as_str() },
+            "English" => "en", "Portuguese" => "pt", "Spanish" => "es",
+            "French" => "fr", "German" => "de", "Italian" => "it",
+            "Japanese" => "ja", "Korean" => "ko", "Chinese" => "zh", "Russian" => "ru",
+            _ => bail!("Idioma não suportado pelo Chatterbox."),
+        };
+        run_simple_worker(&python, &runner, &model, Path::new(&voice.profile_path), json!({
+            "operation": "synthesize", "text": text, "language_id": language_id,
+            "reference_language": voice.reference_language,
+            "reference_audio": PathBuf::from(&voice.profile_path).join("reference.wav"),
+            "output_path": output, "seed": seed, "normalize_text": true
+        }), "Chatterbox pt-BR")?
+    } else if is_tada {
         let tada_runner = Path::new(&voice.runner);
         let tada_source = include_str!("assets/tada/voice_runner.py");
         if !tada_runner.is_file() || fs::read_to_string(tada_runner).ok().as_deref() != Some(tada_source) {
@@ -802,6 +1024,13 @@ pub fn preview(id: &str, title: &str, text: &str, language: &str, accent_instruc
             }),
         )?
     } else {
+        let qwen_source = include_str!("assets/qwen3_tts/voice_runner.py");
+        let qwen_runner = Path::new(&voice.runner);
+        if !qwen_runner.is_file() || fs::read_to_string(qwen_runner).ok().as_deref() != Some(qwen_source) {
+            fs::write(qwen_runner, qwen_source)
+                .with_context(|| format!("Não foi possível atualizar o executor Qwen em {}", qwen_runner.display()))?;
+        }
+        sync_text_normalization(qwen_runner)?;
         run_worker(Path::new(&voice.python), Path::new(&voice.runner), Path::new(&voice.model_path),
             Path::new(&voice.profile_path), request)?
     };
