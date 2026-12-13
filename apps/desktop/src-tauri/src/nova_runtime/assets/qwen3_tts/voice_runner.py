@@ -10,6 +10,13 @@ import soundfile as sf
 import torch
 from qwen_tts import Qwen3TTSModel
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from text_normalization import normalize_text
+except ImportError:  # Older installed runtimes may not have the shared module yet.
+    def normalize_text(text, language):
+        return text
+
 
 import logging
 import re
@@ -22,7 +29,7 @@ logger = logging.getLogger("nova.voicebox.qwen.chunked-tts")
 
 # Default chunk size in characters.  Can be overridden per-request via
 # the ``max_chunk_chars`` field on GenerationRequest.
-DEFAULT_MAX_CHUNK_CHARS = 800
+DEFAULT_MAX_CHUNK_CHARS = 260
 MAX_RUNAWAY_RETRIES = 2
 MIN_RUNAWAY_RETRY_CHARS = 100
 
@@ -407,16 +414,12 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
         crossfade_ms = int(request.get("crossfade_ms", 50))
         crossfade_ms = min(250, max(0, crossfade_ms))
 
-        # Native Auto must see the complete bilingual input in one model call.
-        # Splitting it into independently synthesized chunks can reset language
-        # detection and prosody at every boundary, defeating the code-switching test.
-        if language_name == "auto":
-            chunks = [(text, "auto")]
-        else:
-            chunks = [
-                (chunk, language_name)
-                for chunk in split_text_into_chunks(text, max_chunk_chars)
-            ]
+        if request.get("normalize_text", True):
+            text = normalize_text(text, language_name)
+        chunks = [
+            (chunk, language_name)
+            for chunk in split_text_into_chunks(text, max_chunk_chars)
+        ]
         if not chunks:
             raise ValueError("Não foi possível dividir o texto para síntese.")
 
@@ -437,7 +440,7 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
                     # complete text. Only add accent guidance when the user
                     # explicitly supplied it; do not bias the native Auto test.
                     generation_instruct = str(request.get("style_instruct") or "").strip()
-                    if not generation_instruct and chunk_language != "auto":
+                    if not generation_instruct and request.get("accent_guidance", True):
                         generation_instruct = automatic_accent_instruction(chunk_language)
                     combined_instruct = (
                         f"{design_prompt.rstrip('. ')}. {generation_instruct}"
@@ -452,13 +455,14 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
                     # Voicebox's Base backend forwards the optional instruct
                     # argument to generate_voice_clone. Preserve that contract
                     # and provide language-appropriate pronunciation guidance.
-                    # Match Voicebox's Qwen Base contract: language selection is
-                    # handled by the model's language parameter. Only forward
-                    # explicit user/profile instructions; injecting an automatic
-                    # accent prompt here can compete with the cloned speaker's
-                    # reference conditioning and degrade non-English diction.
+                    # Accent guidance for clones is opt-in via the UI toggle
+                    # (default on): PT-BR/EN pronunciation improves for most
+                    # references, and the A/B switch lets the user compare
+                    # against pure reference conditioning per generation.
                     profile_instruct = str(instruct or "").strip()
                     style_instruct = str(request.get("style_instruct") or "").strip()
+                    if not style_instruct and request.get("accent_guidance", True):
+                        style_instruct = automatic_accent_instruction(chunk_language)
                     instructions = [value for value in (profile_instruct, style_instruct) if value]
                     generation_instruct = " ".join(instructions)
                     wavs, chunk_sample_rate = model.generate_voice_clone(

@@ -130,7 +130,7 @@ pub fn set_nova_default_voice(voice_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn preview_nova_voice(voice_id: String, title: String, text: String, language: String, accent_instruction: String, clone_conditioning: String) -> Result<String, String> {
+pub fn preview_nova_voice(voice_id: String, title: String, text: String, language: String, accent_instruction: String, clone_conditioning: String, seed: Option<i64>, accent_guidance: Option<bool>) -> Result<String, String> {
     if text.trim().is_empty() { return Err("Digite um texto para gerar a prévia.".into()); }
     if text.chars().count() > 3000 { return Err("O texto da prévia deve ter no máximo 3.000 caracteres.".into()); }
     if !matches!(language.as_str(), "Auto" | "English" | "Portuguese" | "Spanish" | "French" | "German" | "Italian" | "Japanese" | "Korean" | "Chinese" | "Russian") {
@@ -147,6 +147,7 @@ pub fn preview_nova_voice(voice_id: String, title: String, text: String, languag
     }
     let result = nova_runtime::voices::preview(
         &voice_id, &title, text.trim(), &language, accent_instruction.trim(), &clone_conditioning,
+        seed, accent_guidance.unwrap_or(true),
     );
     let final_result = match result {
         Ok(path) => {
@@ -188,7 +189,7 @@ pub fn delete_nova_audio(id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn create_nova_voice_profile(name: String, filename: String, audio_base64: String, reference_text: String) -> Result<Value, String> {
+pub async fn create_nova_voice_profile(name: String, filename: String, audio_base64: String, reference_text: String, reference_language: Option<String>) -> Result<Value, String> {
     if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Já existe uma operação do ambiente em andamento.".into());
     }
@@ -198,7 +199,7 @@ pub async fn create_nova_voice_profile(name: String, filename: String, audio_bas
     }
 
     let result = tauri::async_runtime::spawn_blocking(move || {
-        match nova_runtime::voices::create_profile(&name, &filename, &audio_base64, &reference_text) {
+        match nova_runtime::voices::create_profile(&name, &filename, &audio_base64, &reference_text, reference_language.as_deref().unwrap_or("pt")) {
             Ok(profile) => {
                 if let Err(error) = nova_runtime::dependency_queue::mark_operation_completed("Perfil de voz clonado e salvo na biblioteca") {
                     let message = format!("O perfil foi salvo, mas não foi possível concluir o registro da operação: {error:#}");
@@ -369,6 +370,139 @@ pub fn uninstall_nova_tada() -> Result<(), String> {
 #[tauri::command]
 pub fn unload_nova_tada() -> Result<String, String> {
     nova_runtime::tada::unload().map_err(|error| format!("{error:#}"))
+}
+
+
+#[tauri::command]
+pub fn get_nova_extra_engine_status(engine_id: String) -> Result<nova_runtime::extra_engines::ExtraEngineStatus, String> {
+    nova_runtime::extra_engines::status(&engine_id).map_err(|error| format!("{error:#}"))
+}
+
+#[tauri::command]
+pub async fn install_nova_extra_engine(engine_id: String) -> Result<nova_runtime::extra_engines::ExtraEngineStatus, String> {
+    let queue = nova_runtime::dependency_queue::status().map_err(|error| format!("{error:#}"))?;
+    if matches!(queue.get("status").and_then(Value::as_str), Some("installing" | "queued" | "running" | "cancelling")) {
+        return Err("Já existe um processamento ativo no Central Processing.".into());
+    }
+    if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("Já existe uma operação do ambiente em andamento.".into());
+    }
+    let title = if engine_id == nova_runtime::extra_engines::KOKORO_ENGINE_ID {
+        "Instalar Kokoro-82M"
+    } else {
+        "Instalar Chatterbox pt-BR"
+    };
+    if let Err(error) = nova_runtime::dependency_queue::begin_tracked_operation("audio", title) {
+        DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+        return Err(format!("Não foi possível registrar o processamento: {error:#}"));
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        nova_runtime::extra_engines::install(&engine_id)
+    }).await;
+    DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+    match result {
+        Ok(Ok(status)) => Ok(status),
+        Ok(Err(error)) => Err(format!("{error:#}")),
+        Err(error) => {
+            let message = format!("A instalação do motor de voz foi interrompida: {error}");
+            let _ = nova_runtime::dependency_queue::set_failure(&message);
+            Err(message)
+        }
+    }
+}
+
+#[tauri::command]
+pub fn uninstall_nova_extra_engine(engine_id: String) -> Result<(), String> {
+    let queue = nova_runtime::dependency_queue::status().map_err(|error| format!("{error:#}"))?;
+    if matches!(queue.get("status").and_then(Value::as_str), Some("installing" | "queued" | "running" | "cancelling")) {
+        return Err("Não é possível remover o motor enquanto existe um processamento ativo.".into());
+    }
+    if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("Já existe uma operação do ambiente em andamento.".into());
+    }
+    let title = if engine_id == nova_runtime::extra_engines::KOKORO_ENGINE_ID {
+        "Remover Kokoro-82M"
+    } else {
+        "Remover Chatterbox pt-BR"
+    };
+    if let Err(error) = nova_runtime::dependency_queue::begin_tracked_operation("audio", title) {
+        DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+        return Err(format!("Não foi possível registrar a remoção: {error:#}"));
+    }
+    let result = nova_runtime::extra_engines::uninstall(&engine_id).map_err(|error| {
+        let message = format!("{error:#}");
+        let _ = nova_runtime::dependency_queue::set_failure(&message);
+        message
+    });
+    DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+    result
+}
+
+#[tauri::command]
+pub async fn create_nova_kokoro_voice_profile(name: String, preset_voice: String) -> Result<Value, String> {
+    if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("Já existe uma operação do ambiente em andamento.".into());
+    }
+    if let Err(error) = nova_runtime::dependency_queue::begin_tracked_operation("audio", "Criar voz pronta Kokoro") {
+        DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+        return Err(format!("Não foi possível registrar o processamento: {error:#}"));
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        match nova_runtime::voices::create_kokoro_profile(&name, &preset_voice) {
+            Ok(profile) => {
+                let _ = nova_runtime::dependency_queue::mark_operation_completed("Voz Kokoro salva na biblioteca");
+                Ok(profile)
+            }
+            Err(error) => {
+                let message = format!("{error:#}");
+                let _ = nova_runtime::dependency_queue::set_failure(&message);
+                Err(message)
+            }
+        }
+    }).await;
+    DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+    match result {
+        Ok(result) => result,
+        Err(error) => Err(format!("A tarefa de criação da voz Kokoro foi interrompida: {error}")),
+    }
+}
+
+#[tauri::command]
+pub async fn create_nova_chatterbox_voice_profile(
+    name: String, filename: String, audio_base64: String,
+    reference_text: String, reference_language: String,
+) -> Result<Value, String> {
+    if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("Já existe uma operação do ambiente em andamento.".into());
+    }
+    if let Err(error) = nova_runtime::dependency_queue::begin_tracked_operation("audio", "Clonar voz com Chatterbox pt-BR") {
+        DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+        return Err(format!("Não foi possível registrar o processamento: {error:#}"));
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        match nova_runtime::voices::create_chatterbox_profile(
+            &name, &filename, &audio_base64, &reference_text, &reference_language,
+        ) {
+            Ok(profile) => {
+                let _ = nova_runtime::dependency_queue::mark_operation_completed("Perfil Chatterbox salvo na biblioteca");
+                Ok(profile)
+            }
+            Err(error) => {
+                let message = format!("{error:#}");
+                if nova_runtime::dependency_queue::cancel_requested() {
+                    let _ = nova_runtime::dependency_queue::mark_cancelled();
+                } else {
+                    let _ = nova_runtime::dependency_queue::set_failure(&message);
+                }
+                Err(message)
+            }
+        }
+    }).await;
+    DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+    match result {
+        Ok(result) => result,
+        Err(error) => Err(format!("A tarefa de clonagem Chatterbox foi interrompida: {error}")),
+    }
 }
 
 #[tauri::command]

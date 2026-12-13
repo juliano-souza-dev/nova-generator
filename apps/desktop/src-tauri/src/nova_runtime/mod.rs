@@ -4,3 +4,4 @@ pub mod dependency_queue;
 pub mod manager;
 pub mod voices;
 pub mod tada;
+pub mod extra_engines;
