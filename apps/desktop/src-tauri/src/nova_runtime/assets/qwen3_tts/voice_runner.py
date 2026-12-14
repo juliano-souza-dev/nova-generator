@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     from text_normalization import normalize_text
 except ImportError:  # Older installed runtimes may not have the shared module yet.
-    def normalize_text(text, language):
+    def normalize_text(text, language, dictionary_path=None):
         return text
 
 
@@ -360,7 +360,7 @@ def automatic_accent_instruction(language_name: str) -> str:
     """Voicebox-style pronunciation guidance without adding runtime dependencies."""
     accents = {
         "english": "Use a natural General American English accent.",
-        "portuguese": "Use natural Brazilian Portuguese pronunciation.",
+        "portuguese": "Use natural Brazilian Portuguese pronunciation, with correct word stress, closed ê/ô vowels and nasal ão/ém endings; never apply English pronunciation to Portuguese words.",
         "spanish": "Use clear, neutral Latin American Spanish pronunciation.",
         "french": "Use standard metropolitan French pronunciation.",
         "german": "Use standard German pronunciation from Germany.",
@@ -496,7 +496,7 @@ def handle_request(model, profile_path: Path, request: dict, set_stage, device: 
         crossfade_ms = min(250, max(0, crossfade_ms))
 
         if request.get("normalize_text", True):
-            text = normalize_text(text, language_name)
+            text = normalize_text(text, language_name, request.get("pronunciation_dictionary"))
         chunks = [
             (chunk, language_name)
             for chunk in split_text_into_chunks(text, max_chunk_chars)

@@ -823,6 +823,36 @@ fn run_tada_worker(
 }
 
 
+
+/// User-editable PT-BR pronunciation dictionary (JSON: {"você": "vo-cê"}).
+/// Created with defaults documented on first use; runners merge it over the
+/// built-in entries in text_normalization.py. Empty value disables a rewrite.
+fn pronunciation_dictionary_path(root: &Path) -> PathBuf {
+    let path = root.join("pronunciation-dictionary.json");
+    if !path.is_file() {
+        let _ = fs::write(&path, "{\n  \"_como_usar\": \"Reescritas de pronúncia PT-BR: palavra -> forma falada (ex.: vo-cê). Valor vazio desativa uma reescrita padrão. Apague esta linha se quiser.\",\n  \"você\": \"vo-cê\"\n}\n");
+    }
+    path
+}
+
+/// Cheap PT vs EN guess for Auto mode, mirroring detect_pt_en in
+/// text_normalization.py. Prevents Chatterbox Auto from inheriting the
+/// reference-audio language (e.g. an English reference making Portuguese
+/// narration come out with English phonetics: "você" -> "VOCÁ").
+fn detect_text_language(text: &str) -> Option<&'static str> {
+    const PT: &[&str] = &["você","não","então","também","inglês","português","lição","pronúncia","atenção","questão","olha","vamos","agora","isso","essa","esse","para","com","uma","que","porque","quando","exemplo","palavra","frase","significa","quer","dizer"];
+    const EN: &[&str] = &["the","you","and","this","that","with","for","are","have","will","your","what","when","example","means","word","let","look","now","today","learn","english","sentence"];
+    let mut pt = 0i32;
+    let mut en = 0i32;
+    for word in text.to_lowercase().split(|c: char| !c.is_alphabetic() && c != '\'') {
+        if word.is_empty() { continue; }
+        if PT.contains(&word) { pt += 2; }
+        if EN.contains(&word) { en += 2; }
+        if word.chars().any(|c| "ãõçêôáéíóúà".contains(c)) { pt += 1; }
+    }
+    if pt > en { Some("pt") } else if en > pt { Some("en") } else { None }
+}
+
 fn sync_text_normalization(runner: &Path) -> Result<()> {
     if let Some(directory) = runner.parent() {
         let target = directory.join("text_normalization.py");
@@ -1352,6 +1382,7 @@ pub fn preview(id: &str, title: &str, text: &str, language: &str, accent_instruc
         "instruct": voice.instruct, "style_instruct": accent_instruction, "reference_audio": PathBuf::from(&voice.profile_path).join("reference.wav"),
         "reference_text": voice.reference_text, "clone_conditioning": clone_conditioning,
         "seed": seed, "accent_guidance": accent_guidance, "normalize_text": true,
+        "pronunciation_dictionary": pronunciation_dictionary_path(&root),
         "max_chunk_chars": 260
     });
     let result = if is_kokoro {
@@ -1365,12 +1396,16 @@ pub fn preview(id: &str, title: &str, text: &str, language: &str, accent_instruc
         };
         run_simple_worker(&python, &runner, &model, Path::new(&voice.profile_path), json!({
             "operation": "synthesize", "text": text, "voice": voice.instruct,
-            "language": kokoro_language, "output_path": output, "normalize_text": true
+            "language": kokoro_language, "output_path": output, "normalize_text": true,
+            "pronunciation_dictionary": pronunciation_dictionary_path(&root)
         }), "Kokoro-82M")?
     } else if is_chatterbox {
         let (python, runner, model) = super::extra_engines::runtime_paths(super::extra_engines::CHATTERBOX_ENGINE_ID)?;
         let language_id = match language {
-            "Auto" => if voice.reference_language.is_empty() { "pt" } else { voice.reference_language.as_str() },
+            // Auto follows the text, not the reference: Portuguese narration
+            // cloned from an English reference must still synthesize as PT.
+            "Auto" => detect_text_language(text)
+                .unwrap_or(if voice.reference_language.is_empty() { "pt" } else { voice.reference_language.as_str() }),
             "English" => "en", "Portuguese" => "pt", "Spanish" => "es",
             "French" => "fr", "German" => "de", "Italian" => "it",
             "Japanese" => "ja", "Korean" => "ko", "Chinese" => "zh", "Russian" => "ru",
@@ -1380,7 +1415,8 @@ pub fn preview(id: &str, title: &str, text: &str, language: &str, accent_instruc
             "operation": "synthesize", "text": text, "language_id": language_id,
             "reference_language": voice.reference_language,
             "reference_audio": PathBuf::from(&voice.profile_path).join("reference.wav"),
-            "output_path": output, "seed": seed, "normalize_text": true
+            "output_path": output, "seed": seed, "normalize_text": true,
+            "pronunciation_dictionary": pronunciation_dictionary_path(&root)
         }), "Chatterbox pt-BR")?
     } else if is_tada {
         let tada_runner = Path::new(&voice.runner);

@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     from text_normalization import normalize_text
 except ImportError:
-    def normalize_text(text, language):
+    def normalize_text(text, language, dictionary_path=None):
         return text
 
 MAX_CHUNK_CHARS = 260
@@ -118,7 +118,7 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
     exaggeration = float(request.get("exaggeration", 0.5))
     seed = request.get("seed")
     if request.get("normalize_text", True):
-        text = normalize_text(text, language_id)
+        text = normalize_text(text, language_id, request.get("pronunciation_dictionary"))
     chunks = split_sentences(text)
     generated, sample_rate = [], int(getattr(model, "sr", 24000))
     conditionals_ready = prepare_conditionals_cached(model, reference_audio, exaggeration)

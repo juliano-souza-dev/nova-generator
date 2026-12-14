@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     from text_normalization import normalize_text
 except ImportError:
-    def normalize_text(text, language):
+    def normalize_text(text, language, dictionary_path=None):
         return text
 
 # Kokoro voices work best with sentence-sized inputs.
@@ -59,7 +59,7 @@ def handle_request(kokoro, request: dict, set_stage) -> dict:
     speed = float(request.get("speed") or 1.0)
     speed = min(2.0, max(0.5, speed))
     if request.get("normalize_text", True):
-        text = normalize_text(text, language)
+        text = normalize_text(text, language, request.get("pronunciation_dictionary"))
     chunks = split_sentences(text)
     generated, sample_rate = [], None
     for index, chunk in enumerate(chunks):
