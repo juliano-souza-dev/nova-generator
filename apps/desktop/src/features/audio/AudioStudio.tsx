@@ -1,6 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+// Audio Studio — interface inspirada no Voicebox (https://github.com/jamiepine/voicebox,
+// MIT License): barra lateral de navegação, caixa de geração flutuante sobre o
+// histórico, grade de vozes com inspetor, catálogo de modelos com download
+// opt-in e configurações de geração. Layout e fluxos adaptados ao Nova
+// Generator, mantendo a paleta e os motores existentes. Ver THIRD_PARTY_NOTICES.md.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { ArrowLeft, AudioLines, Check, Download, LoaderCircle, Mic2, Play, RefreshCw, Sparkles, Trash2, Volume2, WandSparkles } from "lucide-react";
+import {
+  ArrowLeft, AudioLines, Box, Check, ChevronRight, CircleCheck, CircleX, Download,
+  History, LoaderCircle, Mic2, Play, Plus, RefreshCw, RotateCcw, Search, Settings,
+  SlidersHorizontal, Sparkles, Star, Trash2, Volume2, WandSparkles, X,
+} from "lucide-react";
 import { runTrackedTask } from "../tasks/TaskCenter";
 import "./AudioStudio.css";
 
@@ -10,6 +19,9 @@ type SavedAudio = { id: string; title: string; voice_id: string; voice_name: str
 type Snapshot = { voices: { default_voice_id?: string | null; voices?: Voice[] }; queue: Queue };
 type TadaStatus = { installed: boolean; runtimeReady: boolean; modelReady: boolean; codecReady: boolean; tokenizerReady: boolean; diskUsageBytes: number };
 type ExtraEngineStatus = { engineId: string; installed: boolean; runtimeReady: boolean; modelReady: boolean; diskUsageBytes: number };
+type Tab = "generate" | "voices" | "models" | "settings";
+type EngineId = "qwen-base" | "qwen-design" | "kokoro-82m" | "chatterbox-pt-br" | "tada-3b-ml";
+
 const kokoroPresets = [
   { id: "pf_dora", label: "Dora · pt-BR feminina" },
   { id: "pm_alex", label: "Alex · pt-BR masculina" },
@@ -26,26 +38,121 @@ const kokoroPresets = [
   { id: "bm_george", label: "George · inglês britânico masculina" },
   { id: "bm_lewis", label: "Lewis · inglês britânico masculina" },
 ];
+
 function engineLabel(modelId?: string) {
   if (!modelId) return "Qwen3-TTS Base";
-  if (modelId.includes("VoiceDesign")) return "Voice Design";
+  if (modelId.includes("VoiceDesign")) return "Qwen VoiceDesign";
   if (modelId.includes("tada-3b-ml")) return "TADA 3B Multilingual";
   if (modelId.includes("Kokoro-82M")) return "Kokoro-82M";
   if (modelId.includes("Chatterbox")) return "Chatterbox pt-BR";
   return "Qwen3-TTS Base";
 }
 
+function engineIdOf(modelId?: string): EngineId {
+  if (modelId?.includes("VoiceDesign")) return "qwen-design";
+  if (modelId?.includes("tada-3b-ml")) return "tada-3b-ml";
+  if (modelId?.includes("Kokoro-82M")) return "kokoro-82m";
+  if (modelId?.includes("Chatterbox")) return "chatterbox-pt-br";
+  return "qwen-base";
+}
+
 const languages = ["Auto", "English", "Portuguese", "Spanish", "French", "German", "Italian", "Japanese", "Korean", "Chinese", "Russian"];
+const languageLabel = (item: string) => item === "Auto" ? "Automático" : item;
+
+type EngineCatalogEntry = {
+  id: EngineId;
+  section: string;
+  name: string;
+  repo: string;
+  licence: string;
+  commercial: boolean;
+  description: string;
+  details: string[];
+  downloadLabel: string;
+  optional: boolean;
+};
+
+// Catálogo de modelos no padrão do Voicebox: seções por capacidade, status,
+// tamanho, licença e download opt-in com progresso.
+const engineCatalog: EngineCatalogEntry[] = [
+  {
+    id: "qwen-base", section: "Clonagem de voz", name: "Qwen3-TTS 1.7B Base",
+    repo: "Qwen/Qwen3-TTS-12Hz-1.7B-Base", licence: "Apache-2.0", commercial: true,
+    description: "Motor principal de clonagem a partir de áudio de referência, com guia automática de sotaque.",
+    details: ["Referência limpa de 15 a 30 segundos no idioma-alvo rende o melhor sotaque.", "Preparado na primeira utilização a partir de Configurações do Nova."],
+    downloadLabel: "Motor principal", optional: false,
+  },
+  {
+    id: "chatterbox-pt-br", section: "Clonagem de voz", name: "Chatterbox Multilingual pt-BR",
+    repo: "ResembleAI/Chatterbox-Multilingual-pt-br", licence: "MIT", commercial: true,
+    description: "Clonagem zero-shot com finetune dedicado ao português brasileiro.",
+    details: ["Referência no mesmo idioma do texto de saída rende o melhor sotaque.", "Ao clonar entre idiomas, o Nova reduz a transferência de sotaque da referência.", "Em CPU a geração é mais lenta; GPU é detectada automaticamente quando presente."],
+    downloadLabel: "Download opcional", optional: true,
+  },
+  {
+    id: "tada-3b-ml", section: "Clonagem de voz", name: "TADA 3B Multilingual",
+    repo: "HumeAI/tada-3b-ml", licence: "Llama 3.2 Community", commercial: false,
+    description: "Clonagem multilíngue de longa duração a partir de referência de áudio.",
+    details: ["Reserve cerca de 9 GB para os modelos, além das dependências Python.", "Execução em CPU FP32 exige aproximadamente 20 GB de RAM livre.", "O download pode exigir login no Hugging Face e aceite dos termos do modelo.", "Runtime isolado: ao terminar, o processo é encerrado e a RAM é liberada."],
+    downloadLabel: "~9 GB · opcional", optional: true,
+  },
+  {
+    id: "qwen-design", section: "Design de voz", name: "Qwen3-TTS VoiceDesign",
+    repo: "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign", licence: "Apache-2.0", commercial: true,
+    description: "Cria uma voz a partir de uma descrição em texto, sem áudio de referência.",
+    details: ["Descreva idade, timbre, sotaque e interpretação para melhores resultados."],
+    downloadLabel: "Motor principal", optional: false,
+  },
+  {
+    id: "kokoro-82m", section: "Vozes prontas", name: "Kokoro-82M",
+    repo: "hexgrad/Kokoro-82M", licence: "Apache-2.0", commercial: true,
+    description: "Vozes prontas leves com pronúncia consistente: pt-BR nativo (Dora, Alex, Santa) e inglês americano/britânico.",
+    details: ["Roda rápido em CPU e 100% offline depois do download.", "Ideal para narração de aulas: sotaque estável em português e inglês."],
+    downloadLabel: "~340 MB · opcional", optional: true,
+  },
+];
+
+const SETTINGS_KEY = "nova-audio-studio-settings";
+const FAVORITES_KEY = "nova-audio-studio-favorites";
+
+type StudioSettings = { language: string; seed: string; accentGuidance: boolean; cloneConditioning: "full_prompt" | "speaker_only"; autoPlay: boolean };
+const defaultSettings: StudioSettings = { language: "Portuguese", seed: "42", accentGuidance: true, cloneConditioning: "full_prompt", autoPlay: true };
+
+function loadSettings(): StudioSettings {
+  try { return { ...defaultSettings, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") }; }
+  catch { return defaultSettings; }
+}
+function loadFavorites(): string[] {
+  try { const parsed = JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? "[]"); return Array.isArray(parsed) ? parsed : []; }
+  catch { return []; }
+}
+
+function formatBytes(bytes: number) {
+  if (!bytes) return "0 B";
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(0)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
 
 export default function AudioStudio({ onBack }: { onBack: () => void }) {
+  const [tab, setTab] = useState<Tab>("generate");
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [tadaStatus, setTadaStatus] = useState<TadaStatus | null>(null);
   const [kokoroStatus, setKokoroStatus] = useState<ExtraEngineStatus | null>(null);
   const [chatterboxStatus, setChatterboxStatus] = useState<ExtraEngineStatus | null>(null);
+  const [queue, setQueue] = useState<Queue | null>(null);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [installingEngine, setInstallingEngine] = useState<EngineId | null>(null);
+  const [engineDetail, setEngineDetail] = useState<EngineCatalogEntry | null>(null);
   const [kokoroPreset, setKokoroPreset] = useState("pf_dora");
   const [cloneEngine, setCloneEngine] = useState<"qwen3-tts-base" | "tada-3b-ml" | "chatterbox-pt-br">("qwen3-tts-base");
   const [referenceLanguage, setReferenceLanguage] = useState("pt");
   const [audioLibrary, setAudioLibrary] = useState<SavedAudio[]>([]);
+  const [favorites, setFavorites] = useState<string[]>(loadFavorites);
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const [historySearch, setHistorySearch] = useState("");
+  const [voiceSearch, setVoiceSearch] = useState("");
+  const [voiceFilter, setVoiceFilter] = useState<"all" | EngineId>("all");
   const [audioTitle, setAudioTitle] = useState("");
   const [mode, setMode] = useState<"design" | "clone" | "preset">("design");
   const [name, setName] = useState("");
@@ -54,17 +161,20 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
   const [referenceText, setReferenceText] = useState("");
   const [transcribing, setTranscribing] = useState(false);
   const [selectedVoice, setSelectedVoice] = useState("");
-  const [language, setLanguage] = useState("Portuguese");
+  const [settings, setSettings] = useState<StudioSettings>(loadSettings);
+  const [language, setLanguage] = useState(settings.language);
   const [accentInstruction, setAccentInstruction] = useState("");
-  const [cloneConditioning, setCloneConditioning] = useState<"full_prompt" | "speaker_only">("full_prompt");
-  const [accentGuidance, setAccentGuidance] = useState(true);
-  const [seed, setSeed] = useState("42");
+  const [cloneConditioning, setCloneConditioning] = useState(settings.cloneConditioning);
+  const [accentGuidance, setAccentGuidance] = useState(settings.accentGuidance);
+  const [seed, setSeed] = useState(settings.seed);
   const [sampleText, setSampleText] = useState("Olá! É um prazer conhecer você. Sobre o que você gostaria de conversar hoje?");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [previewPath, setPreviewPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const previewRef = useRef<HTMLAudioElement | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -87,13 +197,35 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
 
   useEffect(() => { void refresh(); }, [refresh]);
 
+  // Fila de geração no padrão do Voicebox: chip de status com polling enquanto
+  // há trabalho ativo no Central Processing.
+  useEffect(() => {
+    let cancelled = false;
+    async function poll() {
+      try {
+        const status = await invoke<Queue>("nova_dependency_queue_status");
+        if (!cancelled) setQueue(status);
+      } catch { /* fila indisponível fora do Tauri */ }
+    }
+    void poll();
+    const timer = window.setInterval(poll, busy ? 1200 : 4000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [busy]);
+
+  useEffect(() => { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); }, [settings]);
+  useEffect(() => { localStorage.setItem(FAVORITES_KEY, JSON.stringify(favorites)); }, [favorites]);
+  useEffect(() => {
+    if (previewPath && settings.autoPlay) void previewRef.current?.play().catch(() => undefined);
+  }, [previewPath, settings.autoPlay]);
+
   async function waitForAudioQueue(report: (message: string, progress?: number | null, log?: string) => void, expectedTitle?: string) {
     let previousLogCount = 0;
     let waitingForStart = 0;
     while (true) {
-      const queue = await invoke<Queue>("nova_dependency_queue_status");
-      if (expectedTitle && queue.taskTitle !== expectedTitle) {
-        const state = queue.status ?? "idle";
+      const queueStatus = await invoke<Queue>("nova_dependency_queue_status");
+      setQueue(queueStatus);
+      if (expectedTitle && queueStatus.taskTitle !== expectedTitle) {
+        const state = queueStatus.status ?? "idle";
         if (["installing", "queued", "running", "cancelling"].includes(state)) {
           throw new Error("Outro processamento está ativo no Central Processing.");
         }
@@ -103,16 +235,16 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
         continue;
       }
       waitingForStart = 0;
-      const logs = queue.logs ?? [];
+      const logs = queueStatus.logs ?? [];
       for (const entry of logs.slice(previousLogCount)) {
-        if (entry.message?.trim()) report(queue.current || "Processando áudio...", queue.progress ?? null, `${entry.channel === "stderr" ? "ERRO" : "LOG"}: ${entry.message.trim()}`);
+        if (entry.message?.trim()) report(queueStatus.current || "Processando áudio...", queueStatus.progress ?? null, `${entry.channel === "stderr" ? "ERRO" : "LOG"}: ${entry.message.trim()}`);
       }
       previousLogCount = logs.length;
-      const status = queue.status ?? "idle";
-      report(queue.current || "Processando áudio...", queue.progress ?? null);
+      const status = queueStatus.status ?? "idle";
+      report(queueStatus.current || "Processando áudio...", queueStatus.progress ?? null);
       if (status === "completed") return;
       if (["error", "failed", "cancelled", "interrupted"].includes(status)) {
-        throw new Error(logs.slice(-6).map(entry => entry.message).filter(Boolean).join("\n") || queue.current || "O processamento de áudio não foi concluído.");
+        throw new Error(logs.slice(-6).map(entry => entry.message).filter(Boolean).join("\n") || queueStatus.current || "O processamento de áudio não foi concluído.");
       }
       await new Promise(resolve => window.setTimeout(resolve, 900));
     }
@@ -138,17 +270,13 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
       setError("O áudio excede o limite de 100 MB.");
       return;
     }
-
     setTranscribing(true);
     setNotice("Transcrevendo o áudio localmente. Na primeira utilização, o mecanismo de reconhecimento pode precisar ser preparado.");
     try {
       const transcript = await runTrackedTask("transcription", "Transcrever áudio de referência vocal", async report => {
         const audioBase64 = await fileToBase64(file);
         const [transcript] = await Promise.all([
-          invoke<string>("nova_transcribe_voice_reference", {
-            audioBase64,
-            filename: file.name,
-          }),
+          invoke<string>("nova_transcribe_voice_reference", { audioBase64, filename: file.name }),
           waitForAudioQueue(report, "Transcrever áudio de referência vocal"),
         ]);
         return transcript;
@@ -164,55 +292,46 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
     }
   }
 
-  async function installTada() {
-    if (busy || !window.confirm("O TADA 3B baixa cerca de 9 GB de modelos, além das dependências Python. O download é local e pode ser retomado se for interrompido. Deseja continuar?")) return;
-    setBusy(true); setError(""); setNotice("");
+  // --- Gerenciamento de motores (download opt-in, status, remoção) ---
+  function engineStatus(id: EngineId): { installed: boolean; diskUsageBytes: number } {
+    if (id === "tada-3b-ml") return { installed: !!tadaStatus?.installed, diskUsageBytes: tadaStatus?.diskUsageBytes ?? 0 };
+    if (id === "kokoro-82m") return { installed: !!kokoroStatus?.installed, diskUsageBytes: kokoroStatus?.diskUsageBytes ?? 0 };
+    if (id === "chatterbox-pt-br") return { installed: !!chatterboxStatus?.installed, diskUsageBytes: chatterboxStatus?.diskUsageBytes ?? 0 };
+    return { installed: true, diskUsageBytes: 0 };
+  }
+
+  async function installEngine(entry: EngineCatalogEntry) {
+    if (busy || !entry.optional) return;
+    const sizeNote = entry.id === "tada-3b-ml"
+      ? "cerca de 9 GB de modelos, além das dependências Python"
+      : entry.id === "kokoro-82m"
+        ? "cerca de 340 MB de modelo, além das dependências Python"
+        : "o modelo pt-BR e as dependências Python (PyTorch CPU)";
+    if (!window.confirm(`O ${entry.name} baixa ${sizeNote}. O download é local, opcional e pode ser retomado se for interrompido. Deseja continuar?`)) return;
+    setBusy(true); setError(""); setNotice(""); setInstallingEngine(entry.id);
+    const title = entry.id === "tada-3b-ml" ? "Instalar TADA 3B Multilingual" : `Instalar ${entry.name.split(" Multilingual")[0]}`;
     try {
-      await runTrackedTask("voice", "Instalar TADA 3B Multilingual", async report => {
-        const install = invoke<TadaStatus>("install_nova_tada");
-        await Promise.all([install, waitForAudioQueue(report, "Instalar TADA 3B Multilingual")]);
+      await runTrackedTask("voice", title, async report => {
+        const install = entry.id === "tada-3b-ml"
+          ? invoke<TadaStatus>("install_nova_tada")
+          : invoke<ExtraEngineStatus>("install_nova_extra_engine", { engineId: entry.id });
+        await Promise.all([install, waitForAudioQueue(report, title)]);
       });
       await refresh();
-      setNotice("TADA 3B Multilingual instalado e validado. O Qwen continua disponível.");
+      setNotice(`${entry.name} instalado e validado. Os demais motores continuam disponíveis.`);
     } catch (e) { setError(String(e)); await refresh(); }
-    finally { setBusy(false); }
+    finally { setBusy(false); setInstallingEngine(null); }
   }
 
-  async function uninstallTada() {
-    if (busy || !window.confirm("Remover o TADA 3B, o codec, o tokenizer e seu ambiente Python? Os perfis de voz, áudios e projetos serão preservados.")) return;
+  async function uninstallEngine(entry: EngineCatalogEntry) {
+    if (busy || !entry.optional) return;
+    if (!window.confirm(`Remover o ${entry.name} e seu ambiente Python? Os perfis de voz, áudios e projetos serão preservados.`)) return;
     setBusy(true); setError(""); setNotice("");
     try {
-      await invoke("uninstall_nova_tada");
+      if (entry.id === "tada-3b-ml") await invoke("uninstall_nova_tada");
+      else await invoke("uninstall_nova_extra_engine", { engineId: entry.id });
       await refresh();
-      setNotice("Recursos exclusivos do TADA removidos. Seus perfis e projetos foram preservados.");
-    } catch (e) { setError(String(e)); }
-    finally { setBusy(false); }
-  }
-
-  async function installExtraEngine(engineId: "kokoro-82m" | "chatterbox-pt-br") {
-    const label = engineId === "kokoro-82m" ? "Kokoro-82M" : "Chatterbox pt-BR";
-    const size = engineId === "kokoro-82m" ? "cerca de 340 MB de modelo, além das dependências Python" : "o modelo pt-BR e as dependências Python (PyTorch CPU)";
-    if (busy || !window.confirm(`O ${label} baixa ${size}. O download é local, opcional e pode ser retomado. Deseja continuar?`)) return;
-    setBusy(true); setError(""); setNotice("");
-    try {
-      await runTrackedTask("voice", `Instalar ${label}`, async report => {
-        const install = invoke<ExtraEngineStatus>("install_nova_extra_engine", { engineId });
-        await Promise.all([install, waitForAudioQueue(report, `Instalar ${label}`)]);
-      });
-      await refresh();
-      setNotice(`${label} instalado e validado. Os demais motores continuam disponíveis.`);
-    } catch (e) { setError(String(e)); await refresh(); }
-    finally { setBusy(false); }
-  }
-
-  async function uninstallExtraEngine(engineId: "kokoro-82m" | "chatterbox-pt-br") {
-    const label = engineId === "kokoro-82m" ? "Kokoro-82M" : "Chatterbox pt-BR";
-    if (busy || !window.confirm(`Remover o ${label} e seu ambiente Python? Os perfis de voz, áudios e projetos serão preservados.`)) return;
-    setBusy(true); setError(""); setNotice("");
-    try {
-      await invoke("uninstall_nova_extra_engine", { engineId });
-      await refresh();
-      setNotice(`Recursos exclusivos do ${label} removidos. Seus perfis e projetos foram preservados.`);
+      setNotice(`Recursos exclusivos do ${entry.name} removidos. Seus perfis e projetos foram preservados.`);
     } catch (e) { setError(String(e)); }
     finally { setBusy(false); }
   }
@@ -225,7 +344,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
       await runTrackedTask("voice", mode === "design" ? "Criar perfil Voice Design" : mode === "preset" ? "Criar voz pronta Kokoro" : "Clonar perfil de voz", async report => {
         let created: Voice;
         if (mode === "preset") {
-          if (!kokoroStatus?.installed) throw new Error("Instale o Kokoro-82M na seção de motores antes de criar uma voz pronta.");
+          if (!kokoroStatus?.installed) throw new Error("Instale o Kokoro-82M na aba Modelos antes de criar uma voz pronta.");
           report("Salvando a voz pronta Kokoro na biblioteca...");
           created = await invoke<Voice>("create_nova_kokoro_voice_profile", { name: name.trim(), presetVoice: kokoroPreset });
         } else if (mode === "design") {
@@ -239,13 +358,13 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
           report("Preparando a clonagem e salvando o perfil na biblioteca...");
           const audioBase64 = await fileToBase64(audio);
           if (cloneEngine === "tada-3b-ml") {
-            if (!tadaStatus?.installed) throw new Error("Instale o TADA 3B na seção de mecanismos antes de criar um perfil com esse motor.");
+            if (!tadaStatus?.installed) throw new Error("Instale o TADA 3B na aba Modelos antes de criar um perfil com esse motor.");
             created = await invoke<Voice>("create_nova_tada_voice_profile", {
               name: name.trim(), filename: audio.name, audioBase64,
               referenceText: referenceText.trim(), referenceLanguage,
             });
           } else if (cloneEngine === "chatterbox-pt-br") {
-            if (!chatterboxStatus?.installed) throw new Error("Instale o Chatterbox pt-BR na seção de motores antes de criar um perfil com esse motor.");
+            if (!chatterboxStatus?.installed) throw new Error("Instale o Chatterbox pt-BR na aba Modelos antes de criar um perfil com esse motor.");
             created = await invoke<Voice>("create_nova_chatterbox_voice_profile", {
               name: name.trim(), filename: audio.name, audioBase64,
               referenceText: referenceText.trim(), referenceLanguage,
@@ -268,22 +387,45 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
     finally { setPreparing(false); setBusy(false); }
   }
 
-  async function generatePreview() {
-    if (!selectedVoice || !sampleText.trim() || busy) return;
+  async function generate(overrides?: { voiceId?: string; text?: string; language?: string; seed?: string; title?: string }) {
+    const voiceId = overrides?.voiceId ?? selectedVoice;
+    const text = (overrides?.text ?? sampleText).trim();
+    if (!voiceId || !text || busy) return;
     setBusy(true); setError(""); setNotice(""); setPreviewPath("");
     try {
       const path = await runTrackedTask("voice", "Gerar prévia de voz", async report => {
         report("Sintetizando áudio localmente...");
-        const output = await invoke<string>("preview_nova_voice", { voiceId: selectedVoice, title: audioTitle.trim(), text: sampleText.trim(), language, accentInstruction: accentInstruction.trim(), cloneConditioning: cloneConditioning, seed: seed.trim() === "" ? null : Number(seed), accentGuidance });
+        const seedValue = overrides?.seed ?? seed;
+        const output = await invoke<string>("preview_nova_voice", {
+          voiceId,
+          title: (overrides?.title ?? audioTitle).trim(),
+          text,
+          language: overrides?.language ?? language,
+          accentInstruction: accentInstruction.trim(),
+          cloneConditioning,
+          seed: seedValue.trim() === "" ? null : Number(seedValue),
+          accentGuidance,
+        });
         report("Áudio sintetizado e salvo.", 100);
         return output;
       });
       setPreviewPath(convertFileSrc(path));
-      setAudioTitle("");
+      if (!overrides) setAudioTitle("");
       await refresh();
-      setNotice("Áudio salvo permanentemente na biblioteca. Você já pode ouvir a produção.");
+      setNotice("Áudio salvo permanentemente no histórico.");
     } catch (e) { setError(String(e)); }
     finally { setBusy(false); }
+  }
+
+  // "Take" no padrão do Voicebox: regenera o mesmo texto/voz com seed nova.
+  async function newTake(item: SavedAudio) {
+    const takeSeed = String(Math.floor(Math.random() * 1_000_000));
+    setSelectedVoice(item.voice_id);
+    setSampleText(item.text);
+    setLanguage(item.language || "Auto");
+    setSeed(takeSeed);
+    setTab("generate");
+    await generate({ voiceId: item.voice_id, text: item.text, language: item.language || "Auto", seed: takeSeed, title: `${item.title} · take` });
   }
 
   async function renameAudio(item: SavedAudio) {
@@ -295,16 +437,12 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
 
   async function deleteAudio(item: SavedAudio) {
     if (!window.confirm(`Excluir definitivamente "${item.title}"? O perfil de voz será preservado.`)) return;
-    try { await invoke("delete_nova_audio", { id: item.id }); await refresh(); setNotice("Arquivo removido da biblioteca."); }
+    try { await invoke("delete_nova_audio", { id: item.id }); await refresh(); setNotice("Arquivo removido do histórico."); }
     catch (e) { setError(String(e)); }
   }
 
-  function formatAudioDate(timestamp: number) {
-    return new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" }).format(new Date(timestamp * 1000));
-  }
-
-  function formatAudioSize(bytes: number) {
-    return bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  function toggleFavorite(id: string) {
+    setFavorites(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]);
   }
 
   async function setDefault(id: string) {
@@ -320,123 +458,363 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
   const voices = snapshot?.voices.voices ?? [];
   const defaultVoice = snapshot?.voices.default_voice_id ?? "";
   const selectedVoiceProfile = voices.find(voice => voice.id === selectedVoice);
+  const selectedEngine = engineIdOf(selectedVoiceProfile?.model_id);
+  const queueActive = ["installing", "queued", "running", "cancelling"].includes(queue?.status ?? "");
+  const totalDisk = (tadaStatus?.diskUsageBytes ?? 0) + (kokoroStatus?.diskUsageBytes ?? 0) + (chatterboxStatus?.diskUsageBytes ?? 0);
 
   useEffect(() => {
-    if (selectedVoiceProfile?.model_id?.includes("tada-3b-ml") && language !== "Auto") {
-      setLanguage("Auto");
-    }
+    if (selectedVoiceProfile?.model_id?.includes("tada-3b-ml") && language !== "Auto") setLanguage("Auto");
   }, [selectedVoiceProfile?.model_id, language]);
 
-  return <div className="audio-studio-shell">
-    <header className="audio-studio-header">
-      <div><button className="audio-studio-back" onClick={onBack}><ArrowLeft size={16}/> Voltar aos projetos</button><div className="eyebrow">NOVA GENERATOR · ÁUDIO</div><h1>Audio Studio</h1><p>Crie, teste e organize vozes sem precisar abrir um projeto.</p></div>
-      <button className="audio-studio-refresh" onClick={() => void refresh()} title="Atualizar biblioteca"><RefreshCw size={16}/></button>
-    </header>
+  const visibleHistory = useMemo(() => audioLibrary.filter(item => {
+    if (onlyFavorites && !favorites.includes(item.id)) return false;
+    const query = historySearch.trim().toLowerCase();
+    return !query || item.title.toLowerCase().includes(query) || item.text.toLowerCase().includes(query) || item.voice_name.toLowerCase().includes(query);
+  }), [audioLibrary, favorites, onlyFavorites, historySearch]);
 
-    {error && <div className="audio-studio-alert error">{error}</div>}
-    {notice && <div className="audio-studio-alert success">{notice}</div>}
+  const visibleVoices = useMemo(() => voices.filter(voice => {
+    if (voiceFilter !== "all" && engineIdOf(voice.model_id) !== voiceFilter) return false;
+    const query = voiceSearch.trim().toLowerCase();
+    return !query || voice.name.toLowerCase().includes(query) || engineLabel(voice.model_id).toLowerCase().includes(query);
+  }), [voices, voiceFilter, voiceSearch]);
 
+  const modelSections = useMemo(() => {
+    const sections = new Map<string, EngineCatalogEntry[]>();
+    for (const entry of engineCatalog) sections.set(entry.section, [...(sections.get(entry.section) ?? []), entry]);
+    return [...sections.entries()];
+  }, []);
 
-    <section className="audio-studio-panel">
-      <div className="audio-studio-section-title"><div className="audio-studio-icon"><AudioLines size={18}/></div><div><span className="eyebrow">MOTORES DE VOZ</span><h2>TADA 3B Multilingual</h2><p>Motor adicional de clonagem multilíngue, executado localmente. Não substitui o Qwen e não é baixado automaticamente.</p></div></div>
-      <div className="audio-studio-fields">
-        <span className="audio-studio-char-count">
-          {tadaStatus?.installed
-            ? "Instalado · " + (tadaStatus.diskUsageBytes / 1024 / 1024 / 1024).toFixed(2) + " GB ocupados"
-            : "Não instalado · download opcional"}
-        </span>
-        <span className="audio-studio-char-count">Modelo: HumeAI/tada-3b-ml · Codec: HumeAI/tada-codec · Tokenizer independente. Reserve cerca de 9 GB para os modelos, além das dependências.</span>
-        <span className="audio-studio-char-count">A execução em CPU usa FP32 e exige aproximadamente 20 GB de RAM livre. Se não houver memória suficiente, o Nova bloqueará a geração com um aviso, sem comprometer o restante do sistema.</span>
-        <span className="audio-studio-char-count">Os pesos seguem a Llama 3.2 Community License. O download pode exigir que você entre no Hugging Face e aceite os termos do modelo antes da instalação.</span>
+  function formatAudioDate(timestamp: number) {
+    return new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" }).format(new Date(timestamp * 1000));
+  }
+
+  const navItems: Array<{ id: Tab; label: string; icon: typeof Volume2; badge?: number }> = [
+    { id: "generate", label: "Gerar", icon: Volume2 },
+    { id: "voices", label: "Vozes", icon: Mic2, badge: voices.length },
+    { id: "models", label: "Modelos", icon: Box },
+    { id: "settings", label: "Configurações", icon: Settings },
+  ];
+
+  return <div className="vs-shell">
+    <aside className="vs-sidebar">
+      <button className="vs-back" onClick={onBack}><ArrowLeft size={15}/> <span>Projetos</span></button>
+      <div className="vs-brand"><div className="vs-brand-mark"><AudioLines size={17}/></div><div><strong>Audio Studio</strong><small>NOVA GENERATOR</small></div></div>
+      <nav className="vs-nav">
+        {navItems.map(item => {
+          const Icon = item.icon;
+          return <button key={item.id} className={tab === item.id ? "active" : ""} onClick={() => setTab(item.id)}>
+            <Icon size={16}/><span>{item.label}</span>
+            {item.badge !== undefined && item.badge > 0 && <b>{item.badge}</b>}
+          </button>;
+        })}
+      </nav>
+      <div className="vs-sidebar-foot">
+        <span className="vs-local"><i/> 100% local</span>
+        <span>{formatBytes(totalDisk)} em motores opcionais</span>
       </div>
-      <div className="audio-studio-mode">
-        {!tadaStatus?.installed && <button className="active" onClick={() => void installTada()} disabled={busy}><Download size={15}/>{busy ? "Processando..." : "Baixar e instalar TADA"}</button>}
-        {(tadaStatus?.installed || (tadaStatus?.diskUsageBytes ?? 0) > 0) && <button onClick={() => void uninstallTada()} disabled={busy}><Trash2 size={15}/> Remover recursos e liberar espaço</button>}
-        <button onClick={() => void refresh()} disabled={busy}><RefreshCw size={15}/> Verificar instalação</button>
-      </div>
-      <span className="audio-studio-char-count">O runtime é isolado do Qwen. Ao terminar uma geração, o processo TADA é encerrado e a memória RAM é liberada automaticamente. A remoção apaga somente os recursos exclusivos do TADA.</span>
-    </section>
+    </aside>
 
+    <main className="vs-main">
+      <header className="vs-header">
+        <div>
+          <h1>{tab === "generate" ? "Gerar fala" : tab === "voices" ? "Vozes" : tab === "models" ? "Modelos" : "Configurações"}</h1>
+          <p>{tab === "generate" ? "Escreva, escolha a voz e gere. Cada geração entra no histórico." : tab === "voices" ? "Perfis de voz reutilizáveis nos projetos do Nova." : tab === "models" ? "Baixe e gerencie os motores de voz. Nada é baixado sem você pedir." : "Padrões de geração e armazenamento do Audio Studio."}</p>
+        </div>
+        <div className="vs-header-actions">
+          {(queueActive || busy) && <button className="vs-queue-chip" onClick={() => setQueueOpen(open => !open)}>
+            <LoaderCircle size={13} className="vs-spin"/>
+            {queue?.taskTitle || "Processando"}{queue?.progress != null ? ` · ${Math.round(queue.progress)}%` : ""}
+          </button>}
+          <button className="vs-icon-button" onClick={() => void refresh()} title="Atualizar"><RefreshCw size={15}/></button>
+        </div>
+      </header>
 
-    <section className="audio-studio-panel">
-      <div className="audio-studio-section-title"><div className="audio-studio-icon"><AudioLines size={18}/></div><div><span className="eyebrow">MOTORES DE VOZ</span><h2>Kokoro-82M · vozes prontas</h2><p>Vozes prontas leves com pronúncia consistente, incluindo pt-BR nativo (Dora, Alex, Santa) e inglês americano/britânico. Roda em CPU, sem clonagem, e não substitui os demais motores.</p></div></div>
-      <div className="audio-studio-fields">
-        <span className="audio-studio-char-count">{kokoroStatus?.installed ? "Instalado · " + (kokoroStatus.diskUsageBytes / 1024 / 1024).toFixed(0) + " MB ocupados" : "Não instalado · download opcional de ~340 MB"}</span>
-        <span className="audio-studio-char-count">Ideal para narração de aulas: sotaque estável em português e inglês, geração rápida e 100% offline depois do download.</span>
-      </div>
-      <div className="audio-studio-mode">
-        {!kokoroStatus?.installed && <button className="active" onClick={() => void installExtraEngine("kokoro-82m")} disabled={busy}><Download size={15}/>{busy ? "Processando..." : "Baixar e instalar Kokoro"}</button>}
-        {(kokoroStatus?.installed || (kokoroStatus?.diskUsageBytes ?? 0) > 0) && <button onClick={() => void uninstallExtraEngine("kokoro-82m")} disabled={busy}><Trash2 size={15}/> Remover recursos e liberar espaço</button>}
-        <button onClick={() => void refresh()} disabled={busy}><RefreshCw size={15}/> Verificar instalação</button>
-      </div>
-    </section>
+      {queueOpen && queue && <section className="vs-queue-panel">
+        <div className="vs-queue-head"><strong>{queue.taskTitle || "Fila de processamento"}</strong><span>{queue.status ?? "idle"}{queue.current ? ` · ${queue.current}` : ""}</span><button onClick={() => setQueueOpen(false)}><X size={14}/></button></div>
+        {queue.progress != null && <div className="vs-progress"><i style={{ width: `${Math.min(100, Math.max(0, queue.progress))}%` }}/></div>}
+        {!!queue.logs?.length && <div className="vs-queue-logs">{queue.logs.slice(-8).map((entry, index) => <p key={index}>{entry.channel === "stderr" ? "ERRO: " : ""}{entry.message}</p>)}</div>}
+      </section>}
 
-    <section className="audio-studio-panel">
-      <div className="audio-studio-section-title"><div className="audio-studio-icon"><AudioLines size={18}/></div><div><span className="eyebrow">MOTORES DE VOZ</span><h2>Chatterbox Multilingual pt-BR</h2><p>Clonagem zero-shot com finetune dedicado ao português brasileiro, ao lado do Qwen e do TADA. Instalação opcional e local; em CPU a geração é mais lenta.</p></div></div>
-      <div className="audio-studio-fields">
-        <span className="audio-studio-char-count">{chatterboxStatus?.installed ? "Instalado · " + (chatterboxStatus.diskUsageBytes / 1024 / 1024 / 1024).toFixed(2) + " GB ocupados" : "Não instalado · download opcional"}</span>
-        <span className="audio-studio-char-count">Para melhor sotaque, use referência no mesmo idioma do texto de saída. Ao clonar entre idiomas, o Nova reduz automaticamente a transferência de sotaque da referência.</span>
-      </div>
-      <div className="audio-studio-mode">
-        {!chatterboxStatus?.installed && <button className="active" onClick={() => void installExtraEngine("chatterbox-pt-br")} disabled={busy}><Download size={15}/>{busy ? "Processando..." : "Baixar e instalar Chatterbox"}</button>}
-        {(chatterboxStatus?.installed || (chatterboxStatus?.diskUsageBytes ?? 0) > 0) && <button onClick={() => void uninstallExtraEngine("chatterbox-pt-br")} disabled={busy}><Trash2 size={15}/> Remover recursos e liberar espaço</button>}
-        <button onClick={() => void refresh()} disabled={busy}><RefreshCw size={15}/> Verificar instalação</button>
-      </div>
-    </section>
+      {error && <div className="vs-alert error">{error}<button onClick={() => setError("")}><X size={13}/></button></div>}
+      {notice && <div className="vs-alert success">{notice}<button onClick={() => setNotice("")}><X size={13}/></button></div>}
 
-    <section className="audio-studio-panel">
-      <div className="audio-studio-section-title"><div className="audio-studio-icon"><WandSparkles size={18}/></div><div><span className="eyebrow">CRIAR VOZ</span><h2>Nova identidade vocal</h2><p>Gere uma voz a partir de uma descrição ou de uma gravação de referência.</p></div></div>
-      <div className="audio-studio-mode"><button className={mode === "design" ? "active" : ""} onClick={() => setMode("design")}><Sparkles size={15}/> Voice Design</button><button className={mode === "clone" ? "active" : ""} onClick={() => setMode("clone")}><Mic2 size={15}/> Clonar voz</button><button className={mode === "preset" ? "active" : ""} onClick={() => setMode("preset")}><Volume2 size={15}/> Voz pronta Kokoro</button></div>
-      <div className="audio-studio-fields">
-        <label htmlFor="audio-voice-name">Nome da voz</label><input id="audio-voice-name" value={name} onChange={e => setName(e.target.value)} placeholder="Ex.: Narrador americano"/>
-        {mode === "preset" ? <><label htmlFor="audio-kokoro-preset">Voz pronta</label><select id="audio-kokoro-preset" value={kokoroPreset} onChange={e => setKokoroPreset(e.target.value)}>{kokoroPresets.map(preset => <option key={preset.id} value={preset.id}>{preset.label}</option>)}</select><span className="audio-studio-char-count">{kokoroStatus?.installed ? "A voz pronta define o idioma de pronúncia (pt-BR, inglês americano ou britânico)." : "Instale o Kokoro-82M na seção de motores para usar vozes prontas."}</span></> : mode === "design" ? <><label htmlFor="audio-voice-instruction">Descrição vocal</label><textarea id="audio-voice-instruction" rows={4} value={instruction} onChange={e => setInstruction(e.target.value)} placeholder="Ex.: A warm, deep male voice in its mid-thirties, with a relaxed American accent, clear articulation and a calm, confident delivery."/></> : <>
-          <label htmlFor="audio-clone-engine">Motor de clonagem</label>
-          <select id="audio-clone-engine" value={cloneEngine} onChange={e => setCloneEngine(e.target.value as "qwen3-tts-base" | "tada-3b-ml" | "chatterbox-pt-br")}>
-            <option value="qwen3-tts-base">Qwen3-TTS Base</option>
-            <option value="tada-3b-ml" disabled={!tadaStatus?.installed}>TADA 3B Multilingual{tadaStatus?.installed ? "" : " · instalar primeiro"}</option>
-            <option value="chatterbox-pt-br" disabled={!chatterboxStatus?.installed}>Chatterbox pt-BR{chatterboxStatus?.installed ? "" : " · instalar primeiro"}</option>
-          </select>
-          {<>
-            <label htmlFor="audio-reference-language">Idioma do áudio de referência</label>
-            <select id="audio-reference-language" value={referenceLanguage} onChange={e => setReferenceLanguage(e.target.value)}>
-              <option value="pt">Português</option><option value="en">Inglês</option><option value="es">Espanhol</option><option value="fr">Francês</option><option value="de">Alemão</option><option value="it">Italiano</option><option value="ja">Japonês</option><option value="zh">Chinês</option><option value="ar">Árabe</option><option value="pl">Polonês</option>
+      {tab === "generate" && <>
+        <section className="vs-history">
+          <div className="vs-history-toolbar">
+            <span className="vs-history-title"><History size={14}/> Histórico <b>{audioLibrary.length}</b></span>
+            <label className="vs-search"><Search size={13}/><input value={historySearch} onChange={e => setHistorySearch(e.target.value)} placeholder="Buscar no histórico..."/></label>
+            <button className={onlyFavorites ? "vs-chip active" : "vs-chip"} onClick={() => setOnlyFavorites(value => !value)}><Star size={12}/> Favoritos</button>
+          </div>
+          {visibleHistory.length ? <div className="vs-history-list">{visibleHistory.map(item => <article className="vs-history-item" key={item.id}>
+            <div className="vs-history-icon"><AudioLines size={17}/></div>
+            <div className="vs-history-copy">
+              <strong>{item.title}</strong>
+              <span>{item.voice_name} · {languageLabel(item.language)} · {engineLabel(item.model_id)} · {formatAudioDate(item.created_at)} · {formatBytes(item.size_bytes)}</span>
+              <details><summary>Texto produzido</summary><p>{item.text}</p></details>
+            </div>
+            <div className="vs-history-actions">
+              <button title={favorites.includes(item.id) ? "Remover dos favoritos" : "Favoritar"} className={favorites.includes(item.id) ? "fav" : ""} onClick={() => toggleFavorite(item.id)}><Star size={14}/></button>
+              <button title="Novo take (mesmo texto, seed nova)" disabled={busy} onClick={() => void newTake(item)}><RotateCcw size={14}/></button>
+              <a href={convertFileSrc(item.path)} download={item.title.replace(/[^a-z0-9-_ ]/gi, "").trim().replace(/\s+/g, "-") + ".wav"} title="Baixar áudio"><Download size={14}/></a>
+              <button title="Renomear" onClick={() => void renameAudio(item)}>✎</button>
+              <button title="Excluir arquivo" onClick={() => void deleteAudio(item)}><Trash2 size={14}/></button>
+            </div>
+            <audio controls preload="none" src={convertFileSrc(item.path)}>Seu navegador não oferece suporte à reprodução de áudio.</audio>
+          </article>)}</div> : <div className="vs-empty">
+            <AudioLines size={22}/><strong>{audioLibrary.length ? "Nada encontrado" : "Nenhuma geração ainda"}</strong>
+            <span>{audioLibrary.length ? "Ajuste a busca ou o filtro de favoritos." : voices.length ? "Escreva um texto na caixa abaixo e gere a primeira fala." : "Crie um perfil na aba Vozes para começar a gerar."}</span>
+            {!voices.length && <button className="vs-primary" onClick={() => setTab("voices")}><Plus size={14}/> Criar voz</button>}
+          </div>}
+        </section>
+
+        <section className="vs-composer">
+          {previewPath && <div className="vs-preview">
+            <span><AudioLines size={15}/> Última geração</span>
+            <audio ref={previewRef} controls preload="metadata" src={previewPath} onError={() => { setPreviewPath(""); setError("O áudio foi sintetizado, mas o player não conseguiu abrir o arquivo."); }}>Seu navegador não oferece suporte à reprodução de áudio.</audio>
+          </div>}
+          <textarea
+            className="vs-composer-text"
+            rows={3}
+            maxLength={3000}
+            value={sampleText}
+            onChange={e => setSampleText(e.target.value)}
+            placeholder={selectedVoiceProfile ? `Digite o texto para ${selectedVoiceProfile.name} falar...` : "Selecione uma voz para gerar"}
+          />
+          <div className="vs-composer-row">
+            <select className="vs-composer-voice" value={selectedVoice} onChange={e => { setSelectedVoice(e.target.value); setPreviewPath(""); }} title="Perfil de voz">
+              <option value="">Selecione uma voz</option>
+              {voices.map(voice => <option value={voice.id} key={voice.id}>{voice.name} · {engineLabel(voice.model_id)}</option>)}
             </select>
-            <span className="audio-studio-char-count">Selecione o idioma falado na gravação. Referência limpa de 15 a 30 segundos no idioma-alvo melhora muito o sotaque; a transcrição precisa estar nesse mesmo idioma.</span>
-          </>}
-          <label htmlFor="audio-reference-file">Áudio de referência (10 a 200 segundos)</label><input id="audio-reference-file" type="file" accept=".mp3,.wav,.m4a,.flac,.ogg,.aac,.wma,audio/*" onChange={e => void handleReferenceAudioChange(e.target.files?.[0] ?? null)}/>{audio && <span className="audio-studio-char-count">Arquivo selecionado: {audio.name}</span>}<label htmlFor="audio-reference-text">Transcrição automática</label>{transcribing ? <div className="audio-studio-transcribing"><LoaderCircle size={16} className="audio-studio-spinner"/> Transcrevendo o áudio...</div> : <textarea id="audio-reference-text" rows={4} value={referenceText} onChange={e => setReferenceText(e.target.value)} placeholder="A transcrição aparecerá aqui após selecionar o áudio."/>}<span className="audio-studio-char-count">A transcrição é feita localmente. Você pode revisar e corrigir o texto antes de criar o perfil.</span></>}
+            <select value={language} onChange={e => setLanguage(e.target.value)} title="Idioma da fala">
+              {languages.map(item => <option key={item} value={item} disabled={selectedEngine === "tada-3b-ml" && item !== "Auto"}>{languageLabel(item)}</option>)}
+            </select>
+            <button className={advancedOpen ? "vs-chip active" : "vs-chip"} onClick={() => setAdvancedOpen(open => !open)}><SlidersHorizontal size={12}/> Opções</button>
+            <span className="vs-char-count">{sampleText.length}/3000</span>
+            <button className="vs-generate" onClick={() => void generate()} disabled={busy || !selectedVoice || !sampleText.trim()}>
+              {busy ? <LoaderCircle size={15} className="vs-spin"/> : <Play size={15}/>} {busy ? "Gerando..." : "Gerar"}
+            </button>
+          </div>
+          {advancedOpen && <div className="vs-composer-advanced">
+            <label>Nome da produção (opcional)<input value={audioTitle} onChange={e => setAudioTitle(e.target.value)} maxLength={120} placeholder="Ex.: Aula 01 — Apresentação"/></label>
+            <label>Seed (vazio = aleatória)<input inputMode="numeric" value={seed} onChange={e => setSeed(e.target.value.replace(/[^0-9-]/g, ""))} placeholder="42"/></label>
+            {(selectedEngine === "qwen-base" || selectedEngine === "qwen-design") && <>
+              <label>Sotaque ou pronúncia (opcional)<input value={accentInstruction} onChange={e => setAccentInstruction(e.target.value)} placeholder="Ex.: Speak English with a natural British accent."/></label>
+              <label>Guia automática de sotaque
+                <select value={accentGuidance ? "on" : "off"} onChange={e => setAccentGuidance(e.target.value === "on")}>
+                  <option value="on">Ligada — pt-BR / inglês americano conforme o idioma</option>
+                  <option value="off">Desligada — somente a referência/descrição</option>
+                </select>
+              </label>
+              {selectedEngine === "qwen-base" && <label>Condicionamento da voz (A/B)
+                <select value={cloneConditioning} onChange={e => setCloneConditioning(e.target.value as "full_prompt" | "speaker_only")}>
+                  <option value="full_prompt">A — Referência completa</option>
+                  <option value="speaker_only">B — Apenas identidade vocal</option>
+                </select>
+              </label>}
+            </>}
+            <p className="vs-hint">
+              {selectedEngine === "kokoro-82m" && "Voz pronta Kokoro: a pronúncia segue o idioma da voz. Números, moeda e abreviações são expandidos automaticamente."}
+              {selectedEngine === "chatterbox-pt-br" && "Chatterbox pt-BR: escolha o idioma de saída explicitamente; referência no mesmo idioma rende o melhor sotaque."}
+              {selectedEngine === "tada-3b-ml" && "TADA usa a referência como identidade vocal e detecta o idioma pelo texto (Automático)."}
+              {(selectedEngine === "qwen-base" || selectedEngine === "qwen-design") && "Idioma explícito rende sotaque mais consistente que Automático. Mesma seed + mesmo texto = mesma amostra."}
+            </p>
+          </div>}
+        </section>
+      </>}
+
+      {tab === "voices" && <div className="vs-voices-layout">
+        <section className="vs-voices-main">
+          <div className="vs-history-toolbar">
+            <label className="vs-search"><Search size={13}/><input value={voiceSearch} onChange={e => setVoiceSearch(e.target.value)} placeholder="Buscar vozes..."/></label>
+            <select className="vs-filter" value={voiceFilter} onChange={e => setVoiceFilter(e.target.value as "all" | EngineId)}>
+              <option value="all">Todos os motores</option>
+              {engineCatalog.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+            </select>
+          </div>
+          {visibleVoices.length ? <div className="vs-voice-grid">{visibleVoices.map(voice => <button
+            key={voice.id}
+            className={selectedVoice === voice.id ? "vs-voice-card active" : "vs-voice-card"}
+            onClick={() => setSelectedVoice(voice.id)}
+          >
+            <span className="vs-voice-avatar"><Volume2 size={17}/></span>
+            <strong>{voice.name}</strong>
+            <small>{engineLabel(voice.model_id)}{voice.duration_seconds ? ` · ${Math.round(voice.duration_seconds)}s de referência` : ""}</small>
+            {defaultVoice === voice.id && <span className="vs-default-badge"><Check size={11}/> Padrão</span>}
+          </button>)}</div> : <div className="vs-empty"><Mic2 size={22}/><strong>{voices.length ? "Nenhuma voz encontrada" : "Sua biblioteca está vazia"}</strong><span>{voices.length ? "Ajuste a busca ou o filtro de motor." : "Clone uma voz, descreva uma nova ou use uma voz pronta Kokoro no formulário ao lado."}</span></div>}
+
+          <section className="vs-panel">
+            <div className="vs-panel-title"><div className="vs-panel-icon"><WandSparkles size={17}/></div><div><h2>Nova voz</h2><p>Clone a partir de uma gravação, descreva uma voz ou use uma pronta.</p></div></div>
+            <div className="vs-mode-tabs">
+              <button className={mode === "clone" ? "active" : ""} onClick={() => setMode("clone")}><Mic2 size={14}/> Clonar</button>
+              <button className={mode === "design" ? "active" : ""} onClick={() => setMode("design")}><Sparkles size={14}/> Descrever</button>
+              <button className={mode === "preset" ? "active" : ""} onClick={() => setMode("preset")}><Volume2 size={14}/> Voz pronta</button>
+            </div>
+            <div className="vs-fields">
+              <label>Nome da voz<input value={name} onChange={e => setName(e.target.value)} placeholder="Ex.: Narrador americano"/></label>
+              {mode === "preset" ? <>
+                <label>Voz pronta Kokoro
+                  <select value={kokoroPreset} onChange={e => setKokoroPreset(e.target.value)}>{kokoroPresets.map(preset => <option key={preset.id} value={preset.id}>{preset.label}</option>)}</select>
+                </label>
+                <p className="vs-hint">{kokoroStatus?.installed ? "A voz pronta define o idioma de pronúncia (pt-BR, inglês americano ou britânico)." : "Instale o Kokoro-82M na aba Modelos para usar vozes prontas."}</p>
+              </> : mode === "design" ? <>
+                <label>Descrição vocal<textarea rows={4} value={instruction} onChange={e => setInstruction(e.target.value)} placeholder="Ex.: A warm, deep male voice in its mid-thirties, with a relaxed American accent, clear articulation and a calm, confident delivery."/></label>
+              </> : <>
+                <label>Motor de clonagem
+                  <select value={cloneEngine} onChange={e => setCloneEngine(e.target.value as "qwen3-tts-base" | "tada-3b-ml" | "chatterbox-pt-br")}>
+                    <option value="qwen3-tts-base">Qwen3-TTS Base</option>
+                    <option value="chatterbox-pt-br" disabled={!chatterboxStatus?.installed}>Chatterbox pt-BR{chatterboxStatus?.installed ? "" : " · instalar em Modelos"}</option>
+                    <option value="tada-3b-ml" disabled={!tadaStatus?.installed}>TADA 3B Multilingual{tadaStatus?.installed ? "" : " · instalar em Modelos"}</option>
+                  </select>
+                </label>
+                <label>Idioma do áudio de referência
+                  <select value={referenceLanguage} onChange={e => setReferenceLanguage(e.target.value)}>
+                    <option value="pt">Português</option><option value="en">Inglês</option><option value="es">Espanhol</option><option value="fr">Francês</option><option value="de">Alemão</option><option value="it">Italiano</option><option value="ja">Japonês</option><option value="zh">Chinês</option><option value="ar">Árabe</option><option value="pl">Polonês</option>
+                  </select>
+                </label>
+                <p className="vs-hint">Referência limpa de 15 a 30 segundos no idioma-alvo melhora muito o sotaque; a transcrição precisa estar nesse mesmo idioma.</p>
+                <label>Áudio de referência (10 a 200 segundos)<input type="file" accept=".mp3,.wav,.m4a,.flac,.ogg,.aac,.wma,audio/*" onChange={e => void handleReferenceAudioChange(e.target.files?.[0] ?? null)}/></label>
+                {audio && <p className="vs-hint">Arquivo selecionado: {audio.name}</p>}
+                <label>Transcrição automática
+                  {transcribing
+                    ? <span className="vs-transcribing"><LoaderCircle size={15} className="vs-spin"/> Transcrevendo o áudio...</span>
+                    : <textarea rows={4} value={referenceText} onChange={e => setReferenceText(e.target.value)} placeholder="A transcrição aparecerá aqui após selecionar o áudio."/>}
+                </label>
+                <p className="vs-hint">A transcrição é feita localmente. Revise e corrija o texto antes de criar o perfil.</p>
+              </>}
+            </div>
+            <button className="vs-primary" onClick={() => void createVoice()} disabled={busy || preparing || transcribing || !name.trim() || (mode === "clone" && (!audio || !referenceText.trim())) || (mode === "preset" && !kokoroStatus?.installed)}>
+              <WandSparkles size={15}/>{transcribing ? "Transcrevendo áudio..." : busy ? "Processando..." : preparing ? "Preparando voz..." : "Criar perfil de voz"}
+            </button>
+          </section>
+        </section>
+
+        <aside className="vs-inspector">
+          {selectedVoiceProfile ? <>
+            <div className="vs-inspector-avatar"><Volume2 size={22}/></div>
+            <h2>{selectedVoiceProfile.name}</h2>
+            <span className="vs-engine-badge">{engineLabel(selectedVoiceProfile.model_id)}</span>
+            <dl className="vs-inspector-meta">
+              <div><dt>Motor</dt><dd>{engineCatalog.find(entry => entry.id === selectedEngine)?.name}</dd></div>
+              {selectedVoiceProfile.duration_seconds ? <div><dt>Referência</dt><dd>{Math.round(selectedVoiceProfile.duration_seconds)}s de áudio</dd></div> : null}
+              <div><dt>Gerações</dt><dd>{audioLibrary.filter(item => item.voice_id === selectedVoiceProfile.id).length}</dd></div>
+              <div><dt>Status</dt><dd>{defaultVoice === selectedVoiceProfile.id ? "Voz padrão" : "Disponível"}</dd></div>
+            </dl>
+            <button className="vs-primary vs-inspector-action" onClick={() => setTab("generate")}><Play size={14}/> Gerar com esta voz</button>
+            {defaultVoice !== selectedVoiceProfile.id && <button className="vs-secondary vs-inspector-action" disabled={busy} onClick={() => void setDefault(selectedVoiceProfile.id)}>Definir como padrão</button>}
+          </> : <div className="vs-empty"><Mic2 size={22}/><strong>Nenhuma voz selecionada</strong><span>Crie ou selecione um perfil para ver os detalhes.</span></div>}
+        </aside>
+      </div>}
+
+      {tab === "models" && <section className="vs-models">
+        <div className="vs-storage-bar">
+          <div><span>Armazenamento dos motores opcionais</span><strong>{formatBytes(totalDisk)}</strong></div>
+          <button className="vs-chip" onClick={() => void refresh()} disabled={busy}><RefreshCw size={12}/> Verificar instalações</button>
+        </div>
+        {modelSections.map(([section, entries]) => <div className="vs-model-section" key={section}>
+          <h2>{section}</h2>
+          <div className="vs-model-list">
+            {entries.map(entry => {
+              const status = engineStatus(entry.id);
+              const downloading = installingEngine === entry.id && queueActive;
+              return <button key={entry.id} className="vs-model-row" onClick={() => setEngineDetail(entry)}>
+                <span className="vs-model-status">
+                  {downloading ? <LoaderCircle size={16} className="vs-spin"/>
+                    : status.installed ? <CircleCheck size={16} className="ok"/>
+                    : <Download size={16} className="pending"/>}
+                </span>
+                <span className="vs-model-copy">
+                  <span className="vs-model-name">{entry.name}<span className={entry.commercial ? "vs-licence" : "vs-licence warn"}>{entry.licence}</span></span>
+                  <small>{entry.description}</small>
+                  {downloading && <span className="vs-model-progress">
+                    <span className="vs-progress"><i style={{ width: `${Math.min(100, Math.max(2, queue?.progress ?? 2))}%` }}/></span>
+                    <small>{queue?.current || "Baixando..."}{queue?.progress != null ? ` · ${Math.round(queue.progress)}%` : ""}</small>
+                  </span>}
+                </span>
+                <span className="vs-model-side">
+                  {status.installed && entry.optional
+                    ? <small>{formatBytes(status.diskUsageBytes)}</small>
+                    : <small>{entry.downloadLabel}</small>}
+                  {status.installed && <span className="vs-installed-badge">Instalado</span>}
+                  <ChevronRight size={15}/>
+                </span>
+              </button>;
+            })}
+          </div>
+        </div>)}
+        <p className="vs-hint">Motores opcionais rodam em ambientes Python isolados e podem ser removidos sem afetar perfis, áudios ou projetos. O download pode ser retomado se for interrompido.</p>
+      </section>}
+
+      {tab === "settings" && <section className="vs-settings">
+        <div className="vs-panel">
+          <div className="vs-panel-title"><div className="vs-panel-icon"><SlidersHorizontal size={17}/></div><div><h2>Geração</h2><p>Padrões aplicados ao abrir o Audio Studio. Ficam salvos neste computador.</p></div></div>
+          <div className="vs-fields">
+            <label>Idioma padrão
+              <select value={settings.language} onChange={e => { setSettings(current => ({ ...current, language: e.target.value })); setLanguage(e.target.value); }}>
+                {languages.map(item => <option key={item} value={item}>{languageLabel(item)}</option>)}
+              </select>
+            </label>
+            <label>Seed padrão (vazio = aleatória)
+              <input inputMode="numeric" value={settings.seed} onChange={e => { const value = e.target.value.replace(/[^0-9-]/g, ""); setSettings(current => ({ ...current, seed: value })); setSeed(value); }} placeholder="42"/>
+            </label>
+            <label>Guia automática de sotaque (Qwen)
+              <select value={settings.accentGuidance ? "on" : "off"} onChange={e => { const value = e.target.value === "on"; setSettings(current => ({ ...current, accentGuidance: value })); setAccentGuidance(value); }}>
+                <option value="on">Ligada — pt-BR / inglês americano conforme o idioma</option>
+                <option value="off">Desligada</option>
+              </select>
+            </label>
+            <label>Condicionamento padrão da clonagem (Qwen)
+              <select value={settings.cloneConditioning} onChange={e => { const value = e.target.value as "full_prompt" | "speaker_only"; setSettings(current => ({ ...current, cloneConditioning: value })); setCloneConditioning(value); }}>
+                <option value="full_prompt">A — Referência completa</option>
+                <option value="speaker_only">B — Apenas identidade vocal</option>
+              </select>
+            </label>
+            <label>Reproduzir ao terminar de gerar
+              <select value={settings.autoPlay ? "on" : "off"} onChange={e => setSettings(current => ({ ...current, autoPlay: e.target.value === "on" }))}>
+                <option value="on">Sim, tocar automaticamente</option>
+                <option value="off">Não, aguardar o play</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div className="vs-panel">
+          <div className="vs-panel-title"><div className="vs-panel-icon"><Box size={17}/></div><div><h2>Armazenamento</h2><p>Espaço ocupado pelos motores opcionais instalados.</p></div></div>
+          <dl className="vs-storage-meta">
+            {engineCatalog.filter(entry => entry.optional).map(entry => <div key={entry.id}>
+              <dt>{entry.name}</dt>
+              <dd>{engineStatus(entry.id).installed ? formatBytes(engineStatus(entry.id).diskUsageBytes) : "Não instalado"}</dd>
+            </div>)}
+            <div><dt>Histórico de áudios</dt><dd>{audioLibrary.length} arquivos · {formatBytes(audioLibrary.reduce((sum, item) => sum + item.size_bytes, 0))}</dd></div>
+          </dl>
+          <button className="vs-secondary" onClick={() => setTab("models")}><Box size={14}/> Gerenciar modelos</button>
+        </div>
+      </section>}
+    </main>
+
+    {engineDetail && <div className="vs-modal-backdrop" onClick={() => setEngineDetail(null)}>
+      <div className="vs-modal" onClick={e => e.stopPropagation()}>
+        <div className="vs-modal-head">
+          <div><h2>{engineDetail.name}</h2><small>{engineDetail.repo}</small></div>
+          <button className="vs-icon-button" onClick={() => setEngineDetail(null)}><X size={15}/></button>
+        </div>
+        <div className="vs-modal-badges">
+          <span className={engineDetail.commercial ? "vs-licence" : "vs-licence warn"}>{engineDetail.licence}</span>
+          {engineStatus(engineDetail.id).installed
+            ? <span className="vs-installed-badge"><CircleCheck size={12}/> Instalado{engineDetail.optional ? ` · ${formatBytes(engineStatus(engineDetail.id).diskUsageBytes)}` : ""}</span>
+            : <span className="vs-pending-badge"><CircleX size={12}/> Não instalado</span>}
+          <span className="vs-licence">{engineDetail.downloadLabel}</span>
+        </div>
+        <p className="vs-modal-description">{engineDetail.description}</p>
+        <ul className="vs-modal-details">{engineDetail.details.map(detail => <li key={detail}>{detail}</li>)}</ul>
+        {installingEngine === engineDetail.id && queueActive && <div className="vs-model-progress">
+          <span className="vs-progress"><i style={{ width: `${Math.min(100, Math.max(2, queue?.progress ?? 2))}%` }}/></span>
+          <small>{queue?.current || "Baixando..."}{queue?.progress != null ? ` · ${Math.round(queue.progress)}%` : ""}</small>
+        </div>}
+        <div className="vs-modal-actions">
+          {engineDetail.optional && !engineStatus(engineDetail.id).installed && <button className="vs-primary" disabled={busy} onClick={() => void installEngine(engineDetail)}><Download size={14}/>{busy ? "Processando..." : "Baixar e instalar"}</button>}
+          {engineDetail.optional && (engineStatus(engineDetail.id).installed || engineStatus(engineDetail.id).diskUsageBytes > 0) && <button className="vs-danger" disabled={busy} onClick={() => void uninstallEngine(engineDetail)}><Trash2 size={14}/> Remover e liberar espaço</button>}
+          <button className="vs-secondary" disabled={busy} onClick={() => void refresh()}><RefreshCw size={14}/> Verificar</button>
+        </div>
       </div>
-      <button className="audio-studio-primary" onClick={() => void createVoice()} disabled={busy || preparing || transcribing || !name.trim() || (mode === "clone" && (!audio || !referenceText.trim())) || (mode === "preset" && !kokoroStatus?.installed)}><WandSparkles size={16}/>{transcribing ? "Transcrevendo áudio..." : busy ? "Processando..." : preparing ? "Preparando voz..." : "Criar perfil de voz"}</button>
-    </section>
-
-
-    <section className="audio-studio-panel">
-      <div className="audio-studio-section-title"><div className="audio-studio-icon"><Volume2 size={18}/></div><div><span className="eyebrow">GERAÇÃO DE FALA</span><h2>Testar uma voz</h2><p>Escolha um perfil, defina o idioma e gere uma amostra de áudio.</p></div></div>
-      <div className="audio-studio-fields audio-studio-preview-fields">
-        <label htmlFor="audio-selected-voice">Perfil de voz</label><select id="audio-selected-voice" value={selectedVoice} onChange={e => { setSelectedVoice(e.target.value); setPreviewPath(""); }}><option value="">Selecione uma voz</option>{voices.map(voice => <option value={voice.id} key={voice.id}>{voice.name}</option>)}</select>
-        <label htmlFor="audio-language">Idioma da fala</label><select id="audio-language" value={language} onChange={e => setLanguage(e.target.value)}>{languages.map(item => <option key={item} value={item} disabled={selectedVoiceProfile?.model_id?.includes("tada-3b-ml") && item !== "Auto"}>{item === "Auto" ? "Automático (detectar pelo texto)" : item}</option>)}</select>
-        {selectedVoiceProfile?.model_id?.includes("Kokoro-82M") ? <span className="audio-studio-char-count">Voz pronta Kokoro: a pronúncia segue o idioma da voz escolhida (pt-BR, inglês americano ou britânico). Números, moeda e abreviações são expandidos automaticamente antes da síntese.</span> : selectedVoiceProfile?.model_id?.includes("Chatterbox") ? <span className="audio-studio-char-count">Chatterbox pt-BR clona a partir da referência. Escolha o idioma de saída explicitamente; referência no mesmo idioma rende o melhor sotaque.</span> : selectedVoiceProfile?.model_id?.includes("tada-3b-ml") ? <span className="audio-studio-char-count">TADA 3B Multilingual usa a gravação de referência como identidade vocal. O idioma de saída é identificado pelo texto (deixe em Automático); instruções de sotaque e condicionamento A/B do Qwen não se aplicam.</span> : <><label htmlFor="audio-accent-instruction">Sotaque ou pronúncia (opcional)</label><input id="audio-accent-instruction" value={accentInstruction} onChange={e => setAccentInstruction(e.target.value)} placeholder="Ex.: Speak English with a natural British accent."/><label htmlFor="audio-accent-guidance">Guia automática de sotaque (teste A/B)</label><select id="audio-accent-guidance" value={accentGuidance ? "on" : "off"} onChange={e => setAccentGuidance(e.target.value === "on")}><option value="on">Ligada — português brasileiro / inglês americano conforme o idioma</option><option value="off">Desligada — somente a referência/descrição da voz</option></select>{!selectedVoiceProfile?.model_id?.includes("VoiceDesign") && <><label htmlFor="audio-clone-conditioning">Condicionamento da voz (teste A/B)</label><select id="audio-clone-conditioning" value={cloneConditioning} onChange={e => setCloneConditioning(e.target.value as "full_prompt" | "speaker_only")}><option value="full_prompt">A — Referência completa (atual)</option><option value="speaker_only">B — Apenas identidade vocal (Speaker-only)</option></select></>}<span className="audio-studio-char-count">Idioma explícito (Portuguese/English) rende sotaque mais consistente que Automático. A guia automática pode ser comparada com o mesmo texto e seed.</span></>}
-        <label htmlFor="audio-seed">Seed (reprodutibilidade)</label><input id="audio-seed" inputMode="numeric" value={seed} onChange={e => setSeed(e.target.value.replace(/[^0-9-]/g, ""))} placeholder="Vazio = aleatória"/><span className="audio-studio-char-count">Mesma seed + mesmo texto = mesma amostra, ideal para comparar motores e o A/B de sotaque.</span>
-        <label htmlFor="audio-output-title">Nome desta produção (opcional)</label><input id="audio-output-title" value={audioTitle} onChange={e => setAudioTitle(e.target.value)} maxLength={120} placeholder="Ex.: Aula 01 — Apresentação"/>
-        <label htmlFor="audio-sample-text">Texto para sintetizar</label><textarea id="audio-sample-text" rows={4} maxLength={3000} value={sampleText} onChange={e => setSampleText(e.target.value)} placeholder="Digite o texto que deseja transformar em fala."/><span className="audio-studio-char-count">{sampleText.length}/3000 caracteres</span>
-      </div>
-      <button className="audio-studio-primary" onClick={() => void generatePreview()} disabled={busy || !selectedVoice || !sampleText.trim()}><Play size={16}/>{busy ? "Gerando áudio..." : "Gerar áudio"}</button>
-      {previewPath && <div className="audio-studio-player"><div><AudioLines size={18}/><span>Prévia gerada</span></div><audio controls preload="metadata" src={previewPath} onError={() => { setPreviewPath(""); setError("O áudio foi sintetizado, mas o player não conseguiu abrir o arquivo. Verifique as permissões de acesso ao arquivo e gere a prévia novamente."); }}>Seu navegador não oferece suporte à reprodução de áudio.</audio></div>}
-      {!voices.length && <div className="audio-studio-empty"><AudioLines size={22}/><strong>Nenhuma voz disponível ainda</strong><span>Crie um perfil acima. Se as dependências não estiverem instaladas, prepare-as em Configurações.</span></div>}
-    </section>
-
-    <section className="audio-studio-panel">
-      <div className="audio-studio-section-title"><div className="audio-studio-icon"><AudioLines size={18}/></div><div><span className="eyebrow">PRODUÇÕES SALVAS</span><h2>Biblioteca de áudio</h2><p>Histórico permanente das gerações. Cada arquivo é independente do perfil vocal.</p></div><span className="audio-studio-count">{audioLibrary.length}</span></div>
-      {audioLibrary.length ? <div className="audio-studio-audio-list">{audioLibrary.map(item => <article className="audio-studio-audio-item" key={item.id}>
-        <div className="audio-studio-audio-icon"><AudioLines size={19}/></div>
-        <div className="audio-studio-audio-copy"><strong>{item.title}</strong><span>{item.voice_name} · {item.language} · {engineLabel(item.model_id)}</span><span>{formatAudioDate(item.created_at)} · WAV · {formatAudioSize(item.size_bytes)}</span><details><summary>Texto produzido</summary><p>{item.text}</p></details></div>
-        <div className="audio-studio-audio-actions"><a href={convertFileSrc(item.path)} download={item.title.replace(/[^a-z0-9-_ ]/gi, "").trim().replace(/\s+/g, "-") + ".wav"} title="Baixar áudio"><Download size={16}/></a><button title="Renomear" onClick={() => void renameAudio(item)}>✎</button><button title="Excluir arquivo" onClick={() => void deleteAudio(item)}><Trash2 size={15}/></button></div>
-        <audio controls preload="none" src={convertFileSrc(item.path)}>Seu navegador não oferece suporte à reprodução de áudio.</audio>
-      </article>)}</div> : <div className="audio-studio-empty"><AudioLines size={22}/><strong>Nenhuma produção salva</strong><span>Os áudios gerados serão armazenados aqui, mesmo depois de fechar o Audio Studio.</span></div>}
-    </section>
-
-    <section className="audio-studio-panel">
-      <div className="audio-studio-section-title"><div className="audio-studio-icon"><AudioLines size={18}/></div><div><span className="eyebrow">BIBLIOTECA</span><h2>Seus perfis de voz</h2><p>Vozes que podem ser reutilizadas nos projetos do Nova.</p></div><span className="audio-studio-count">{voices.length}</span></div>
-      {voices.length ? <div className="audio-studio-voice-list">{voices.map(voice => <article className="audio-studio-voice" key={voice.id}><div className="audio-studio-voice-icon"><Volume2 size={18}/></div><div className="audio-studio-voice-copy"><strong>{voice.name}</strong><span>{engineLabel(voice.model_id)}{voice.duration_seconds ? " · " + Math.round(voice.duration_seconds) + "s de referência" : ""}</span></div>{defaultVoice === voice.id ? <span className="audio-studio-default"><Check size={13}/> Padrão</span> : <button className="audio-studio-set-default" disabled={busy} onClick={() => void setDefault(voice.id)}>Definir como padrão</button>}</article>)}</div> : <div className="audio-studio-empty"><AudioLines size={22}/><strong>Sua biblioteca está vazia</strong><span>Os perfis criados ficarão disponíveis aqui.</span></div>}
-    </section>
+    </div>}
   </div>;
 }

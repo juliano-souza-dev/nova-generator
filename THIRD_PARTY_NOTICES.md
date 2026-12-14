@@ -12,3 +12,12 @@ The applicable MIT license notice is preserved in `LICENSE-Personal-voice`.
 - **Chatterbox Multilingual pt-BR** (`ResembleAI/Chatterbox-Multilingual-pt-br`)
   and the `chatterbox-tts` package by Resemble AI, MIT License. Weights are
   downloaded from Hugging Face only when the user installs the engine.
+
+## Voice studio interface (layout adapted)
+
+The Audio Studio interface layout and flows (sidebar navigation, floating
+generation composer over the history, voice grid with inspector, model
+catalog with opt-in downloads and generation settings) are adapted from
+[Voicebox](https://github.com/jamiepine/voicebox) by Jamie Pine, distributed
+under the MIT License. No Voicebox branding or assets are used; the visual
+identity remains Nova Generator's.
