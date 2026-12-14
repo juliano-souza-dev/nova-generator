@@ -595,15 +595,20 @@ pub fn create_profile(name: &str, filename: &str, audio_base64: &str, reference_
         }).unwrap_or(false)
     };
     if already_normalized {
-        fs::copy(&source, &normalized).context("Não foi possível preservar o WAV de referência")?;
+        // source já é o próprio reference.wav (upload WAV 24 kHz mono):
+        // copiar o arquivo sobre si mesmo falha no Windows (os error 32).
     } else {
         let _ = super::dependency_queue::report_operation_log("Convertendo áudio de referência para WAV mono a 24 kHz");
+        let convert_target = if source == normalized { profile.join("reference-convert.tmp.wav") } else { normalized.clone() };
         let normalize = silent_command(&ffmpeg).args(["-y", "-i"]).arg(&source)
             .args(["-vn", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le"])
-            .arg(&normalized).output().context("Não foi possível preparar o áudio de referência")?;
+            .arg(&convert_target).output().context("Não foi possível preparar o áudio de referência")?;
         if !normalize.status.success() {
             let _ = fs::remove_dir_all(&profile);
             bail!("Falha ao converter o áudio: {}", String::from_utf8_lossy(&normalize.stderr).trim());
+        }
+        if convert_target != normalized {
+            fs::rename(&convert_target, &normalized).context("Não foi possível preservar o WAV de referência")?;
         }
     }
     if super::dependency_queue::cancel_requested() { let _ = fs::remove_dir_all(&profile); bail!("Operação cancelada pelo usuário."); }
@@ -710,12 +715,19 @@ pub fn create_tada_profile(
     }
 
     let normalized = profile.join("reference.wav");
+    // Upload WAV: source e normalized são o mesmo arquivo; o ffmpeg não pode
+    // ler e escrever o mesmo caminho (Windows: os error 32). Converte para um
+    // temporário e renomeia por cima.
+    let convert_target = if source == normalized { profile.join("reference-convert.tmp.wav") } else { normalized.clone() };
     let normalize = silent_command(&ffmpeg).args(["-y", "-i"]).arg(&source)
         .args(["-vn", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le"])
-        .arg(&normalized).output().context("Não foi possível preparar o áudio de referência")?;
+        .arg(&convert_target).output().context("Não foi possível preparar o áudio de referência")?;
     if !normalize.status.success() {
         let _ = fs::remove_dir_all(&profile);
         bail!("Falha ao converter o áudio: {}", String::from_utf8_lossy(&normalize.stderr).trim());
+    }
+    if convert_target != normalized {
+        fs::rename(&convert_target, &normalized).context("Não foi possível preservar o WAV de referência")?;
     }
 
     let _ = super::dependency_queue::report_operation_log(&format!("Preparando prompt vocal TADA em {language}"));
@@ -907,12 +919,19 @@ pub fn create_chatterbox_profile(
         bail!("O áudio precisa ter entre 5 e 200 segundos. Duração detectada: {:.1}s.", duration);
     }
     let normalized = profile.join("reference.wav");
+    // Upload WAV: source e normalized são o mesmo arquivo; o ffmpeg não pode
+    // ler e escrever o mesmo caminho (Windows: os error 32). Converte para um
+    // temporário e renomeia por cima.
+    let convert_target = if source == normalized { profile.join("reference-convert.tmp.wav") } else { normalized.clone() };
     let normalize = silent_command(&ffmpeg).args(["-y", "-i"]).arg(&source)
         .args(["-vn", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le"])
-        .arg(&normalized).output().context("Não foi possível preparar o áudio de referência")?;
+        .arg(&convert_target).output().context("Não foi possível preparar o áudio de referência")?;
     if !normalize.status.success() {
         let _ = fs::remove_dir_all(&profile);
         bail!("Falha ao converter o áudio: {}", String::from_utf8_lossy(&normalize.stderr).trim());
+    }
+    if convert_target != normalized {
+        fs::rename(&convert_target, &normalized).context("Não foi possível preservar o WAV de referência")?;
     }
     // Chatterbox clones zero-shot from the reference clip at synthesis time,
     // so profile creation is metadata + normalized reference only.
