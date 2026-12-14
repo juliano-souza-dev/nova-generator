@@ -11,6 +11,8 @@ import {
   SlidersHorizontal, Sparkles, Star, Trash2, Volume2, WandSparkles, X,
 } from "lucide-react";
 import { runTrackedTask } from "../tasks/TaskCenter";
+import { formatBytes } from "../../format";
+import { deleteDependency, installDependency, listDependencyCatalog, type DependencyCatalog } from "../../dependencies";
 import "./AudioStudio.css";
 
 type Voice = { id: string; name: string; duration_seconds?: number; model_id?: string };
@@ -61,6 +63,8 @@ const languageLabel = (item: string) => item === "Auto" ? "Automático" : item;
 
 type EngineCatalogEntry = {
   id: EngineId;
+  // Id correspondente no catálogo de dependências do backend.
+  dependencyId: string;
   section: string;
   name: string;
   repo: string;
@@ -69,46 +73,45 @@ type EngineCatalogEntry = {
   description: string;
   details: string[];
   downloadLabel: string;
-  optional: boolean;
 };
 
 // Catálogo de modelos no padrão do Voicebox: seções por capacidade, status,
 // tamanho, licença e download opt-in com progresso.
 const engineCatalog: EngineCatalogEntry[] = [
   {
-    id: "qwen-base", section: "Clonagem de voz", name: "Qwen3-TTS 1.7B Base",
+    id: "qwen-base", dependencyId: "qwen3-tts-base-clone", section: "Clonagem de voz", name: "Qwen3-TTS 1.7B Base",
     repo: "Qwen/Qwen3-TTS-12Hz-1.7B-Base", licence: "Apache-2.0", commercial: true,
     description: "Motor principal de clonagem a partir de áudio de referência, com guia automática de sotaque.",
-    details: ["Referência limpa de 15 a 30 segundos no idioma-alvo rende o melhor sotaque.", "Preparado na primeira utilização a partir de Configurações do Nova."],
-    downloadLabel: "Motor principal", optional: false,
+    details: ["Referência limpa de 15 a 30 segundos no idioma-alvo rende o melhor sotaque.", "Pode ser removido para liberar espaço e baixado de novo quando precisar; o runtime compartilhado do Qwen é um item separado em Configurações → Biblioteca de dependências."],
+    downloadLabel: "Motor principal",
   },
   {
-    id: "chatterbox-pt-br", section: "Clonagem de voz", name: "Chatterbox Multilingual pt-BR",
+    id: "chatterbox-pt-br", dependencyId: "chatterbox-pt-br", section: "Clonagem de voz", name: "Chatterbox Multilingual pt-BR",
     repo: "ResembleAI/Chatterbox-Multilingual-pt-br", licence: "MIT", commercial: true,
     description: "Clonagem zero-shot com finetune dedicado ao português brasileiro.",
     details: ["Referência no mesmo idioma do texto de saída rende o melhor sotaque.", "Ao clonar entre idiomas, o Nova reduz a transferência de sotaque da referência.", "Em CPU a geração é mais lenta; GPU é detectada automaticamente quando presente."],
-    downloadLabel: "Download opcional", optional: true,
+    downloadLabel: "Download opcional",
   },
   {
-    id: "tada-3b-ml", section: "Clonagem de voz", name: "TADA 3B Multilingual",
+    id: "tada-3b-ml", dependencyId: "tada-3b-ml", section: "Clonagem de voz", name: "TADA 3B Multilingual",
     repo: "HumeAI/tada-3b-ml", licence: "Llama 3.2 Community", commercial: false,
     description: "Clonagem multilíngue de longa duração a partir de referência de áudio.",
     details: ["Reserve cerca de 9 GB para os modelos, além das dependências Python.", "Execução em CPU FP32 exige aproximadamente 20 GB de RAM livre.", "O download pode exigir login no Hugging Face e aceite dos termos do modelo.", "Runtime isolado: ao terminar, o processo é encerrado e a RAM é liberada."],
-    downloadLabel: "~9 GB · opcional", optional: true,
+    downloadLabel: "~9 GB · opcional",
   },
   {
-    id: "qwen-design", section: "Design de voz", name: "Qwen3-TTS VoiceDesign",
+    id: "qwen-design", dependencyId: "qwen3-tts-voice-design", section: "Design de voz", name: "Qwen3-TTS VoiceDesign",
     repo: "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign", licence: "Apache-2.0", commercial: true,
     description: "Cria uma voz a partir de uma descrição em texto, sem áudio de referência.",
-    details: ["Descreva idade, timbre, sotaque e interpretação para melhores resultados."],
-    downloadLabel: "Motor principal", optional: false,
+    details: ["Descreva idade, timbre, sotaque e interpretação para melhores resultados.", "Pode ser removido para liberar espaço e baixado de novo quando precisar; o runtime compartilhado do Qwen é um item separado em Configurações → Biblioteca de dependências."],
+    downloadLabel: "Motor principal",
   },
   {
-    id: "kokoro-82m", section: "Vozes prontas", name: "Kokoro-82M",
+    id: "kokoro-82m", dependencyId: "kokoro-82m", section: "Vozes prontas", name: "Kokoro-82M",
     repo: "hexgrad/Kokoro-82M", licence: "Apache-2.0", commercial: true,
     description: "Vozes prontas leves com pronúncia consistente: pt-BR nativo (Dora, Alex, Santa) e inglês americano/britânico.",
     details: ["Roda rápido em CPU e 100% offline depois do download.", "Ideal para narração de aulas: sotaque estável em português e inglês."],
-    downloadLabel: "~340 MB · opcional", optional: true,
+    downloadLabel: "~340 MB · opcional",
   },
 ];
 
@@ -127,19 +130,13 @@ function loadFavorites(): string[] {
   catch { return []; }
 }
 
-function formatBytes(bytes: number) {
-  if (!bytes) return "0 B";
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
-  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(0)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-}
-
 export default function AudioStudio({ onBack }: { onBack: () => void }) {
   const [tab, setTab] = useState<Tab>("generate");
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [tadaStatus, setTadaStatus] = useState<TadaStatus | null>(null);
   const [kokoroStatus, setKokoroStatus] = useState<ExtraEngineStatus | null>(null);
   const [chatterboxStatus, setChatterboxStatus] = useState<ExtraEngineStatus | null>(null);
+  const [dependencyCatalog, setDependencyCatalog] = useState<DependencyCatalog | null>(null);
   const [queue, setQueue] = useState<Queue | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
   const [installingEngine, setInstallingEngine] = useState<EngineId | null>(null);
@@ -178,16 +175,20 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
 
   const refresh = useCallback(async () => {
     try {
-      const [data, tada, kokoro, chatterbox] = await Promise.all([
+      const [data, tada, kokoro, chatterbox, catalog] = await Promise.all([
         invoke<Snapshot>("get_nova_settings"),
         invoke<TadaStatus>("get_nova_tada_status"),
         invoke<ExtraEngineStatus>("get_nova_extra_engine_status", { engineId: "kokoro-82m" }),
         invoke<ExtraEngineStatus>("get_nova_extra_engine_status", { engineId: "chatterbox-pt-br" }),
+        // Catálogo é complementar aqui (tamanhos do Qwen): se falhar, o
+        // estúdio continua funcionando com os status dos demais motores.
+        listDependencyCatalog().catch(() => null),
       ]);
       setSnapshot(data);
       setTadaStatus(tada);
       setKokoroStatus(kokoro);
       setChatterboxStatus(chatterbox);
+      setDependencyCatalog(catalog);
       const savedAudio = await invoke<SavedAudio[]>("list_nova_audio_library");
       setAudioLibrary(savedAudio);
       const available = data.voices.voices ?? [];
@@ -309,29 +310,86 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
   }
 
   // --- Gerenciamento de motores (download opt-in, status, remoção) ---
-  function engineStatus(id: EngineId): { installed: boolean; diskUsageBytes: number } {
-    if (id === "tada-3b-ml") return { installed: !!tadaStatus?.installed, diskUsageBytes: tadaStatus?.diskUsageBytes ?? 0 };
-    if (id === "kokoro-82m") return { installed: !!kokoroStatus?.installed, diskUsageBytes: kokoroStatus?.diskUsageBytes ?? 0 };
-    if (id === "chatterbox-pt-br") return { installed: !!chatterboxStatus?.installed, diskUsageBytes: chatterboxStatus?.diskUsageBytes ?? 0 };
-    return { installed: true, diskUsageBytes: 0 };
+  // TADA/Kokoro/Chatterbox usam os comandos próprios (modelo + ambiente
+  // Python isolado); Qwen Base/VoiceDesign usam o catálogo de dependências,
+  // que mede o tamanho real e permite baixar/remover cada modelo. O runtime
+  // compartilhado do Qwen (qwen-clone-runtime) é um item separado do
+  // catálogo e não é removido junto com o modelo.
+  type EngineStatus = { installed: boolean; partial: boolean; diskUsageBytes: number; estimatedBytes: number | null; downloadable: boolean; deletable: boolean; known: boolean };
+  function engineStatus(id: EngineId): EngineStatus {
+    if (id === "tada-3b-ml") return { installed: !!tadaStatus?.installed, partial: !tadaStatus?.installed && (tadaStatus?.diskUsageBytes ?? 0) > 0, diskUsageBytes: tadaStatus?.diskUsageBytes ?? 0, estimatedBytes: null, downloadable: true, deletable: true, known: tadaStatus !== null };
+    if (id === "kokoro-82m") return { installed: !!kokoroStatus?.installed, partial: !kokoroStatus?.installed && (kokoroStatus?.diskUsageBytes ?? 0) > 0, diskUsageBytes: kokoroStatus?.diskUsageBytes ?? 0, estimatedBytes: null, downloadable: true, deletable: true, known: kokoroStatus !== null };
+    if (id === "chatterbox-pt-br") return { installed: !!chatterboxStatus?.installed, partial: !chatterboxStatus?.installed && (chatterboxStatus?.diskUsageBytes ?? 0) > 0, diskUsageBytes: chatterboxStatus?.diskUsageBytes ?? 0, estimatedBytes: null, downloadable: true, deletable: true, known: chatterboxStatus !== null };
+    const entry = engineCatalog.find(item => item.id === id);
+    const catalogItem = dependencyCatalog?.items.find(item => item.id === entry?.dependencyId);
+    if (!catalogItem) return { installed: false, partial: false, diskUsageBytes: 0, estimatedBytes: null, downloadable: true, deletable: false, known: false };
+    return { installed: catalogItem.installed, partial: catalogItem.partial, diskUsageBytes: catalogItem.diskUsageBytes, estimatedBytes: catalogItem.estimatedBytes, downloadable: catalogItem.downloadable, deletable: catalogItem.deletable, known: true };
+  }
+
+  const isQwenEngine = (id: EngineId) => id === "qwen-base" || id === "qwen-design";
+
+  // Espera a fila terminar sem exigir um título específico (o título da
+  // tarefa do catálogo é definido pelo backend).
+  async function waitForQueueIdle(report: (message: string, progress?: number | null, log?: string) => void) {
+    let previousLogCount = 0;
+    while (true) {
+      const queueStatus = await invoke<Queue>("nova_dependency_queue_status");
+      applyQueue(queueStatus);
+      const logs = queueStatus.logs ?? [];
+      for (const entry of logs.slice(previousLogCount)) {
+        if (entry.message?.trim()) report(queueStatus.current || "Baixando modelo...", queueStatus.progress ?? null, `${entry.channel === "stderr" ? "ERRO" : "LOG"}: ${entry.message.trim()}`);
+      }
+      previousLogCount = logs.length;
+      const status = queueStatus.status ?? "idle";
+      if (!["installing", "queued", "running", "cancelling"].includes(status)) {
+        if (["error", "failed", "cancelled", "interrupted"].includes(status)) {
+          throw new Error(logs.slice(-6).map(entry => entry.message).filter(Boolean).join("\n") || queueStatus.current || "O download não foi concluído.");
+        }
+        return;
+      }
+      report(queueStatus.current || "Baixando modelo...", queueStatus.progress ?? null);
+      await new Promise(resolve => window.setTimeout(resolve, 900));
+    }
   }
 
   async function installEngine(entry: EngineCatalogEntry) {
-    if (busy || !entry.optional) return;
+    if (busy) return;
+    const status = engineStatus(entry.id);
     const sizeNote = entry.id === "tada-3b-ml"
       ? "cerca de 9 GB de modelos, além das dependências Python"
       : entry.id === "kokoro-82m"
         ? "cerca de 340 MB de modelo, além das dependências Python"
-        : "o modelo pt-BR e as dependências Python (PyTorch CPU)";
-    if (!window.confirm(`O ${entry.name} baixa ${sizeNote}. O download é local, opcional e pode ser retomado se for interrompido. Deseja continuar?`)) return;
+        : isQwenEngine(entry.id)
+          ? status.estimatedBytes != null ? `aproximadamente ${formatBytes(status.estimatedBytes)} de modelo` : "o modelo Qwen"
+          : "o modelo pt-BR e as dependências Python (PyTorch CPU)";
+    const runtimeNote = isQwenEngine(entry.id) ? " Se o runtime compartilhado do Qwen ainda não estiver instalado, ele também será preparado." : "";
+    if (!window.confirm(`O ${entry.name} baixa ${sizeNote}. O download é local, opcional e pode ser retomado se for interrompido.${runtimeNote} Deseja continuar?`)) return;
     setBusy(true); setError(""); setNotice(""); setInstallingEngine(entry.id);
     const title = entry.id === "tada-3b-ml" ? "Instalar TADA 3B Multilingual" : `Instalar ${entry.name.split(" Multilingual")[0]}`;
     try {
       await runTrackedTask("voice", title, async report => {
-        const install = entry.id === "tada-3b-ml"
-          ? invoke<TadaStatus>("install_nova_tada")
-          : invoke<ExtraEngineStatus>("install_nova_extra_engine", { engineId: entry.id });
-        await Promise.all([install, waitForAudioQueue(report, title)]);
+        if (isQwenEngine(entry.id)) {
+          // O comando pode bloquear até o fim ou só enfileirar; nos dois
+          // casos a fila é acompanhada até ficar ociosa.
+          let settled = false;
+          const install = installDependency(entry.dependencyId).finally(() => { settled = true; });
+          void install.catch(() => undefined); // o erro é tratado no await abaixo
+          while (!settled) {
+            const queueStatus = await invoke<Queue>("nova_dependency_queue_status").catch(() => null);
+            if (queueStatus && !settled) {
+              applyQueue(queueStatus);
+              report(queueStatus.current || `Baixando ${entry.name}...`, queueStatus.progress ?? null);
+            }
+            if (!settled) await new Promise(resolve => window.setTimeout(resolve, 900));
+          }
+          await install;
+          await waitForQueueIdle(report);
+        } else {
+          const install = entry.id === "tada-3b-ml"
+            ? invoke<TadaStatus>("install_nova_tada")
+            : invoke<ExtraEngineStatus>("install_nova_extra_engine", { engineId: entry.id });
+          await Promise.all([install, waitForAudioQueue(report, title)]);
+        }
       });
       await refresh();
       setNotice(`${entry.name} instalado e validado. Os demais motores continuam disponíveis.`);
@@ -340,15 +398,26 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
   }
 
   async function uninstallEngine(entry: EngineCatalogEntry) {
-    if (busy || !entry.optional) return;
-    if (!window.confirm(`Remover o ${entry.name} e seu ambiente Python? Os perfis de voz, áudios e projetos serão preservados.`)) return;
+    if (busy) return;
+    const status = engineStatus(entry.id);
+    const sizeNote = status.diskUsageBytes > 0 ? ` e liberar aproximadamente ${formatBytes(status.diskUsageBytes)}` : "";
+    const runtimeNote = isQwenEngine(entry.id)
+      ? "\n\nSomente o modelo é removido: o runtime compartilhado do Qwen continua instalado (ele também pode ser removido em Configurações → Biblioteca de dependências)."
+      : " e seu ambiente Python";
+    if (!window.confirm(`Remover o ${entry.name}${isQwenEngine(entry.id) ? "" : runtimeNote}${sizeNote}? Os perfis de voz, áudios e projetos serão preservados e você pode baixar de novo quando precisar.${isQwenEngine(entry.id) ? runtimeNote : ""}`)) return;
     setBusy(true); setError(""); setNotice("");
     try {
-      if (entry.id === "tada-3b-ml") await invoke("uninstall_nova_tada");
-      else await invoke("uninstall_nova_extra_engine", { engineId: entry.id });
-      await refresh();
-      setNotice(`Recursos exclusivos do ${entry.name} removidos. Seus perfis e projetos foram preservados.`);
-    } catch (e) { setError(String(e)); }
+      if (isQwenEngine(entry.id)) {
+        const result = await deleteDependency(entry.dependencyId);
+        await refresh();
+        setNotice(`${entry.name} removido. ${formatBytes(result.freedBytes)} liberados; perfis, áudios e projetos foram preservados.`);
+      } else {
+        if (entry.id === "tada-3b-ml") await invoke("uninstall_nova_tada");
+        else await invoke("uninstall_nova_extra_engine", { engineId: entry.id });
+        await refresh();
+        setNotice(`Recursos exclusivos do ${entry.name} removidos. Seus perfis e projetos foram preservados.`);
+      }
+    } catch (e) { setError(String(e)); await refresh(); }
     finally { setBusy(false); }
   }
 
@@ -364,6 +433,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
           report("Salvando a voz pronta Kokoro na biblioteca...");
           created = await invoke<Voice>("create_nova_kokoro_voice_profile", { name: name.trim(), presetVoice: kokoroPreset });
         } else if (mode === "design") {
+          if (engineStatus("qwen-design").known && !engineStatus("qwen-design").installed) throw new Error("Baixe o Qwen3-TTS VoiceDesign na aba Modelos antes de criar uma voz por descrição.");
           if (instruction.trim().length < 10) throw new Error("Descreva a voz com pelo menos 10 caracteres.");
           report("Criando perfil Voice Design e salvando na biblioteca...");
           created = await invoke<Voice>("create_nova_voice_design_profile", { name: name.trim(), instruct: instruction.trim() });
@@ -372,6 +442,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
           if (!referenceText.trim()) throw new Error("A transcrição do áudio está vazia. Selecione novamente o arquivo de referência.");
           if (audio.size > 100 * 1024 * 1024) throw new Error("O áudio excede o limite de 100 MB.");
           report("Preparando a clonagem e salvando o perfil na biblioteca...");
+          if (cloneEngine === "qwen3-tts-base" && engineStatus("qwen-base").known && !engineStatus("qwen-base").installed) throw new Error("Baixe o Qwen3-TTS Base na aba Modelos antes de clonar uma voz com esse motor.");
           const audioBase64 = await fileToBase64(audio);
           if (cloneEngine === "tada-3b-ml") {
             if (!tadaStatus?.installed) throw new Error("Instale o TADA 3B na aba Modelos antes de criar um perfil com esse motor.");
@@ -476,7 +547,10 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
   const selectedVoiceProfile = voices.find(voice => voice.id === selectedVoice);
   const selectedEngine = engineIdOf(selectedVoiceProfile?.model_id);
   const queueActive = ["installing", "queued", "running", "cancelling"].includes(queue?.status ?? "");
-  const totalDisk = (tadaStatus?.diskUsageBytes ?? 0) + (kokoroStatus?.diskUsageBytes ?? 0) + (chatterboxStatus?.diskUsageBytes ?? 0);
+  // Soma dos cinco modelos exibidos na aba Modelos, incluindo o Qwen medido
+  // pelo catálogo (o runtime compartilhado do Qwen fica fora: é item
+  // separado, gerenciado em Configurações → Biblioteca de dependências).
+  const totalDisk = engineCatalog.reduce((sum, entry) => sum + engineStatus(entry.id).diskUsageBytes, 0);
 
   useEffect(() => {
     if (selectedVoiceProfile?.model_id?.includes("tada-3b-ml") && language !== "Auto") setLanguage("Auto");
@@ -526,7 +600,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
       </nav>
       <div className="vs-sidebar-foot">
         <span className="vs-local"><i/> 100% local</span>
-        <span>{formatBytes(totalDisk)} em motores opcionais</span>
+        <span>{formatBytes(totalDisk)} em motores de voz</span>
       </div>
     </aside>
 
@@ -677,7 +751,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
               </> : <>
                 <label>Motor de clonagem
                   <select value={cloneEngine} onChange={e => setCloneEngine(e.target.value as "qwen3-tts-base" | "tada-3b-ml" | "chatterbox-pt-br")}>
-                    <option value="qwen3-tts-base">Qwen3-TTS Base</option>
+                    <option value="qwen3-tts-base" disabled={engineStatus("qwen-base").known && !engineStatus("qwen-base").installed}>Qwen3-TTS Base{engineStatus("qwen-base").known && !engineStatus("qwen-base").installed ? " · instalar em Modelos" : ""}</option>
                     <option value="chatterbox-pt-br" disabled={!chatterboxStatus?.installed}>Chatterbox pt-BR{chatterboxStatus?.installed ? "" : " · instalar em Modelos"}</option>
                     <option value="tada-3b-ml" disabled={!tadaStatus?.installed}>TADA 3B Multilingual{tadaStatus?.installed ? "" : " · instalar em Modelos"}</option>
                   </select>
@@ -723,7 +797,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
 
       {tab === "models" && <section className="vs-models">
         <div className="vs-storage-bar">
-          <div><span>Armazenamento dos motores opcionais</span><strong>{formatBytes(totalDisk)}</strong></div>
+          <div><span>Armazenamento dos motores de voz</span><strong>{formatBytes(totalDisk)}</strong></div>
           <button className="vs-chip" onClick={() => void refresh()} disabled={busy}><RefreshCw size={12}/> Verificar instalações</button>
         </div>
         {modelSections.map(([section, entries]) => <div className="vs-model-section" key={section}>
@@ -735,8 +809,8 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
               return <button key={entry.id} className="vs-model-row" onClick={() => setEngineDetail(entry)}>
                 <span className="vs-model-status">
                   {downloading ? <LoaderCircle size={16} className="vs-spin"/>
-                    : status.installed ? <CircleCheck size={16} className="ok"/>
-                    : <Download size={16} className="pending"/>}
+                    : status.installed && !status.partial ? <CircleCheck size={16} className="ok"/>
+                    : <Download size={16} className={status.partial ? "partial" : "pending"}/>}
                 </span>
                 <span className="vs-model-copy">
                   <span className="vs-model-name">{entry.name}<span className={entry.commercial ? "vs-licence" : "vs-licence warn"}>{entry.licence}</span></span>
@@ -747,17 +821,19 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
                   </span>}
                 </span>
                 <span className="vs-model-side">
-                  {status.installed && entry.optional
+                  {status.diskUsageBytes > 0
                     ? <small>{formatBytes(status.diskUsageBytes)}</small>
-                    : <small>{entry.downloadLabel}</small>}
-                  {status.installed && <span className="vs-installed-badge">Instalado</span>}
+                    : <small>{status.estimatedBytes != null ? `~${formatBytes(status.estimatedBytes)}` : entry.downloadLabel}</small>}
+                  {status.partial
+                    ? <span className="vs-pending-badge">Parcial</span>
+                    : status.installed && <span className="vs-installed-badge">Instalado</span>}
                   <ChevronRight size={15}/>
                 </span>
               </button>;
             })}
           </div>
         </div>)}
-        <p className="vs-hint">Motores opcionais rodam em ambientes Python isolados e podem ser removidos sem afetar perfis, áudios ou projetos. O download pode ser retomado se for interrompido.</p>
+        <p className="vs-hint">Todos os motores podem ser removidos para liberar espaço e baixados de novo depois, sem afetar perfis, áudios ou projetos. Remover um modelo Qwen não remove o runtime compartilhado dele — isso é feito em Configurações → Biblioteca de dependências. O download pode ser retomado se for interrompido.</p>
       </section>}
 
       {tab === "settings" && <section className="vs-settings">
@@ -793,11 +869,11 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
           </div>
         </div>
         <div className="vs-panel">
-          <div className="vs-panel-title"><div className="vs-panel-icon"><Box size={17}/></div><div><h2>Armazenamento</h2><p>Espaço ocupado pelos motores opcionais instalados.</p></div></div>
+          <div className="vs-panel-title"><div className="vs-panel-icon"><Box size={17}/></div><div><h2>Armazenamento</h2><p>Espaço ocupado pelos motores de voz instalados.</p></div></div>
           <dl className="vs-storage-meta">
-            {engineCatalog.filter(entry => entry.optional).map(entry => <div key={entry.id}>
+            {engineCatalog.map(entry => <div key={entry.id}>
               <dt>{entry.name}</dt>
-              <dd>{engineStatus(entry.id).installed ? formatBytes(engineStatus(entry.id).diskUsageBytes) : "Não instalado"}</dd>
+              <dd>{engineStatus(entry.id).diskUsageBytes > 0 ? formatBytes(engineStatus(entry.id).diskUsageBytes) + (engineStatus(entry.id).partial ? " · parcial" : "") : engineStatus(entry.id).known ? "Não instalado" : "—"}</dd>
             </div>)}
             <div><dt>Histórico de áudios</dt><dd>{audioLibrary.length} arquivos · {formatBytes(audioLibrary.reduce((sum, item) => sum + item.size_bytes, 0))}</dd></div>
           </dl>
@@ -814,9 +890,11 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
         </div>
         <div className="vs-modal-badges">
           <span className={engineDetail.commercial ? "vs-licence" : "vs-licence warn"}>{engineDetail.licence}</span>
-          {engineStatus(engineDetail.id).installed
-            ? <span className="vs-installed-badge"><CircleCheck size={12}/> Instalado{engineDetail.optional ? ` · ${formatBytes(engineStatus(engineDetail.id).diskUsageBytes)}` : ""}</span>
-            : <span className="vs-pending-badge"><CircleX size={12}/> Não instalado</span>}
+          {engineStatus(engineDetail.id).partial
+            ? <span className="vs-pending-badge"><CircleX size={12}/> Parcial · {formatBytes(engineStatus(engineDetail.id).diskUsageBytes)}</span>
+            : engineStatus(engineDetail.id).installed
+              ? <span className="vs-installed-badge"><CircleCheck size={12}/> Instalado · {formatBytes(engineStatus(engineDetail.id).diskUsageBytes)}</span>
+              : <span className="vs-pending-badge"><CircleX size={12}/> Não instalado</span>}
           <span className="vs-licence">{engineDetail.downloadLabel}</span>
         </div>
         <p className="vs-modal-description">{engineDetail.description}</p>
@@ -825,9 +903,10 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
           <span className="vs-progress"><i style={{ width: `${Math.min(100, Math.max(2, queue?.progress ?? 2))}%` }}/></span>
           <small>{queue?.current || "Baixando..."}{queue?.progress != null ? ` · ${Math.round(queue.progress)}%` : ""}</small>
         </div>}
+        {queueActive && !busy && <p className="vs-hint">Há um processamento em andamento na fila. Aguarde ele terminar para baixar ou remover modelos.</p>}
         <div className="vs-modal-actions">
-          {engineDetail.optional && !engineStatus(engineDetail.id).installed && <button className="vs-primary" disabled={busy} onClick={() => void installEngine(engineDetail)}><Download size={14}/>{busy ? "Processando..." : "Baixar e instalar"}</button>}
-          {engineDetail.optional && (engineStatus(engineDetail.id).installed || engineStatus(engineDetail.id).diskUsageBytes > 0) && <button className="vs-danger" disabled={busy} onClick={() => void uninstallEngine(engineDetail)}><Trash2 size={14}/> Remover e liberar espaço</button>}
+          {!engineStatus(engineDetail.id).installed && engineStatus(engineDetail.id).downloadable && <button className="vs-primary" disabled={busy || queueActive} onClick={() => void installEngine(engineDetail)}><Download size={14}/>{busy ? "Processando..." : engineStatus(engineDetail.id).partial ? "Completar download" : "Baixar e instalar"}</button>}
+          {engineStatus(engineDetail.id).diskUsageBytes > 0 && engineStatus(engineDetail.id).deletable && <button className="vs-danger" disabled={busy || queueActive} onClick={() => void uninstallEngine(engineDetail)}><Trash2 size={14}/> {engineStatus(engineDetail.id).partial ? "Limpar parcial e liberar espaço" : "Remover e liberar espaço"}</button>}
           <button className="vs-secondary" disabled={busy} onClick={() => void refresh()}><RefreshCw size={14}/> Verificar</button>
         </div>
       </div>

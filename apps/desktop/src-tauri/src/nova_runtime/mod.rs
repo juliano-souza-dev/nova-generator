@@ -1,4 +1,5 @@
 pub mod api;
+pub mod dependency_catalog;
 pub mod dependency_manager;
 pub mod dependency_queue;
 pub mod manager;

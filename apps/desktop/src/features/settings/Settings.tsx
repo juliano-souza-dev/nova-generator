@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowLeft, AudioLines, Check, ChevronRight, Cloud, Download, KeyRound, LoaderCircle, RefreshCw, Settings2, ShieldCheck, Volume2, WandSparkles } from "lucide-react";
+import { ArrowLeft, AudioLines, Check, ChevronRight, Cloud, Download, HardDrive, KeyRound, LoaderCircle, RefreshCw, Settings2, ShieldCheck, Trash2, Volume2, WandSparkles } from "lucide-react";
 import { runTrackedTask } from "../tasks/TaskCenter";
+import { formatBytes } from "../../format";
+import { deleteDependency, installDependency, listDependencyCatalog, type DependencyCatalog, type DependencyCatalogItem } from "../../dependencies";
 import "./Settings.css";
 
 type Dependency = { id: string; required: boolean; version?: string | null; installed: boolean; path?: string | null };
@@ -16,6 +18,10 @@ type Tab = "dependencies" | "voices" | "providers";
 export default function Settings({ onBack }: { onBack: () => void }) {
   const [tab, setTab] = useState<Tab>("voices");
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [catalog, setCatalog] = useState<DependencyCatalog | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [busyItemId, setBusyItemId] = useState<string | null>(null);
+  const [freeSpaceOpen, setFreeSpaceOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -35,11 +41,30 @@ export default function Settings({ onBack }: { onBack: () => void }) {
     try {
       const data = await invoke<Snapshot>("get_nova_settings");
       setSnapshot(data);
-      setError("");
     } catch (e) { setError(String(e)); }
   }, []);
 
+  const refreshCatalog = useCallback(async () => {
+    setCatalogLoading(true);
+    setError("");
+    try {
+      setCatalog(await listDependencyCatalog());
+    } catch (e) { setError(String(e)); }
+    finally { setCatalogLoading(false); }
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    setError("");
+    await Promise.all([refresh(), refreshCatalog()]);
+  }, [refresh, refreshCatalog]);
+
   useEffect(() => { void refresh(); }, [refresh]);
+
+  // O catálogo mede o disco: só carrega ao abrir a aba (e recarrega a cada
+  // visita, para refletir downloads/remoções feitos em outras telas).
+  useEffect(() => {
+    if (tab === "dependencies") void refreshCatalog();
+  }, [tab, refreshCatalog]);
 
   useEffect(() => {
     if (providerId || !snapshot?.providerCatalog.providers.length) return;
@@ -55,11 +80,13 @@ export default function Settings({ onBack }: { onBack: () => void }) {
       try {
         const next = await invoke<Queue>("nova_dependency_queue_status");
         setSnapshot(current => !current || JSON.stringify(current.queue) === JSON.stringify(next) ? current : { ...current, queue: next });
-        if (next.status === "completed" || next.status === "error" || next.status === "cancelled") await refresh();
+        if (next.status === "completed" || next.status === "error" || next.status === "cancelled") {
+          if (tab === "dependencies") await refreshAll(); else await refresh();
+        }
       } catch { /* the next poll retries */ }
     }, 1200);
     return () => window.clearInterval(timer);
-  }, [queueActive, refresh]);
+  }, [queueActive, refresh, refreshAll, tab]);
 
   const selectedCatalog = useMemo(() => snapshot?.providerCatalog.providers.find(item => item.id === providerId), [snapshot, providerId]);
   function selectProvider(id: string) {
@@ -81,6 +108,70 @@ export default function Settings({ onBack }: { onBack: () => void }) {
     } catch (e) { setError(String(e)); }
     finally { setBusy(false); }
   }
+
+  const actionsDisabled = busy || queueActive || busyItemId !== null;
+
+  async function installItem(item: DependencyCatalogItem) {
+    if (actionsDisabled) return;
+    const sizeNote = item.estimatedBytes != null ? ` de aproximadamente ${formatBytes(item.estimatedBytes)}` : "";
+    const freeNote = catalog?.freeBytes != null ? `\nEspaço livre no disco: ${formatBytes(catalog.freeBytes)}.` : "";
+    if (!window.confirm(`${item.partial ? "Completar o download de" : "Baixar"} ${item.name}${sizeNote}? O download é local e pode ser interrompido e retomado depois.${freeNote}`)) return;
+    setBusyItemId(item.id); setError(""); setNotice("");
+    // O comando pode bloquear até o fim ou só enfileirar: enquanto ele não
+    // retorna, acompanha a fila para o bloco de progresso aparecer.
+    let settled = false;
+    const install = installDependency(item.id).finally(() => { settled = true; });
+    void install.catch(() => undefined); // o erro é tratado no await abaixo
+    try {
+      while (!settled) {
+        try {
+          const next = await invoke<Queue>("nova_dependency_queue_status");
+          if (!settled) setSnapshot(current => !current || JSON.stringify(current.queue) === JSON.stringify(next) ? current : { ...current, queue: next });
+        } catch { /* a próxima consulta tenta de novo */ }
+        if (!settled) await new Promise(resolve => window.setTimeout(resolve, 1200));
+      }
+      await install;
+      const queueNow = await invoke<Queue>("nova_dependency_queue_status").catch(() => null);
+      const stillRunning = ["queued", "installing", "running", "cancelling"].includes(queueNow?.status ?? "");
+      if (queueNow) setSnapshot(current => current ? { ...current, queue: queueNow } : current);
+      await refreshAll();
+      setNotice(stillRunning
+        ? `Download de ${item.name} iniciado. Acompanhe o progresso abaixo ou na Central de processamento.`
+        : `${item.name} baixado e pronto para uso.`);
+    } catch (e) { await refreshAll(); setError(String(e)); }
+    finally { setBusyItemId(null); }
+  }
+
+  async function deleteItem(item: DependencyCatalogItem) {
+    if (actionsDisabled) return;
+    if (!window.confirm(`Deletar ${item.name} e liberar aproximadamente ${formatBytes(item.diskUsageBytes)}?\n\nSeus projetos, vozes e áudios são preservados. Você pode baixar de novo quando precisar.`)) return;
+    setBusyItemId(item.id); setError(""); setNotice("");
+    try {
+      const result = await deleteDependency(item.id);
+      await refreshAll();
+      setNotice(`${item.name} deletado. ${formatBytes(result.freedBytes)} liberados; seus projetos, vozes e áudios foram preservados.`);
+    } catch (e) { await refreshAll(); setError(String(e)); }
+    finally { setBusyItemId(null); }
+  }
+
+  // Agrupa por categoria na ordem de aparição (itens já vêm por tamanho desc).
+  const catalogGroups = useMemo(() => {
+    const groups = new Map<string, DependencyCatalogItem[]>();
+    for (const item of catalog?.items ?? []) groups.set(item.category, [...(groups.get(item.category) ?? []), item]);
+    return [...groups.entries()];
+  }, [catalog]);
+
+  // Candidatos a liberar espaço: caches primeiro (são recriados sozinhos),
+  // depois os maiores itens deletáveis. Nada é deletado automaticamente.
+  const freeSpaceCandidates = useMemo(() => {
+    const isCache = (item: DependencyCatalogItem) => /cache/i.test(`${item.id} ${item.name} ${item.category}`);
+    return (catalog?.items ?? [])
+      .filter(item => item.deletable && item.diskUsageBytes > 0)
+      .sort((a, b) => Number(isCache(b)) - Number(isCache(a)) || b.diskUsageBytes - a.diskUsageBytes)
+      .slice(0, 8);
+  }, [catalog]);
+  const freeSpaceTotal = freeSpaceCandidates.reduce((sum, item) => sum + item.diskUsageBytes, 0);
+  const candidateIds = useMemo(() => new Set(freeSpaceCandidates.map(item => item.id)), [freeSpaceCandidates]);
 
   async function saveProvider() {
     setBusy(true); setError(""); setNotice("");
@@ -166,7 +257,7 @@ export default function Settings({ onBack }: { onBack: () => void }) {
   return <div className="settings-shell">
     <header className="settings-heading">
       <div className="settings-heading-main"><button className="settings-back" onClick={onBack}><ArrowLeft size={16}/> Voltar aos projetos</button><div className="eyebrow">AMBIENTE DO NOVA</div><h1>Configurações</h1><p>Gerencie os recursos locais, as vozes e os serviços de inteligência artificial.</p></div>
-      <button className="settings-refresh" onClick={() => void refresh()} title="Atualizar"><RefreshCw size={16}/></button>
+      <button className="settings-refresh" onClick={() => void (tab === "dependencies" ? refreshAll() : refresh())} title="Atualizar"><RefreshCw size={16}/></button>
     </header>
 
     <nav className="settings-tabs">
@@ -179,10 +270,55 @@ export default function Settings({ onBack }: { onBack: () => void }) {
     {notice && <div className="settings-alert success">{notice}</div>}
 
     {tab === "dependencies" && <section className="settings-panel">
-      <div className="settings-panel-head"><div><span className="eyebrow">RECURSOS DO SISTEMA</span><h2>Biblioteca de dependências</h2><p>O Nova compara as necessidades declaradas em libs-example.json com o ambiente instalado.</p></div><button className="primary-button" onClick={() => void synchronize()} disabled={busy || queueActive}><RefreshCw size={15}/>{queueActive ? "Sincronizando..." : "Sincronizar dependências"}</button></div>
-      {(queueActive || queue?.status === "interrupted" || (queue?.logs?.length ?? 0) > 0) && <div className="sync-progress"><div className="sync-progress-top"><strong>{queue?.current || "Preparando ambiente..."}</strong><span>{queue?.progress == null ? "—" : queue.progress + "%"}</span></div><div className="sync-progress-track"><i style={{width: queue?.progress == null ? "0%" : queue.progress + "%"}}/></div>{queueActive && queue?.activityState && <div className={"installer-activity " + queue.activityState}><span className="installer-activity-dot"/><span>{queue.activityState === "active" ? "Atividade detectada" : queue.activityState === "waiting" ? "Sem atualização recente · processo em execução há " + (queue.inactiveSeconds ?? 0) + "s" : queue.activityState === "possible_stall" ? "Nenhuma atividade detectada há " + (queue.inactiveSeconds ?? 0) + "s · possível travamento" : queue.activityState === "interrupted" ? "Aplicativo fechado durante a instalação · sincronize para retomar" : "Processo finalizado"}</span>{queue?.activitySource && <small>{queue.activitySource}</small>}</div>}{(queue?.downloadedBytes != null || queue?.speedBytesPerSecond != null) && <div className="installer-metrics"><span>{queue?.downloadedBytes != null ? (queue.downloadedBytes / 1048576).toFixed(1) + " MB baixados" : ""}</span><span>{queue?.speedBytesPerSecond != null ? (queue.speedBytesPerSecond / 1048576).toFixed(2) + " MB/s" : ""}</span></div>}{(queue?.logs?.length ?? 0) > 0 && <div className="installer-log" aria-live="polite">{queue?.logs?.map((entry, index) => <div className="installer-log-line" key={index + "-" + entry.channel}><span>{entry.channel === "stderr" ? "ERRO" : "LOG"}</span><code>{entry.message}</code></div>)}</div>}</div>}
-      <div className="dependency-list">{(snapshot?.dependencies ?? []).map(dep => <article className="dependency-row" key={dep.id}><div className="dependency-icon"><Settings2 size={17}/></div><div className="dependency-copy"><strong>{dep.id}</strong><span>{dep.required ? "Necessária para o funcionamento" : "Opcional"}{dep.version ? ` · ${dep.version}` : ""}</span>{dep.path && <small>{dep.path}</small>}</div><span className={dep.installed ? "resource-status ready" : "resource-status pending"}>{dep.installed ? <><Check size={13}/> Instalada</> : "Pendente"}</span></article>)}</div>
-      <div className="settings-footnote">Diretório de recursos: <code>{snapshot?.root ?? "Detectando..."}</code><br/>Cache persistente de pacotes: <code>{snapshot?.root ? snapshot.root + "\\cache\\pip" : "Detectando..."}</code></div>
+      <div className="settings-panel-head"><div><span className="eyebrow">RECURSOS DO SISTEMA</span><h2>Biblioteca de dependências</h2><p>Veja quanto cada modelo e recurso ocupa, delete o que não estiver usando e baixe de novo quando precisar. Projetos, vozes e áudios nunca são apagados aqui.</p></div><button className="primary-button" onClick={() => void synchronize()} disabled={busy || queueActive || busyItemId !== null}><RefreshCw size={15}/>{queueActive ? "Sincronizando..." : "Sincronizar dependências"}</button></div>
+
+      <div className="dependency-summary">
+        <div className="dependency-summary-stats">
+          <div><span>Espaço ocupado pelas dependências</span><strong>{catalog ? formatBytes(catalog.totalBytes) : "—"}</strong></div>
+          {catalog?.freeBytes != null && <div><span>Espaço livre no disco</span><strong>{formatBytes(catalog.freeBytes)}</strong></div>}
+        </div>
+        <div className="dependency-summary-actions">
+          <button className="text-action" onClick={() => void refreshAll()} disabled={catalogLoading || actionsDisabled}><RefreshCw size={13} className={catalogLoading ? "spin" : undefined}/> Atualizar</button>
+          <button className={freeSpaceOpen ? "text-action active" : "text-action"} onClick={() => setFreeSpaceOpen(open => !open)} disabled={!catalog}><HardDrive size={13}/> Liberar espaço</button>
+        </div>
+      </div>
+
+      {freeSpaceOpen && catalog && <div className="free-space-panel">
+        <div className="free-space-head"><strong>Candidatos a liberar espaço</strong><span>Até {formatBytes(freeSpaceTotal)} nos itens abaixo. Nada é deletado automaticamente: cada remoção pede a sua confirmação e tudo pode ser baixado de novo depois.</span></div>
+        {freeSpaceCandidates.length ? <div className="free-space-list">{freeSpaceCandidates.map(item => <div className="free-space-row" key={item.id}>
+          <div className="free-space-copy"><strong>{item.name}</strong><span>{/cache/i.test(`${item.id} ${item.name} ${item.category}`) ? "Cache · recriado automaticamente quando necessário" : item.diskUsageBytes >= 1024 ** 3 ? "Modelo grande · baixe de novo quando for usar" : item.category}</span></div>
+          <span className="dependency-size">{formatBytes(item.diskUsageBytes)}</span>
+          <button className="dependency-action danger" onClick={() => void deleteItem(item)} disabled={actionsDisabled}>{busyItemId === item.id ? <LoaderCircle size={13} className="spin"/> : <Trash2 size={13}/>} Deletar</button>
+        </div>)}</div> : <p className="free-space-empty">Nenhum item deletável ocupando espaço no momento.</p>}
+      </div>}
+
+      {(queueActive || queue?.status === "interrupted" || (queue?.logs?.length ?? 0) > 0) && <div className="sync-progress"><div className="sync-progress-top"><strong>{queue?.current || "Preparando ambiente..."}</strong><span>{queue?.progress == null ? "—" : queue.progress + "%"}</span></div><div className="sync-progress-track"><i style={{width: queue?.progress == null ? "0%" : queue.progress + "%"}}/></div>{queueActive && queue?.activityState && <div className={"installer-activity " + queue.activityState}><span className="installer-activity-dot"/><span>{queue.activityState === "active" ? "Atividade detectada" : queue.activityState === "waiting" ? "Sem atualização recente · processo em execução há " + (queue.inactiveSeconds ?? 0) + "s" : queue.activityState === "possible_stall" ? "Nenhuma atividade detectada há " + (queue.inactiveSeconds ?? 0) + "s · possível travamento" : queue.activityState === "interrupted" ? "Aplicativo fechado durante a instalação · sincronize para retomar" : "Processo finalizado"}</span>{queue?.activitySource && <small>{queue.activitySource}</small>}</div>}{(queue?.downloadedBytes != null || queue?.speedBytesPerSecond != null) && <div className="installer-metrics"><span>{queue?.downloadedBytes != null ? formatBytes(queue.downloadedBytes) + " baixados" : ""}</span><span>{queue?.speedBytesPerSecond != null ? formatBytes(queue.speedBytesPerSecond) + "/s" : ""}</span></div>}{(queue?.logs?.length ?? 0) > 0 && <div className="installer-log" aria-live="polite">{queue?.logs?.map((entry, index) => <div className="installer-log-line" key={index + "-" + entry.channel}><span>{entry.channel === "stderr" ? "ERRO" : "LOG"}</span><code>{entry.message}</code></div>)}</div>}</div>}
+
+      {catalogLoading && !catalog ? <div className="settings-empty"><LoaderCircle size={24} className="spin"/><strong>Medindo o espaço das dependências...</strong><span>Isso pode levar alguns segundos em discos com muitos arquivos.</span></div>
+      : !catalog ? <div className="settings-empty"><HardDrive size={24}/><strong>Não foi possível carregar o catálogo</strong><span>Confira o erro acima e tente atualizar.</span><button className="text-action" onClick={() => void refreshAll()}><RefreshCw size={13}/> Tentar de novo</button></div>
+      : catalog.items.length === 0 ? <div className="settings-empty"><HardDrive size={24}/><strong>Nenhuma dependência no catálogo</strong><span>Sincronize as dependências para preparar o ambiente do Nova.</span></div>
+      : catalogGroups.map(([category, items]) => <div className="dependency-group" key={category}>
+          <h3 className="dependency-group-title">{category}<span>{formatBytes(items.reduce((sum, item) => sum + item.diskUsageBytes, 0))}</span></h3>
+          <div className="dependency-list">{items.map(item => <article className={"dependency-row" + (freeSpaceOpen && candidateIds.has(item.id) ? " candidate" : "")} key={item.id}>
+            <div className="dependency-icon"><Settings2 size={17}/></div>
+            <div className="dependency-copy">
+              <strong>{item.name}{freeSpaceOpen && candidateIds.has(item.id) && <span className="candidate-badge">Candidato a liberar</span>}</strong>
+              <span>{item.description}</span>
+              {item.note && <span className="dependency-note">{item.note}</span>}
+              {item.lastModifiedAt != null && <small>Última modificação: {new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" }).format(new Date(item.lastModifiedAt * 1000))}</small>}
+            </div>
+            <div className="dependency-side">
+              <span className="dependency-size">{item.diskUsageBytes > 0 ? formatBytes(item.diskUsageBytes) : item.estimatedBytes != null ? `~${formatBytes(item.estimatedBytes)} de download` : "—"}{item.partial && item.estimatedBytes != null && item.diskUsageBytes > 0 ? <small> de ~{formatBytes(item.estimatedBytes)}</small> : null}</span>
+              <span className={item.partial ? "resource-status partial" : item.installed ? "resource-status ready" : "resource-status pending"}>{item.partial ? "Parcial" : item.installed ? <><Check size={13}/> Instalado</> : "Não instalado"}</span>
+            </div>
+            <div className="dependency-actions">
+              {item.downloadable && !item.installed && <button className="dependency-action" onClick={() => void installItem(item)} disabled={actionsDisabled}>{busyItemId === item.id ? <LoaderCircle size={13} className="spin"/> : <Download size={13}/>} {item.partial ? "Completar download" : "Baixar"}</button>}
+              {item.deletable && item.diskUsageBytes > 0 && <button className="dependency-action danger" onClick={() => void deleteItem(item)} disabled={actionsDisabled}>{busyItemId === item.id ? <LoaderCircle size={13} className="spin"/> : <Trash2 size={13}/>} {item.partial ? "Limpar parcial" : "Deletar"}</button>}
+            </div>
+          </article>)}</div>
+        </div>)}
+
+      <div className="settings-footnote">Diretório de recursos: <code>{catalog?.root ?? snapshot?.root ?? "Detectando..."}</code></div>
     </section>}
 
     {tab === "voices" && <section className="settings-panel">

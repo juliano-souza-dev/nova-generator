@@ -155,6 +155,12 @@ fn wait_for_runtime_child(mut child: Child, description: &str) -> Result<std::pr
         thread::sleep(Duration::from_millis(250));
     }
 }
+/// The detected system Python 3.12 command, if any (no installation).
+/// Used by the dependency catalog to report the system Python item.
+pub(crate) fn detected_python_312() -> Option<String> {
+    find_python()
+}
+
 fn ensure_python() -> Result<String> {
     if let Some(python) = find_python() {
         return Ok(python);

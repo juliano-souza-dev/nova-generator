@@ -180,3 +180,4 @@
 /* Listas longas: navegador pula layout/pintura dos itens fora da tela. */
 .vs-history-item{content-visibility:auto;contain-intrinsic-size:auto 120px}
 .vs-voice-card{content-visibility:auto;contain-intrinsic-size:auto 110px}
+.vs-model-status .partial{color:#d8ad72}

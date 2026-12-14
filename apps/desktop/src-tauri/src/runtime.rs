@@ -165,6 +165,145 @@ pub fn cancel_nova_dependency_queue() -> Result<(), String> {
         .map_err(|e| format!("Não foi possível solicitar o cancelamento: {e:#}"))
 }
 
+/// Catálogo de dependências gerenciadas (tamanhos reais em disco, espaço
+/// livre e estado de cada motor/modelo/ferramenta/cache).
+#[tauri::command]
+pub async fn list_nova_dependency_catalog(
+) -> Result<nova_runtime::dependency_catalog::DependencyCatalog, String> {
+    // Heavy/blocking work (disk scans, synthesis, network, directory
+    // removal) must not run on the main thread: synchronous Tauri commands
+    // freeze the whole UI until they return.
+    tauri::async_runtime::spawn_blocking(nova_runtime::dependency_catalog::list)
+        .await
+        .map_err(|error| format!("A consulta do catálogo de dependências foi interrompida: {error}"))?
+        .map_err(|error| format!("{error:#}"))
+}
+
+fn ensure_dependency_queue_idle(action: &str) -> Result<(), String> {
+    let queue = nova_runtime::dependency_queue::status()
+        .map_err(|error| format!("Não foi possível consultar a fila de dependências: {error:#}"))?;
+    if matches!(
+        queue.get("status").and_then(Value::as_str),
+        Some("installing" | "queued" | "running" | "cancelling")
+    ) {
+        return Err(format!(
+            "Não é possível {action} enquanto existe um processamento ativo. Aguarde a conclusão ou cancele a operação atual."
+        ));
+    }
+    Ok(())
+}
+
+/// Records failure/cancellation in the queue unless the installer already
+/// did (TADA and extra engines report their own outcome).
+fn record_dependency_operation_error(message: &str) {
+    let status = nova_runtime::dependency_queue::status()
+        .ok()
+        .and_then(|queue| queue.get("status").and_then(Value::as_str).map(str::to_owned));
+    if matches!(status.as_deref(), Some("error" | "cancelled")) {
+        return;
+    }
+    if nova_runtime::dependency_queue::cancel_requested() {
+        let _ = nova_runtime::dependency_queue::mark_cancelled();
+    } else {
+        let _ = nova_runtime::dependency_queue::set_failure(message);
+    }
+}
+
+/// Instala/baixa uma dependência do catálogo e devolve o item atualizado
+/// (o frontend pode simplesmente recarregar o catálogo).
+#[tauri::command]
+pub async fn install_nova_dependency(
+    app: AppHandle,
+    dependency_id: String,
+) -> Result<nova_runtime::dependency_catalog::DependencyCatalogItem, String> {
+    let name = nova_runtime::dependency_catalog::dependency_name(&dependency_id)
+        .ok_or_else(|| format!("Dependência desconhecida: {dependency_id}"))?;
+    if !nova_runtime::dependency_catalog::is_downloadable(&dependency_id) {
+        return Err(format!("\"{name}\" não tem download direto pelo catálogo."));
+    }
+    ensure_dependency_queue_idle("instalar uma dependência")?;
+    if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("Já existe uma operação do ambiente em andamento.".into());
+    }
+    if let Err(error) = nova_runtime::dependency_queue::begin_tracked_operation(
+        "dependencies",
+        &format!("Instalar {name}"),
+    ) {
+        DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+        return Err(format!("Não foi possível registrar o processamento: {error:#}"));
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        nova_runtime::dependency_catalog::install(&app, &dependency_id)
+    })
+    .await;
+    DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+    match result {
+        Ok(Ok(item)) => {
+            // Some installers (TADA, extra engines, Faster-Whisper) mark
+            // the operation completed themselves; don't record it twice.
+            let status = nova_runtime::dependency_queue::status()
+                .ok()
+                .and_then(|queue| queue.get("status").and_then(Value::as_str).map(str::to_owned));
+            if status.as_deref() != Some("completed") {
+                let _ = nova_runtime::dependency_queue::mark_operation_completed(&format!(
+                    "{name} instalado e pronto para uso"
+                ));
+            }
+            Ok(item)
+        }
+        Ok(Err(error)) => {
+            let message = format!("{error:#}");
+            record_dependency_operation_error(&message);
+            Err(message)
+        }
+        Err(error) => {
+            let message = format!("A instalação de {name} foi interrompida: {error}");
+            record_dependency_operation_error(&message);
+            Err(message)
+        }
+    }
+}
+
+/// Remove uma dependência do catálogo (somente os arquivos dela; perfis,
+/// projetos e biblioteca de áudios são preservados) e devolve os bytes
+/// liberados medidos antes da remoção.
+#[tauri::command]
+pub async fn delete_nova_dependency(
+    dependency_id: String,
+) -> Result<nova_runtime::dependency_catalog::DeleteDependencyResult, String> {
+    let name = nova_runtime::dependency_catalog::dependency_name(&dependency_id)
+        .ok_or_else(|| format!("Dependência desconhecida: {dependency_id}"))?;
+    ensure_dependency_queue_idle("remover uma dependência")?;
+    if DEPENDENCY_SYNC_RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("Já existe uma operação do ambiente em andamento.".into());
+    }
+    if let Err(error) = nova_runtime::dependency_queue::begin_tracked_operation(
+        "dependencies",
+        &format!("Remover {name}"),
+    ) {
+        DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+        return Err(format!("Não foi possível registrar a remoção: {error:#}"));
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        nova_runtime::dependency_catalog::delete(&dependency_id)
+    })
+    .await;
+    DEPENDENCY_SYNC_RUNNING.store(false, Ordering::SeqCst);
+    match result {
+        Ok(Ok(deleted)) => Ok(deleted),
+        Ok(Err(error)) => {
+            let message = format!("{error:#}");
+            record_dependency_operation_error(&message);
+            Err(message)
+        }
+        Err(error) => {
+            let message = format!("A remoção de {name} foi interrompida: {error}");
+            record_dependency_operation_error(&message);
+            Err(message)
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn list_nova_voices() -> Result<Value, String> {
     // Heavy/blocking work (disk scans, synthesis, network, directory
