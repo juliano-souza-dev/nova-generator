@@ -26,7 +26,9 @@ fn ffprobe(app: &AppHandle) -> Result<PathBuf, String> {
     crate::media_tools::ensure_media_tools(app).map(|tools| tools.ffprobe)
 }
 fn duration(probe:&Path,input:&Path)->Result<u64,String>{
- let out=crate::process::hidden_command(probe).args(["-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1"]).arg(input).output().map_err(|e|format!("Falha ao consultar duração: {e}"))?;
+ let mut cmd=crate::process::hidden_command(probe);
+ cmd.args(["-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1"]).arg(input);
+ let out=crate::process::output_with_timeout(&mut cmd,std::time::Duration::from_secs(60),"A consulta de duração do áudio",false)?;
  if !out.status.success(){return Err(String::from_utf8_lossy(&out.stderr).into_owned())}
  let secs=String::from_utf8_lossy(&out.stdout).trim().parse::<f64>().map_err(|_|"Não foi possível identificar a duração do áudio.")?;
  Ok((secs.max(0.0)*1000.0).round() as u64)
@@ -44,17 +46,22 @@ fn safe_source(app:&AppHandle,project_id:&str,asset_id:&str)->Result<PathBuf,Str
  Ok(path)
 }
 fn extract_audio(ffmpeg:&Path,source:&Path,dest:&Path)->Result<(),String>{
- let out=crate::process::hidden_command(ffmpeg).args(["-y","-hide_banner","-loglevel","error","-i"]).arg(source).args(["-vn","-ac","1","-ar","16000","-c:a","flac"]).arg(dest).output().map_err(|e|format!("Não foi possível iniciar FFmpeg: {e}"))?;
+ let mut cmd=crate::process::hidden_command(ffmpeg);
+ cmd.args(["-y","-hide_banner","-loglevel","error","-i"]).arg(source).args(["-vn","-ac","1","-ar","16000","-c:a","flac"]).arg(dest);
+ let out=crate::process::output_with_timeout(&mut cmd,crate::process::FFMPEG_EXTRACT_TIMEOUT,"A extração de áudio do FFmpeg",true)?;
  if !out.status.success(){return Err(format!("Falha ao preparar o áudio: {}",String::from_utf8_lossy(&out.stderr).chars().take(500).collect::<String>()))} Ok(())
 }
-fn run_python(python:&Path,args:&[&str])->Result<std::process::Output,String>{
+fn run_python(python:&Path,args:&[&str],audio_duration_ms:Option<u64>)->Result<std::process::Output,String>{
  let mut command=crate::process::hidden_command(python);
  crate::nova_runtime::manager::configure_huggingface_command(&mut command).map_err(|e|e.to_string())?;
- let output=command.args(args).output().map_err(|e|format!("Não foi possível iniciar o ambiente isolado do Faster-Whisper: {e}"))?;
+ command.args(args);
+ // Timeout proporcional à duração + cancelamento pela flag global (zerada
+ // no início da operação pelo chamador).
+ let output=crate::process::output_with_timeout(&mut command,crate::process::transcription_timeout(audio_duration_ms),"A transcrição local",true)?;
  if !output.status.success(){return Err(format!("Faster-Whisper encerrou com código {:?}: {}",output.status.code(),String::from_utf8_lossy(&output.stderr).chars().take(1200).collect::<String>()))}
  Ok(output)
 }
-fn local(audio:&Path,model:&str,language:Option<&str>)->Result<TranscriptResult,String>{
+fn local(audio:&Path,model:&str,language:Option<&str>,audio_duration_ms:Option<u64>)->Result<TranscriptResult,String>{
  const SCRIPT:&str=r#"import contextlib,json,sys
 from faster_whisper import WhisperModel
 def clean(s): return ''.join('\ufffd' if 0xD800<=ord(c)<=0xDFFF else c for c in s)
@@ -68,9 +75,10 @@ with contextlib.redirect_stdout(sys.stderr):
   out.append({'id':'','text':clean(s.text.strip()),'startMs':round(s.start*1000),'endMs':round(s.end*1000),'words':words})
 sys.stdout.buffer.write(b'NOVA_ASR_JSON\n'+json.dumps({'language':clean(info.language or ''),'cues':out},ensure_ascii=True,separators=(',',':')).encode('ascii'))
 "#;
- crate::nova_runtime::dependency_queue::begin_operation();
+ // begin_operation/begin_tracked_operation é responsabilidade do chamador,
+ // para o cancelamento valer desde a extração e não ser zerado aqui.
  let python=crate::nova_runtime::dependency_manager::ensure_faster_whisper_runtime().map_err(|e|format!("Não foi possível preparar automaticamente o mecanismo de transcrição local: {e:#}"))?;
- let p=audio.to_string_lossy().into_owned();let output=run_python(&python,&["-c",SCRIPT,model,&p,language.unwrap_or("")])?;
+ let p=audio.to_string_lossy().into_owned();let output=run_python(&python,&["-c",SCRIPT,model,&p,language.unwrap_or("")],audio_duration_ms)?;
  let marker=b"NOVA_ASR_JSON\n";let at=output.stdout.windows(marker.len()).rposition(|w|w==marker).ok_or("O mecanismo local não retornou o resultado esperado.")?;
  #[derive(Deserialize)]#[serde(rename_all="camelCase")]struct Data{language:Option<String>,cues:Vec<TranscriptCue>}
  let mut data:Data=serde_json::from_slice(&output.stdout[at+marker.len()..]).map_err(|e|format!("O mecanismo local retornou dados inválidos: {e}"))?;
@@ -86,10 +94,11 @@ pub async fn nova_transcribe_media(app:AppHandle,project_id:String,asset_id:Stri
  let model=local_model.unwrap_or_else(||"small".into());if !["tiny","base","small","medium","large-v3"].contains(&model.as_str()){return Err("Modelo local inválido.".into())}
  let app2=app.clone();
  tauri::async_runtime::spawn_blocking(move||{
+  crate::nova_runtime::dependency_queue::begin_operation();
   let source=safe_source(&app2,&project_id,&asset_id)?;let ff=ffmpeg(&app2)?;let probe=ffprobe(&app2)?;
   let temp=std::env::temp_dir().join(format!("nova-asr-{}",uuid::Uuid::new_v4()));std::fs::create_dir_all(&temp).map_err(|e|e.to_string())?;
   let result=(||{let audio=temp.join("source.flac");emit(&app2,&project_id,"preparing",0.0,0,0,"Extraindo áudio sem modificar o vídeo original");extract_audio(&ff,&source,&audio)?;let dur=duration(&probe,&audio)?;
-   let mut result=local(&audio,&model,language.as_deref())?;
+   let mut result=local(&audio,&model,language.as_deref(),Some(dur))?;
    result.duration_ms=dur;emit(&app2,&project_id,"completed",100.0,1,1,"Transcrição concluída");Ok(result)
   })();let _=std::fs::remove_dir_all(temp);result
  }).await.map_err(|e|format!("A transcrição foi interrompida: {e}"))?
@@ -145,7 +154,7 @@ pub async fn nova_transcribe_voice_reference(
             }
 
             let _ = crate::nova_runtime::dependency_queue::report_operation_log("Executando reconhecimento de fala local com Faster-Whisper");
-            let transcript = local(&normalized, "small", None)?;
+            let transcript = local(&normalized, "small", None, Some(duration_ms))?;
             let text = transcript.cues.into_iter()
                 .map(|cue| cue.text.trim().to_string())
                 .filter(|cue| !cue.is_empty())

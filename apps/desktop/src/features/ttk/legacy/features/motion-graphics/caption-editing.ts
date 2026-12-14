@@ -1,4 +1,6 @@
 import type { MotionGraphic } from "./model";
+import type { TimelineClip } from "../timeline/model";
+import { clipEnd } from "../timeline/model";
 
 export type CaptionSplitResult =
   | { ok: true; first: MotionGraphic; second: MotionGraphic; splitAtMs: number }
@@ -145,5 +147,146 @@ export function captionStyleFrom(item: MotionGraphic): Partial<MotionGraphic> {
     captionWidth: item.captionWidth,
     captionPaddingEm: item.captionPaddingEm,
     y: item.y,
+  };
+}
+
+/** Shifts a caption (and its word timings) by a timeline delta. */
+export function shiftCaption(item: MotionGraphic, deltaMs: number): MotionGraphic {
+  if (!deltaMs) return item;
+  const startMs = Math.max(0, item.startMs + deltaMs);
+  const applied = startMs - item.startMs;
+  return {
+    ...item,
+    startMs,
+    endMs: item.endMs + applied,
+    durationMs: item.endMs - item.startMs,
+    captionWords: (item.captionWords || []).map(word => ({
+      ...word,
+      startMs: word.startMs + applied,
+      endMs: word.endMs + applied,
+    })),
+  };
+}
+
+/**
+ * Moves the captions generated from a clip together with the clip.
+ * Captions already moved as explicit group members (excludeIds) are skipped
+ * so a group drag never shifts them twice.
+ */
+export function shiftCaptionsForClipMove(
+  items: MotionGraphic[],
+  clipId: string,
+  deltaMs: number,
+  excludeIds?: ReadonlySet<string>,
+): MotionGraphic[] {
+  if (!deltaMs) return items;
+  return items.map(item =>
+    item.isCaption && item.sourceClipId === clipId && !excludeIds?.has(item.id)
+      ? shiftCaption(item, deltaMs)
+      : item);
+}
+
+/**
+ * Keeps a clip's captions aligned after a trim (source range change).
+ *
+ * A caption at timeline T covers source time sourceStart + (T - timelineStart),
+ * so the alignment delta is (newTimelineStart - newSourceStart) minus
+ * (oldTimelineStart - oldSourceStart). This covers both trim styles in the
+ * editor: dragging the start edge (timelineStart moves with the cut, delta 0,
+ * captions stay put) and the property sliders (timelineStart fixed, content
+ * shifts under the captions). Captions left entirely outside the new clip
+ * interval are removed; partially overlapping ones are clipped to the
+ * interval, including their word timings. Word text is preserved even when
+ * the visible window shrinks.
+ */
+export function adjustCaptionsForClipTrim(
+  items: MotionGraphic[],
+  before: TimelineClip,
+  after: TimelineClip,
+): MotionGraphic[] {
+  const deltaMs = (after.timelineStartMs - after.sourceStartMs)
+    - (before.timelineStartMs - before.sourceStartMs);
+  const intervalStart = after.timelineStartMs;
+  const intervalEnd = clipEnd(after);
+  const result: MotionGraphic[] = [];
+  for (const item of items) {
+    if (!item.isCaption || item.sourceClipId !== after.id) {
+      result.push(item);
+      continue;
+    }
+    const shifted = shiftCaption(item, deltaMs);
+    if (shifted.endMs <= intervalStart || shifted.startMs >= intervalEnd) continue;
+    const startMs = Math.max(intervalStart, shifted.startMs);
+    const endMs = Math.min(intervalEnd, shifted.endMs);
+    if (endMs - startMs < 1) continue;
+    const words = (shifted.captionWords || [])
+      .filter(word => word.endMs > startMs && word.startMs < endMs)
+      .map(word => ({
+        ...word,
+        startMs: Math.max(startMs, word.startMs),
+        endMs: Math.min(endMs, word.endMs),
+      }))
+      .filter(word => word.endMs > word.startMs);
+    result.push({ ...shifted, startMs, endMs, durationMs: endMs - startMs, captionWords: words });
+  }
+  return result;
+}
+
+/**
+ * Field-level merge for an asynchronous caption job (alignment/translation):
+ * `base` is the caption as it was when the job started, `incoming` is the
+ * job result and `current` is the caption now. Fields the user edited while
+ * the job ran (current differs from base) win over the job result; untouched
+ * fields take the incoming value. Aligned word timings are only applied when
+ * the text was not edited (they would no longer match), and are shifted by
+ * the local timing delta when the user moved the caption during the job.
+ */
+export function mergeCaptionJobUpdate(
+  current: MotionGraphic,
+  base: MotionGraphic | undefined,
+  incoming: MotionGraphic,
+): MotionGraphic {
+  if (!base) {
+    return {
+      ...current,
+      captionEnglish: incoming.captionEnglish,
+      captionTranslation: incoming.captionTranslation,
+      captionTranslationLanguage: incoming.captionTranslationLanguage,
+      captionMode: incoming.captionMode,
+      captionWords: incoming.captionWords,
+      text: incoming.text,
+      startMs: incoming.startMs,
+      endMs: incoming.endMs,
+      durationMs: incoming.durationMs,
+    };
+  }
+  const textEdited = (current.captionEnglish || current.text) !== (base.captionEnglish || base.text);
+  const translationEdited = (current.captionTranslation || "") !== (base.captionTranslation || "");
+  const timingEdited = Math.abs(current.startMs - base.startMs) >= 1
+    || Math.abs(current.endMs - base.endMs) >= 1;
+  const startMs = timingEdited ? current.startMs : incoming.startMs;
+  const endMs = timingEdited ? current.endMs : incoming.endMs;
+  let captionWords = current.captionWords;
+  if (!textEdited && incoming.captionWords) {
+    const wordShift = timingEdited ? current.startMs - incoming.startMs : 0;
+    captionWords = incoming.captionWords.map(word => ({
+      ...word,
+      startMs: word.startMs + wordShift,
+      endMs: word.endMs + wordShift,
+    }));
+  }
+  return {
+    ...current,
+    captionEnglish: textEdited ? current.captionEnglish : incoming.captionEnglish,
+    text: textEdited ? current.text : incoming.text,
+    captionTranslation: translationEdited ? current.captionTranslation : incoming.captionTranslation,
+    captionTranslationLanguage: translationEdited
+      ? current.captionTranslationLanguage
+      : incoming.captionTranslationLanguage,
+    captionMode: textEdited ? current.captionMode : incoming.captionMode,
+    captionWords,
+    startMs,
+    endMs,
+    durationMs: endMs - startMs,
   };
 }

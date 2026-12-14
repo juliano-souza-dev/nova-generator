@@ -329,6 +329,7 @@ fn translate_cue_streaming(
     }
 
     let client = Client::builder()
+        .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(240))
         .build()
         .map_err(|e| e.to_string())?;
@@ -578,6 +579,13 @@ fn build_contract_suggestion(
 }
 
 const MAX_ATTEMPTS_PER_MODEL: usize = 2;
+/// HTTP 429 (rate limit) é transitório: em vez de aposentar o modelo pelo
+/// resto da execução (e abortar quando todos limitam), tenta de novo com
+/// backoff respeitando o Retry-After, até este teto de tentativas.
+const MAX_RATE_LIMIT_ATTEMPTS: usize = 4;
+/// Teto da espera entre tentativas: respeita Retry-After longos sem deixar a
+/// tradução pendurada por tempo arbitrário.
+const MAX_RETRY_DELAY_SECS: u64 = 120;
 
 fn editorial_fallback_models() -> [&'static str; 3] {
     [
@@ -591,19 +599,31 @@ fn is_fatal_provider_error(error: &str) -> bool {
     error.contains("Groq HTTP 401") || error.contains("Groq HTTP 402")
 }
 
+fn is_rate_limited(error: &str) -> bool {
+    error.contains("Groq HTTP 429")
+}
+
 fn should_skip_model(error: &str) -> bool {
-    // Rate limits and model/parameter incompatibilities should move directly
-    // to the next model instead of wasting retries against the same one.
-    ["Groq HTTP 400", "Groq HTTP 403", "Groq HTTP 404", "Groq HTTP 422", "Groq HTTP 429"]
+    // Incompatibilidade de modelo/parâmetro não se resolve tentando de novo:
+    // vai direto ao próximo modelo. 429 NÃO entra aqui — é transitório e tem
+    // retry próprio com backoff (MAX_RATE_LIMIT_ATTEMPTS).
+    ["Groq HTTP 400", "Groq HTTP 403", "Groq HTTP 404", "Groq HTTP 422"]
         .iter()
         .any(|marker| error.contains(marker))
 }
 
 fn retry_delay(error: &str, attempt: usize) -> Duration {
+    // Retry-After da Groq pode vir fracionário (ex.: "1.5"); arredonda p/ cima.
     let retry_after = error.split("[retry-after: ").nth(1)
         .and_then(|value| value.split(']').next())
-        .and_then(|value| value.parse::<u64>().ok());
-    Duration::from_secs(retry_after.unwrap_or_else(|| 2_u64.pow(attempt as u32 + 1)).clamp(1, 30))
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map(|value| value.ceil() as u64);
+    // Sem Retry-After: backoff exponencial 2s, 4s, 8s, 16s...
+    let exponential = 2_u64.saturating_pow(attempt as u32 + 1);
+    Duration::from_secs(
+        retry_after.unwrap_or(exponential).clamp(1, MAX_RETRY_DELAY_SECS),
+    )
 }
 
 fn load_translation_job(path: &PathBuf, source_hash: &str, include_words: bool, include_units: bool) -> TranslationJob {
@@ -720,7 +740,9 @@ pub async fn translate_project_subtitles(
 
                 'model_fallback: for (model_index, model) in models.iter().enumerate() {
                     let mut last_error = String::from("Nenhuma tentativa executada.");
-                    for attempt in 0..MAX_ATTEMPTS_PER_MODEL {
+                    let mut attempt = 0_usize;
+                    let mut attempts_allowed = MAX_ATTEMPTS_PER_MODEL;
+                    while attempt < attempts_allowed {
                         match translate_cue_streaming(
                             model, &key, &endpoint, cue, &context,
                             include_word_translations, include_semantic_units
@@ -773,18 +795,34 @@ pub async fn translate_project_subtitles(
                             unavailable_models.insert((*model).to_string());
                             break;
                         }
-                        if attempt + 1 < MAX_ATTEMPTS_PER_MODEL {
-                            let delay = retry_delay(&last_error, attempt);
+                        if is_rate_limited(&last_error) {
+                            // 429: amplia o teto e espera o Retry-After/backoff
+                            // em vez de aposentar o modelo ou abortar a tradução.
+                            attempts_allowed = MAX_RATE_LIMIT_ATTEMPTS;
+                        }
+                        attempt += 1;
+                        if attempt < attempts_allowed {
+                            let delay = retry_delay(&last_error, attempt - 1);
                             emit(
                                 &app2, &project_id, &asset_id, "retrying",
                                 index as f32 / total as f32 * 100.0, index, total,
                                 &format!(
-                                    "Falha recuperável no modelo {model} ({}/{}). Nova tentativa em {}s...",
-                                    attempt + 1, MAX_ATTEMPTS_PER_MODEL, delay.as_secs()
+                                    "{} no modelo {model} ({}/{}). Nova tentativa em {}s...",
+                                    if is_rate_limited(&last_error) {
+                                        "Limite de requisições da Groq atingido"
+                                    } else {
+                                        "Falha recuperável"
+                                    },
+                                    attempt, attempts_allowed, delay.as_secs()
                                 )
                             );
                             thread::sleep(delay);
                         }
+                    }
+                    if is_rate_limited(&last_error) {
+                        // Esgotou o retry neste modelo: fora das próximas
+                        // legendas desta execução (o fallback cobre o resto).
+                        unavailable_models.insert((*model).to_string());
                     }
 
                     failures.push(format!("{model}: {last_error}"));
@@ -844,4 +882,33 @@ pub async fn translate_project_subtitles(
             "Contrato editorial 1.3 concluído; rascunho montado e salvo pelo Nova Generator.");
         Ok(translations)
     }).await.map_err(|e| format!("A tradução foi interrompida: {e}"))?
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    #[test]
+    fn rate_limit_is_not_a_skip_model_error() {
+        assert!(is_rate_limited("Groq HTTP 429 Too Many Requests: x [retry-after: 7]"));
+        assert!(!should_skip_model("Groq HTTP 429 Too Many Requests: x [retry-after: 7]"));
+        assert!(should_skip_model("Groq HTTP 404 Not Found: x [retry-after: ]"));
+    }
+
+    #[test]
+    fn retry_delay_respects_retry_after_and_caps_it() {
+        assert_eq!(retry_delay("Groq HTTP 429: x [retry-after: 7]", 0), Duration::from_secs(7));
+        assert_eq!(retry_delay("Groq HTTP 429: x [retry-after: 1.5]", 0), Duration::from_secs(2));
+        assert_eq!(
+            retry_delay("Groq HTTP 429: x [retry-after: 3600]", 0),
+            Duration::from_secs(MAX_RETRY_DELAY_SECS)
+        );
+    }
+
+    #[test]
+    fn retry_delay_backs_off_exponentially_without_retry_after() {
+        assert_eq!(retry_delay("Groq HTTP 429: x [retry-after: ]", 0), Duration::from_secs(2));
+        assert_eq!(retry_delay("Groq HTTP 429: x [retry-after: ]", 1), Duration::from_secs(4));
+        assert_eq!(retry_delay("Groq HTTP 429: x [retry-after: ]", 2), Duration::from_secs(8));
+    }
 }

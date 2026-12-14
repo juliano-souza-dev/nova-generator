@@ -56,3 +56,28 @@ pub fn get_project_asset_path(
     }
     Ok(file_path.to_string_lossy().into_owned())
 }
+
+#[tauri::command]
+pub fn load_ttk_timeline(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Option<String>, String> {
+    state.projects.load_timeline(&project_id)
+}
+
+#[tauri::command]
+pub fn save_ttk_timeline(
+    state: State<'_, AppState>,
+    project_id: String,
+    payload: String,
+) -> Result<(), String> {
+    state.projects.save_timeline(&project_id, &payload)
+}
+
+#[tauri::command]
+pub fn ttk_delete_project(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<(), String> {
+    state.projects.delete(&project_id)
+}

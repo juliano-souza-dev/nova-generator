@@ -93,8 +93,9 @@ fn ffprobe(ffmpeg_path: &Path) -> Result<PathBuf, String> {
     Err("ffprobe não foi encontrado. Instale a distribuição completa do FFmpeg.".into())
 }
 fn duration_ms(probe: &Path, input: &Path) -> Result<u64, String> {
-    let output = crate::process::hidden_command(probe).args(["-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1"])
-        .arg(input).output().map_err(|e| format!("Falha ao consultar duração do áudio: {e}"))?;
+    let mut command = crate::process::hidden_command(probe);
+    command.args(["-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1"]).arg(input);
+    let output = crate::process::output_with_timeout(&mut command, Duration::from_secs(60), "A consulta de duração do áudio", false)?;
     if !output.status.success() { return Err(String::from_utf8_lossy(&output.stderr).to_string()); }
     let seconds = String::from_utf8_lossy(&output.stdout).trim().parse::<f64>().map_err(|_| "Não foi possível identificar a duração do áudio.")?;
     Ok((seconds.max(0.0) * 1000.0).round() as u64)
@@ -113,9 +114,10 @@ fn safe_asset_path(media: &MediaService, storage: &MediaStorage, project_id: &st
     Ok(path)
 }
 fn extract_audio(ffmpeg_path: &Path, source: &Path, destination: &Path) -> Result<(), String> {
-    let output = crate::process::hidden_command(ffmpeg_path).args(["-y","-hide_banner","-loglevel","error","-i"])
-        .arg(source).args(["-vn","-ac","1","-ar","16000","-c:a","flac"]).arg(destination)
-        .output().map_err(|e| format!("Não foi possível iniciar o FFmpeg: {e}"))?;
+    let mut command = crate::process::hidden_command(ffmpeg_path);
+    command.args(["-y","-hide_banner","-loglevel","error","-i"])
+        .arg(source).args(["-vn","-ac","1","-ar","16000","-c:a","flac"]).arg(destination);
+    let output = crate::process::output_with_timeout(&mut command, crate::process::FFMPEG_EXTRACT_TIMEOUT, "A extração de áudio do FFmpeg", false)?;
     if !output.status.success() { return Err(format!("Falha ao preparar o áudio: {}", String::from_utf8_lossy(&output.stderr).chars().take(600).collect::<String>())); }
     Ok(())
 }
@@ -160,7 +162,23 @@ fn extract_audio_range(
     });
 
     let mut current_time_us = 0_u64;
+    // Extração é rápida em relação à duração; teto generoso só p/ processo pendurado.
+    let timeout = Duration::from_secs(5 * 60)
+        .saturating_add(Duration::from_millis(duration_ms.saturating_mul(2)));
+    let deadline = std::time::Instant::now() + timeout;
+    let mut interruption: Option<String> = None;
     loop {
+        if crate::nova_runtime::dependency_queue::cancel_requested() {
+            interruption = Some("Transcrição cancelada pelo usuário.".into());
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            interruption = Some(format!(
+                "A extração de áudio excedeu o tempo limite de {} min e foi interrompida.",
+                timeout.as_secs() / 60
+            ));
+            break;
+        }
         match receiver.recv_timeout(Duration::from_secs(5)) {
             Ok(line) => {
                 if let Some(value) = line.strip_prefix("out_time_ms=") {
@@ -179,6 +197,10 @@ fn extract_audio_range(
         }
     }
 
+    if let Some(error) = interruption {
+        crate::process::kill_child_tree(&mut child);
+        return Err(error);
+    }
     let status = child.wait().map_err(|e| format!("Falha ao aguardar o FFmpeg: {e}"))?;
     let _ = reader.join();
     let errors = stderr_reader.join().unwrap_or_default().join("\n");
@@ -190,6 +212,9 @@ fn extract_audio_range(
 
 pub fn transcribe(app: AppHandle, media: MediaService, storage: MediaStorage, project_id: String, asset_id: String, language: Option<String>, local_model: String, source_start_ms: Option<u64>, source_end_ms: Option<u64>) -> Result<TranscriptResult, String> {
     if !["tiny", "base", "small", "medium", "large-v3"].contains(&local_model.as_str()) { return Err("Modelo local não reconhecido.".into()); }
+    // Zera a flag global de cancelamento no início: a partir daqui, um pedido
+    // de cancelamento interrompe extração e worker (ver local.rs).
+    crate::nova_runtime::dependency_queue::begin_operation();
     let source = safe_asset_path(&media, &storage, &project_id, &asset_id)?;
     let ffmpeg_path = ffmpeg()?;
     let temp = std::env::temp_dir().join(format!("framelab-asr-{}", uuid::Uuid::new_v4()));
@@ -208,6 +233,7 @@ pub fn transcribe(app: AppHandle, media: MediaService, storage: MediaStorage, pr
             &audio,
             &local_model,
             language.as_deref(),
+            Some(duration),
             &mut |stage, percent, done, total, message| {
                 emit(&app,&project_id,stage,percent,done,total,message);
             },

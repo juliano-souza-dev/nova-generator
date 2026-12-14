@@ -1,8 +1,8 @@
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    process::Stdio,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -26,20 +26,102 @@ pub struct YoutubeCacheEntry {
     pub expires_at: u64,
 }
 
+// ---------------------------------------------------------------------------
+// Lock por vídeo
+//
+// O cache é compartilhado por dois caminhos (TTK aqui e Nova em media.rs) que
+// gravam o mesmo <videoId>.mp4/<videoId>.json. Antes um lock global
+// serializava tudo: preparar um vídeo bloqueava recorte/limpeza de qualquer
+// outro, e o caminho do Nova nem participava do lock (download duplicado do
+// mesmo vídeo era possível). Agora cada vídeo tem seu Mutex, compartilhado
+// pelos dois caminhos via este registro estático.
+// ---------------------------------------------------------------------------
+
+fn video_locks() -> &'static Mutex<HashMap<String, Arc<Mutex<()>>>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Mutex do vídeo no cache compartilhado. Quem for baixar, recortar, renovar
+/// ou apagar os arquivos de um vídeo segura este lock durante a operação.
+pub(crate) fn shared_video_lock(video_id: &str) -> Arc<Mutex<()>> {
+    let mut locks = video_locks().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // Poda entradas sem dono para o mapa não crescer para sempre.
+    locks.retain(|id, lock| id == video_id || Arc::strong_count(lock) > 1);
+    Arc::clone(
+        locks
+            .entry(video_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
+
+/// Trava o Mutex de um vídeo, tolerando poison (um panic anterior não pode
+/// inutilizar o cache pelo resto da sessão). Uso:
+/// `let lock = shared_video_lock(id); let _guard = lock_guard(&lock);`
+pub(crate) fn lock_guard(lock: &Arc<Mutex<()>>) -> std::sync::MutexGuard<'_, ()> {
+    lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Lê o manifesto de forma tolerante aos dois esquemas que escrevem no cache
+/// (TTK: lastAttemptAt; Nova/media.rs: updatedAt+reused). Ambos têm videoId,
+/// title, durationMs, filePath e expiresAt — é só disso que o TTL precisa.
+fn read_manifest(path: &Path) -> Option<YoutubeCacheEntry> {
+    let raw = fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    Some(YoutubeCacheEntry {
+        video_id: value.get("videoId")?.as_str()?.to_string(),
+        title: value.get("title").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+        duration_ms: value.get("durationMs").and_then(|v| v.as_u64()),
+        file_path: value.get("filePath").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
+        last_attempt_at: value
+            .get("lastAttemptAt")
+            .or_else(|| value.get("updatedAt"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or_default(),
+        expires_at: value.get("expiresAt")?.as_u64()?,
+    })
+}
+
+fn remove_entry_files(root: &Path, video_id: &str) -> Result<(), String> {
+    let video = root.join(format!("{video_id}.mp4"));
+    if video.is_file() {
+        fs::remove_file(&video).map_err(|e| {
+            format!("Não foi possível remover o vídeo expirado {}: {e}", video.display())
+        })?;
+    }
+    let metadata = root.join(format!("{video_id}.json"));
+    if metadata.is_file() {
+        fs::remove_file(&metadata).map_err(|e| {
+            format!("Não foi possível remover o registro expirado {}: {e}", metadata.display())
+        })?;
+    }
+    Ok(())
+}
+
+/// Remove parciais de download (.{videoId}.download.<ext>[.part]) após falha
+/// ou timeout, para não acumular órfãos no diretório compartilhado.
+pub(crate) fn remove_download_partials(root: &Path, video_id: &str) {
+    let prefix = format!(".{video_id}.download.");
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(&prefix) && entry.path().is_file() {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct YoutubeCache {
     root: Option<PathBuf>,
-    operation_lock: Arc<Mutex<()>>,
 }
 
 impl YoutubeCache {
     /// The directory is supplied by Nova Generator through nova.directories.media.
     /// None means the application is not linked to a valid Nova Generator configuration.
     pub fn new(root: Option<PathBuf>) -> Self {
-        Self {
-            root,
-            operation_lock: Arc::new(Mutex::new(())),
-        }
+        Self { root }
     }
 
     fn root(&self) -> Result<&Path, String> {
@@ -48,21 +130,14 @@ impl YoutubeCache {
         })
     }
 
-    pub fn lock(&self) -> Result<MutexGuard<'_, ()>, String> {
-        self.operation_lock
-            .lock()
-            .map_err(|_| "O cache local do YouTube está indisponível.".to_string())
-    }
-
+    /// Apaga entradas expiradas (TTL de 7 dias). Vídeos em uso (lock ocupado
+    /// por download/recorte) são pulados e reavaliados na próxima limpeza;
+    /// após adquirir o lock, o manifesto é relido porque o lease pode ter
+    /// sido renovado entre a varredura e a aquisição.
     pub fn cleanup_expired(&self) -> Result<(), String> {
         if self.root.is_none() {
             return Ok(());
         }
-        let _guard = self.lock()?;
-        self.cleanup_expired_locked()
-    }
-
-    fn cleanup_expired_locked(&self) -> Result<(), String> {
         let root = self.root()?;
         fs::create_dir_all(root).map_err(|e| {
             format!("Não foi possível acessar biblioteca local de mídia ({}): {e}", root.display())
@@ -77,35 +152,40 @@ impl YoutubeCache {
             {
                 continue;
             }
-
-            let Ok(raw) = fs::read_to_string(&path) else { continue };
-            let Ok(entry) = serde_json::from_str::<YoutubeCacheEntry>(&raw) else { continue };
             let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else { continue };
-            if stem != entry.video_id || !is_valid_video_id(stem) || entry.expires_at > now {
+            if !is_valid_video_id(stem) {
+                continue;
+            }
+            let Some(entry) = read_manifest(&path) else { continue };
+            if entry.video_id != stem || entry.expires_at > now {
                 continue;
             }
 
-            // Each video is a flat <videoId>.mp4 file with a <videoId>.json lease.
-            let video = root.join(format!("{stem}.mp4"));
-            if video.is_file() {
-                fs::remove_file(&video).map_err(|e| {
-                    format!("Não foi possível remover o vídeo expirado {}: {e}", video.display())
-                })?;
+            let lock = shared_video_lock(stem);
+            let Ok(_guard) = lock.try_lock() else { continue };
+            match read_manifest(&path) {
+                Some(current) if current.video_id == stem && current.expires_at <= now_ms() => {
+                    remove_entry_files(root, stem)?;
+                }
+                _ => continue,
             }
-            fs::remove_file(&path).map_err(|e| {
-                format!("Não foi possível remover o registro expirado {}: {e}", path.display())
-            })?;
         }
         Ok(())
     }
 
     pub fn prepare(&self, url: &str, max_height: u32) -> Result<YoutubeCacheEntry, String> {
-        let _guard = self.lock()?;
-        self.cleanup_expired_locked()?;
-
-        let root = self.root()?;
+        let root = self.root()?.to_path_buf();
         let video_id = extract_video_id(url)?;
-        fs::create_dir_all(root).map_err(|e| {
+        // Um download por vídeo: chamadas simultâneas do mesmo vídeo esperam
+        // aqui e depois reaproveitam o resultado, sem baixar em duplicidade.
+        let video_lock = shared_video_lock(&video_id);
+        let _video_guard = lock_guard(&video_lock);
+        // TTL oportunista dos demais vídeos (este está com o lock ocupado e é
+        // tratado abaixo).
+        if let Err(error) = self.cleanup_expired() {
+            tracing::warn!(%error, "Could not clean expired YouTube cache entries");
+        }
+        fs::create_dir_all(&root).map_err(|e| {
             format!("Não foi possível criar/acessar o diretório biblioteca local de mídia ({}): {e}", root.display())
         })?;
 
@@ -114,17 +194,18 @@ impl YoutubeCache {
         let now = now_ms();
 
         if video.is_file() && fs::metadata(&video).map(|m| m.len() > 0).unwrap_or(false) {
-            if let Ok(raw) = fs::read_to_string(&metadata) {
-                if let Ok(mut cached) = serde_json::from_str::<YoutubeCacheEntry>(&raw) {
-                    if cached.video_id == video_id && cached.expires_at > now {
-                        cached.file_path = video.to_string_lossy().into_owned();
-                        cached.last_attempt_at = now;
-                        cached.expires_at = now.saturating_add(TTL_MS);
-                        write_manifest(&metadata, &cached)?;
-                        return Ok(cached);
-                    }
+            if let Some(mut cached) = read_manifest(&metadata) {
+                if cached.video_id == video_id && cached.expires_at > now {
+                    cached.file_path = video.to_string_lossy().into_owned();
+                    cached.last_attempt_at = now;
+                    cached.expires_at = now.saturating_add(TTL_MS);
+                    write_manifest(&metadata, &cached)?;
+                    return Ok(cached);
                 }
             }
+            // Expirado ou sem manifesto válido: apaga antes de baixar, para
+            // uma falha no download não deixar vídeo velho com lease novo.
+            remove_entry_files(&root, &video_id)?;
         }
 
         let info = YoutubeDownloader::inspect(url)?;
@@ -144,7 +225,8 @@ impl YoutubeCache {
             format!("bv*[height<={max_height}]+ba/b[height<={max_height}]")
         };
         let output_template = root.join(format!(".{video_id}.download.%(ext)s"));
-        let output = crate::process::hidden_command(program)
+        let mut command = crate::process::hidden_command(program);
+        command
             .args(prefix)
             .args([
                 "--no-warnings",
@@ -159,20 +241,29 @@ impl YoutubeCache {
             ])
             .arg(output_template.to_string_lossy().to_string())
             .arg("--")
-            .arg(&info.url)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|e| format!("Não foi possível iniciar o yt-dlp: {e}"))?;
+            .arg(&info.url);
+        let output = match crate::process::output_with_timeout(
+            &mut command,
+            crate::process::YTDLP_DOWNLOAD_TIMEOUT,
+            "O download do YouTube",
+            false,
+        ) {
+            Ok(output) => output,
+            Err(error) => {
+                remove_download_partials(&root, &video_id);
+                return Err(error);
+            }
+        };
 
         if !output.status.success() {
+            remove_download_partials(&root, &video_id);
             return Err(format!(
                 "Falha no download do YouTube: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
             ));
         }
 
-        let downloaded = fs::read_dir(root)
+        let downloaded = fs::read_dir(&root)
             .map_err(|e| e.to_string())?
             .filter_map(Result::ok)
             .map(|entry| entry.path())
@@ -195,6 +286,10 @@ impl YoutubeCache {
         Ok(entry)
     }
 
+    /// Valida e renova o lease. Quem chama deve segurar `lock_video(video_id)`
+    /// durante o uso do arquivo (o recorte faz isso), para a limpeza de TTL
+    /// não apagar o vídeo no meio da operação. Entrada expirada é apagada na
+    /// leitura, não só recusada.
     pub fn validate_entry(&self, video_id: &str) -> Result<YoutubeCacheEntry, String> {
         if !is_valid_video_id(video_id) {
             return Err("Identificador de vídeo inválido.".into());
@@ -214,15 +309,14 @@ impl YoutubeCache {
         }
 
         let metadata = root.join(format!("{video_id}.json"));
-        let raw = fs::read_to_string(&metadata)
-            .map_err(|_| "Dados de retenção do cache compartilhado não encontrados.".to_string())?;
-        let mut entry: YoutubeCacheEntry =
-            serde_json::from_str(&raw).map_err(|e| format!("Registro do cache inválido: {e}"))?;
+        let mut entry = read_manifest(&metadata)
+            .ok_or("Dados de retenção do cache compartilhado não encontrados ou inválidos. Prepare o vídeo novamente.")?;
 
         if entry.video_id != video_id {
             return Err("O registro do cache não corresponde ao ID do vídeo.".into());
         }
         if entry.expires_at <= now_ms() {
+            remove_entry_files(root, video_id)?;
             return Err("O cache deste vídeo expirou. Prepare-o novamente.".into());
         }
 
@@ -300,12 +394,7 @@ fn entry_from(info: &YoutubeInspection, path: &Path, now: u64) -> YoutubeCacheEn
 
 fn write_manifest(path: &Path, entry: &YoutubeCacheEntry) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(entry).map_err(|e| e.to_string())?;
-    let temporary = path.with_extension("json.tmp");
-    fs::write(&temporary, bytes).map_err(|e| e.to_string())?;
-    if path.exists() {
-        fs::remove_file(path).map_err(|e| e.to_string())?;
-    }
-    fs::rename(temporary, path).map_err(|e| e.to_string())
+    crate::fsutil::atomic_write(path, &bytes)
 }
 
 fn now_ms() -> u64 {
@@ -323,14 +412,16 @@ fn ytdlp_command() -> Result<(String, Vec<String>), String> {
         ("python", vec!["-m", "yt_dlp"]),
         ("python3", vec!["-m", "yt_dlp"]),
     ] {
-        if crate::process::hidden_command(program)
-            .args(&prefix)
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
+        let mut probe = crate::process::hidden_command(program);
+        probe.args(&prefix).arg("--version");
+        if crate::process::output_with_timeout(
+            &mut probe,
+            crate::process::TOOL_PROBE_TIMEOUT,
+            "A sondagem do yt-dlp",
+            false,
+        )
+        .map(|output| output.status.success())
+        .unwrap_or(false)
         {
             return Ok((program.into(), prefix.into_iter().map(str::to_string).collect()));
         }
@@ -362,5 +453,47 @@ mod tests {
         assert!(is_valid_video_id("dQw4w9WgXcQ"));
         assert!(!is_valid_video_id("../secret"));
         assert!(!is_valid_video_id("short"));
+    }
+
+    #[test]
+    fn same_video_shares_one_lock() {
+        let first = shared_video_lock("dQw4w9WgXcQ");
+        let second = shared_video_lock("dQw4w9WgXcQ");
+        assert!(Arc::ptr_eq(&first, &second));
+        let other = shared_video_lock("abcdefghijk");
+        assert!(!Arc::ptr_eq(&first, &other));
+    }
+
+    #[test]
+    fn manifest_reads_both_writer_schemas() {
+        let directory = tempfile::tempdir().unwrap();
+        let ttk_manifest = directory.path().join("abcdefghijk.json");
+        fs::write(&ttk_manifest, r#"{"videoId":"abcdefghijk","title":"T","durationMs":10,"filePath":"x.mp4","lastAttemptAt":5,"expiresAt":99}"#).unwrap();
+        let nova_manifest = directory.path().join("dQw4w9WgXcQ.json");
+        fs::write(&nova_manifest, r#"{"videoId":"dQw4w9WgXcQ","title":"N","durationMs":20,"filePath":"y.mp4","updatedAt":6,"expiresAt":100,"reused":true}"#).unwrap();
+        assert_eq!(read_manifest(&ttk_manifest).unwrap().expires_at, 99);
+        let nova = read_manifest(&nova_manifest).unwrap();
+        assert_eq!(nova.expires_at, 100);
+        assert_eq!(nova.last_attempt_at, 6);
+    }
+
+    #[test]
+    fn cleanup_removes_only_expired_entries() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        for (id, expires_at) in [("abcdefghijk", 1_u64), ("dQw4w9WgXcQ", now_ms() + TTL_MS)] {
+            fs::write(root.join(format!("{id}.mp4")), b"video").unwrap();
+            fs::write(
+                root.join(format!("{id}.json")),
+                format!(r#"{{"videoId":"{id}","title":"T","durationMs":1,"filePath":"x","updatedAt":1,"expiresAt":{expires_at},"reused":false}}"#),
+            )
+            .unwrap();
+        }
+        let cache = YoutubeCache::new(Some(root.to_path_buf()));
+        cache.cleanup_expired().unwrap();
+        assert!(!root.join("abcdefghijk.mp4").exists());
+        assert!(!root.join("abcdefghijk.json").exists());
+        assert!(root.join("dQw4w9WgXcQ.mp4").exists());
+        assert!(root.join("dQw4w9WgXcQ.json").exists());
     }
 }

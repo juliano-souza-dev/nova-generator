@@ -127,13 +127,69 @@ fn duplicate_project(app: tauri::AppHandle, id: String) -> Result<Project, Strin
     Ok(copy)
 }
 
+/// Apaga app_data/projects/<id> (mídias/legendas do projeto comum) com as
+/// mesmas garantias do storage TTK: id validado, alvo filho direto do
+/// diretório de projetos, symlink removido como link (nunca seguido).
+fn remove_common_project_directory(app: &tauri::AppHandle, id: &str) -> Result<(), String> {
+    if id.is_empty() || id.len() > 64
+        || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Identificador de projeto inválido.".into());
+    }
+    let projects_directory = app.path().app_data_dir().map_err(|e| e.to_string())?.join("projects");
+    let target = projects_directory.join(id);
+    let metadata = match fs::symlink_metadata(&target) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("Não foi possível acessar a pasta do projeto: {error}")),
+    };
+    if metadata.file_type().is_symlink() {
+        return fs::remove_file(&target)
+            .map_err(|error| format!("Não foi possível remover o link da pasta do projeto: {error}"));
+    }
+    let canonical_parent = projects_directory.canonicalize()
+        .map_err(|error| format!("Não foi possível acessar o diretório de projetos: {error}"))?;
+    let canonical_target = target.canonicalize()
+        .map_err(|error| format!("Não foi possível acessar a pasta do projeto: {error}"))?;
+    if canonical_target.parent() != Some(canonical_parent.as_path()) {
+        return Err("A pasta do projeto está fora do diretório de dados do aplicativo.".into());
+    }
+    fs::remove_dir_all(&canonical_target)
+        .map_err(|error| format!("Não foi possível apagar os arquivos do projeto: {error}"))
+}
+
 #[tauri::command]
 fn delete_project(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let mut projects = read_projects(&app)?;
-    let previous = projects.len();
+    let target = projects.iter().find(|p| p.id == id).cloned()
+        .ok_or("Projeto não encontrado.")?;
     projects.retain(|p| p.id != id);
-    if projects.len() == previous { return Err("Projeto não encontrado.".into()); }
-    write_projects(&app, &projects)
+    write_projects(&app, &projects)?;
+
+    // Projeto fora da lista: agora apaga os arquivos do disco (antes ficavam
+    // órfãos para sempre). Projeto TTK sai também do SQLite + pasta TTK
+    // (mídias e timeline.json).
+    let mut failures = Vec::new();
+    if let Err(error) = remove_common_project_directory(&app, &target.id) {
+        failures.push(error);
+    }
+    if let Some(ttk_project_id) = &target.ttk_project_id {
+        let state = app.state::<state::AppState>();
+        if let Err(error) = state.projects.delete(ttk_project_id) {
+            // Linha TTK já ausente (órfão antigo): tenta ao menos a pasta.
+            if let Err(storage_error) = state.media_storage.remove_project_directory(ttk_project_id) {
+                failures.push(format!("{error} ({storage_error})"));
+            }
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "O projeto foi excluído, mas alguns arquivos não puderam ser apagados: {}",
+            failures.join("; ")
+        ))
+    }
 }
 
 #[tauri::command]
@@ -225,6 +281,9 @@ pub fn run() {
             translation_contract::prepare_external_translation_package, translation_contract::prepare_timeline_clip_external_translation_package,
             ttk::commands::media::projects::ttk_list_projects,
             ttk::commands::media::projects::ttk_create_project,
+            ttk::commands::media::projects::ttk_delete_project,
+            ttk::commands::media::projects::load_ttk_timeline,
+            ttk::commands::media::projects::save_ttk_timeline,
             ttk::commands::media::projects::open_project,
             ttk::commands::media::projects::list_project_assets,
             ttk::commands::media::projects::get_project_asset_path,

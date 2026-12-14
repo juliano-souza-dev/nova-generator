@@ -70,6 +70,15 @@ export const desktopApi = {
   importGlobalSound: (sourcePath: string, name: string) => invoke<GlobalSound>("import_global_sound", { sourcePath, name }),
   getGlobalSoundPath: (soundId: string) => invoke<string>("get_global_sound_path", { soundId }),
   deleteGlobalSound: (soundId: string) => invoke<void>("delete_global_sound", { soundId }),
+  // TTK timeline persistence: the backend stores one serialized JSON payload
+  // per project. `null` means nothing was saved yet (first open / migration
+  // from the legacy localStorage cache is the caller's job).
+  loadTtkTimeline: (projectId: string) =>
+    invoke<string | null>("load_ttk_timeline", { projectId }),
+
+  saveTtkTimeline: (projectId: string, payload: string) =>
+    invoke<void>("save_ttk_timeline", { projectId, payload }),
+
   listProjects: () => invoke<Project[]>("ttk_list_projects"),
 
   openProject: (projectId: string) =>

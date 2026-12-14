@@ -1,10 +1,12 @@
 mod captions;
+mod elements;
 pub mod ffmpeg;
 
 use captions::{
     ass_caption_script, caption_background_geometry, ffmpeg_escape_expression,
     ffmpeg_escape_filter_path, wrap_text_for_export,
 };
+use elements::{motion_element_filters, resolve_element_font_file, ExportMotionElement};
 use ffmpeg::{ensure_ffmpeg_capabilities, media_has_audio_stream};
 pub use ffmpeg::check_ffmpeg;
 pub(crate) use ffmpeg::resolve_ffmpeg_executable;
@@ -135,6 +137,8 @@ pub struct ExportRequest {
     image_overlays: Vec<ExportImageOverlay>,
     #[serde(default)]
     sound_effects: Vec<ExportSoundEffect>,
+    #[serde(default)]
+    motion_elements: Vec<ExportMotionElement>,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -156,7 +160,7 @@ pub async fn export_timeline(
     tauri::async_runtime::spawn_blocking(move || {
         use std::{io::{BufRead, BufReader, Read}, path::PathBuf, process::Stdio, thread};
 
-        if request.clips.is_empty() && request.motion.is_empty() {
+        if request.clips.is_empty() && request.motion.is_empty() && request.motion_elements.is_empty() {
             return Err("Adicione narração, mídia ou textos à timeline antes de exportar.".to_string());
         }
         let destination = PathBuf::from(&request.destination);
@@ -279,6 +283,12 @@ pub async fn export_timeline(
 
         for item in &request.motion {
             total_ms = total_ms.max(item.end_ms);
+        }
+        for item in &request.motion_elements {
+            // The progress bar follows the video; it never extends it.
+            if !item.is_progress_bar() {
+                total_ms = total_ms.max(item.end_ms());
+            }
         }
         if total_ms == 0 {
             return Err("A duração da timeline é inválida.".into());
@@ -409,7 +419,7 @@ pub async fn export_timeline(
                         format!("gte(t,{step_start:.6})*lt(t,{step_end:.6})")
                     };
                     let enable = ffmpeg_escape_expression(&enable);
-                    filter_parts.push(format!("[{current}]drawtext=fontfile='{font_file}':textfile='{text_file}':fontcolor={color}:fontsize={}:x='{base_x}':y='{anchor_y}-text_h/2':enable='{enable}'[{next}]", item.font_size.clamp(18, 180)));
+                    filter_parts.push(format!("[{current}]drawtext=fontfile='{font_file}':textfile='{text_file}':expansion=none:fontcolor={color}:fontsize={}:x='{base_x}':y='{anchor_y}-text_h/2':enable='{enable}'[{next}]", item.font_size.clamp(18, 180)));
                     current = next;
                 }
                 previous = current;
@@ -432,7 +442,7 @@ pub async fn export_timeline(
             let x_expr = ffmpeg_escape_expression(&x);
             let wrapped_text = wrap_text_for_export(&item.text, item.font_size);
             let text_file = write_motion_text_file(&wrapped_text, &mut text_temp_files)?;
-            filter_parts.push(format!("[{previous}]drawtext=fontfile='{font_file}':textfile='{text_file}':fontcolor={color}:fontsize='max(1\\,{}*({scale_expr}))':alpha='{alpha_expr}':x='{x_expr}':y='{anchor_y}-text_h/2':enable='between(t\\,{start:.3}\\,{end:.3})'[{next}]", item.font_size.clamp(18, 180)));
+            filter_parts.push(format!("[{previous}]drawtext=fontfile='{font_file}':textfile='{text_file}':expansion=none:fontcolor={color}:fontsize='max(1\\,{}*({scale_expr}))':alpha='{alpha_expr}':x='{x_expr}':y='{anchor_y}-text_h/2':enable='between(t\\,{start:.3}\\,{end:.3})'[{next}]", item.font_size.clamp(18, 180)));
             previous = next;
         }
         for (icon_position, (input_index, motion_index, item)) in icon_inputs.iter().enumerate() {
@@ -466,6 +476,22 @@ pub async fn export_timeline(
             let enable = ffmpeg_escape_expression(&format!("gte(t,{:.6})*lt(t,{:.6})", item.start_ms as f64 / 1000.0, item.end_ms as f64 / 1000.0));
             filter_parts.push(format!("[{previous}][{icon_stream}]overlay=x='{x_expr}':y='{y_expr}':format=auto:eof_action=pass:shortest=0:enable='{enable}'[{next}]"));
             previous = next;
+        }
+        let mut element_required_filters: Vec<&'static str> = Vec::new();
+        if !request.motion_elements.is_empty() {
+            let font_file = resolve_element_font_file();
+            let output = motion_element_filters(&request.motion_elements, total_ms, &previous, &font_file);
+            for (path, content) in &output.text_files {
+                if let Err(error) = std::fs::write(path, content.as_bytes()) {
+                    for path in &icon_temp_files { let _ = std::fs::remove_file(path); }
+                    for path in &text_temp_files { let _ = std::fs::remove_file(path); }
+                    return Err(format!("Não foi possível preparar o texto do elemento para exportação: {error}"));
+                }
+                text_temp_files.push(path.clone());
+            }
+            filter_parts.extend(output.parts);
+            previous = output.label;
+            element_required_filters = output.required_filters;
         }
         filter_parts.push(format!("[{previous}]format=yuv420p[vout]"));
 
@@ -509,6 +535,11 @@ pub async fn export_timeline(
         }
         if !icon_inputs.is_empty() {
             required_filters.push("colorchannelmixer");
+        }
+        for filter in element_required_filters {
+            if !required_filters.contains(&filter) {
+                required_filters.push(filter);
+            }
         }
         if !audio_labels.is_empty() {
             required_filters.extend(["asetpts", "volume", "adelay", "amix", "alimiter", "atrim"]);

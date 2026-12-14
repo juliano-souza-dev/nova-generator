@@ -6,4 +6,6 @@ pub trait ProjectRepository: Send + Sync {
     fn project_exists(&self, project_id: &str) -> Result<bool, String>;
     fn list_assets(&self, project_id: &str) -> Result<Vec<MediaAsset>, String>;
     fn add_assets(&self, project_id: &str, assets: &[MediaAsset]) -> Result<(), String>;
+    /// Remove o projeto (assets caem por ON DELETE CASCADE). false = não existia.
+    fn delete_project(&self, project_id: &str) -> Result<bool, String>;
 }

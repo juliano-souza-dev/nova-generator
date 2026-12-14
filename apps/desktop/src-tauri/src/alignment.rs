@@ -5,7 +5,9 @@ use std::{
     fs,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, ChildStdout, Stdio},
+    process::{Child, ChildStdin, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -52,7 +54,19 @@ struct AlignedWord {
 struct AlignmentWorker {
     child: Child,
     input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    // Linhas do worker chegam por canal (thread leitora): ler direto do pipe
+    // bloquearia para sempre num worker pendurado, sem chance de timeout.
+    output: mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    requests_done: usize,
+}
+
+/// Teto por bloco do WhisperX. O primeiro bloco inclui baixar/carregar o
+/// modelo de alinhamento; os seguintes são só inferência sobre um trecho
+/// curto, então o teto é bem menor. Proporcional à duração do bloco.
+fn alignment_timeout(block_duration_ms: u64, first_request: bool) -> Duration {
+    let base = if first_request { 20 * 60 } else { 5 * 60 };
+    Duration::from_secs(base)
+        .saturating_add(Duration::from_millis(block_duration_ms.saturating_mul(5)))
 }
 
 impl AlignmentWorker {
@@ -81,11 +95,28 @@ impl AlignmentWorker {
             .spawn()
             .map_err(|e| format!("Não foi possível iniciar o worker local do WhisperX: {e}"))?;
         let input = child.stdin.take().ok_or("Não foi possível abrir a entrada do WhisperX.")?;
-        let output = child.stdout.take().ok_or("Não foi possível abrir a saída do WhisperX.")?;
-        Ok(Self { child, input, output: BufReader::new(output) })
+        let stdout = child.stdout.take().ok_or("Não foi possível abrir a saída do WhisperX.")?;
+        let (sender, output) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut bytes = Vec::new();
+                match reader.read_until(b'\n', &mut bytes) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if sender.send(Ok(bytes)).is_err() { break; }
+                    }
+                    Err(error) => {
+                        let _ = sender.send(Err(error));
+                        break;
+                    }
+                }
+            }
+        });
+        Ok(Self { child, input, output, requests_done: 0 })
     }
 
-    fn align(&mut self, audio: &Path, text: &str, language: &str) -> Result<Vec<AlignedWord>, String> {
+    fn align(&mut self, audio: &Path, text: &str, language: &str, block_duration_ms: u64) -> Result<Vec<AlignedWord>, String> {
         let request_id = uuid::Uuid::new_v4().to_string();
         let request = json!({
             "requestId": request_id,
@@ -97,12 +128,28 @@ impl AlignmentWorker {
         writeln!(self.input).map_err(|e| format!("Falha ao enviar bloco ao WhisperX: {e}"))?;
         self.input.flush().map_err(|e| format!("Falha ao enviar bloco ao WhisperX: {e}"))?;
 
+        let timeout = alignment_timeout(block_duration_ms, self.requests_done == 0);
+        let deadline = Instant::now() + timeout;
         let mut diagnostics = Vec::new();
         let response: WorkerResponse = loop {
-            let mut bytes = Vec::new();
-            let read = self.output.read_until(b'\n', &mut bytes)
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let received = match self.output.recv_timeout(remaining) {
+                Ok(received) => received,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // Worker pendurado: mata a árvore em vez de travar o
+                    // alinhamento (e a tarefa) para sempre.
+                    crate::process::kill_child_tree(&mut self.child);
+                    return Err(format!(
+                        "O WhisperX excedeu o tempo limite de {} min neste bloco e foi interrompido. \
+                         Tente novamente; se persistir, verifique o modelo de alinhamento.",
+                        timeout.as_secs() / 60
+                    ));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => Ok(Vec::new()),
+            };
+            let bytes = received
                 .map_err(|e| format!("Falha ao receber alinhamento do WhisperX: {e}"))?;
-            if read == 0 {
+            if bytes.is_empty() {
                 let status = self.child.try_wait().ok().flatten()
                     .map(|s| s.to_string()).unwrap_or_else(|| "processo encerrou sem resposta".into());
                 let detail = if diagnostics.is_empty() {
@@ -149,6 +196,7 @@ impl AlignmentWorker {
         if response.status != "completed" {
             return Err(response.error.unwrap_or_else(|| "O WhisperX não conseguiu alinhar este bloco.".into()));
         }
+        self.requests_done += 1;
         Ok(response.words)
     }
 }
@@ -243,7 +291,8 @@ fn extract_block(
     }
     let duration = (end_ms - start_ms) as f64 / 1000.0;
     let start = start_ms as f64 / 1000.0;
-    let result = crate::process::hidden_command(ffmpeg)
+    let mut command = crate::process::hidden_command(ffmpeg);
+    command
         .args(["-y", "-hide_banner", "-loglevel", "error", "-ss"])
         .arg(format!("{start:.3}"))
         .arg("-i")
@@ -251,9 +300,10 @@ fn extract_block(
         .arg("-t")
         .arg(format!("{duration:.3}"))
         .args(["-vn", "-ac", "1", "-ar", "16000", "-c:a", "flac"])
-        .arg(output)
-        .output()
-        .map_err(|e| format!("Não foi possível iniciar o FFmpeg para preparar o bloco: {e}"))?;
+        .arg(output);
+    let timeout = Duration::from_secs(2 * 60)
+        .saturating_add(Duration::from_millis((end_ms - start_ms).saturating_mul(2)));
+    let result = crate::process::output_with_timeout(&mut command, timeout, "A extração do bloco de áudio", false)?;
     if !result.status.success() {
         return Err(format!(
             "Falha ao extrair o áudio do bloco: {}",
@@ -364,7 +414,7 @@ pub async fn align_timeline_clip_cues(
                 let audio = temp.join(format!("clip-cue-{index:05}.flac"));
                 extract_block(&ffmpeg, &source, &audio, block_start, block_end)?;
                 if worker.is_none() { worker = Some(AlignmentWorker::start(&python, &runner, &ffmpeg)?); }
-                let words = worker.as_mut().expect("worker inicializado").align(&audio, &cue.text, &lang)?;
+                let words = worker.as_mut().expect("worker inicializado").align(&audio, &cue.text, &lang, block_end - block_start)?;
                 if words.is_empty() { return Err(format!("O WhisperX não encontrou palavras alinháveis na legenda {}.", index + 1)); }
                 let mapped = words.into_iter().filter_map(|word| {
                     let start = block_start.saturating_add(word.start_ms).max(cue.start_ms).min(cue.end_ms.saturating_sub(1));
@@ -474,7 +524,7 @@ pub async fn align_project_subtitles(
                         worker = Some(AlignmentWorker::start(&python, &runner, &ffmpeg)?);
                     }
                     let words = worker.as_mut().expect("worker initialized")
-                        .align(&clip, &cues[index].text, &lang)?;
+                        .align(&clip, &cues[index].text, &lang, clip_end - clip_start)?;
                     if words.is_empty() {
                         return Err(format!("O WhisperX não encontrou palavras alinháveis no bloco {}. Os blocos concluídos anteriormente permanecem salvos.", index + 1));
                     }

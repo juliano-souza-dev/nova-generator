@@ -90,8 +90,10 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let media = MediaService::new(repository_port, media_storage.clone());
     let cleanup_cache = youtube_cache.clone();
     std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_secs(3600));
+        // TTL também na inicialização (antes a primeira limpeza era só 1h
+        // depois de abrir o app), depois de hora em hora.
         if let Err(error) = cleanup_cache.cleanup_expired() { tracing::warn!(%error, "Could not clean expired YouTube cache entries"); }
+        std::thread::sleep(std::time::Duration::from_secs(3600));
     });
     app.manage(AppState { projects, media, media_storage, youtube_cache, sound_library_directory, _log_guard: Mutex::new(Some(log_guard)) });
     Ok(())

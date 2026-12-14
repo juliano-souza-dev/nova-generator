@@ -83,12 +83,24 @@ impl YoutubeDownloader {
             details
         });
 
-        let status = child.wait().map_err(|error| error.to_string())?;
+        let status = crate::process::wait_with_timeout(
+            &mut child,
+            crate::process::YTDLP_DOWNLOAD_TIMEOUT,
+            "O download do YouTube",
+            false,
+        );
         let _ = stdout_reader.join();
         let details = stderr_reader.join().unwrap_or_default();
+        let status = match status {
+            Ok(status) => status,
+            Err(error) => {
+                remove_partial_downloads(&final_path, &id);
+                return Err(error);
+            }
+        };
 
         if !status.success() {
-            let _ = std::fs::remove_file(&final_path);
+            remove_partial_downloads(&final_path, &id);
             if details.to_ascii_lowercase().contains("ffmpeg") {
                 return Err("FFmpeg não foi encontrado. Instale-o e deixe ffmpeg.exe disponível no PATH.".into());
             }
@@ -130,6 +142,23 @@ impl YoutubeDownloader {
         };
 
         Ok((asset, final_path))
+    }
+}
+
+/// Remove o MP4 final e os parciais ({id}.<ext>, {id}.<ext>.part etc.) de um
+/// download que falhou ou estourou o timeout — sem isso cada falha deixava
+/// órfãos ocupando a pasta de mídia do projeto.
+fn remove_partial_downloads(final_path: &std::path::Path, id: &str) {
+    let _ = std::fs::remove_file(final_path);
+    if let Some(directory) = final_path.parent() {
+        if let Ok(entries) = std::fs::read_dir(directory) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with(&format!("{id}.")) && entry.path().is_file() {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
     }
 }
 
@@ -201,14 +230,16 @@ fn ytdlp_command() -> Result<(String, Vec<String>), String> {
         ("python3", vec!["-m", "yt_dlp"]),
     ];
     for (program, prefix) in candidates {
-        let found = crate::process::hidden_command(program)
-            .args(&prefix)
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false);
+        let mut probe = crate::process::hidden_command(program);
+        probe.args(&prefix).arg("--version");
+        let found = crate::process::output_with_timeout(
+            &mut probe,
+            crate::process::TOOL_PROBE_TIMEOUT,
+            "A sondagem do yt-dlp",
+            false,
+        )
+        .map(|output| output.status.success())
+        .unwrap_or(false);
         if found {
             return Ok((program.into(), prefix.into_iter().map(str::to_string).collect()));
         }
@@ -234,16 +265,21 @@ fn youtube_error(detail: &str) -> String {
 fn inspect_source(raw_url: &str) -> Result<YoutubeInspection, String> {
     let (video_id, canonical_url) = normalize_youtube_url(raw_url)?;
     let (program, prefix) = ytdlp_command()?;
-    let output = crate::process::hidden_command(program)
+    let mut command = crate::process::hidden_command(program);
+    command
         .args(prefix)
         .args([
             "--dump-single-json", "--skip-download", "--no-playlist",
             "--no-warnings", "--socket-timeout", "20",
         ])
         .arg("--")
-        .arg(&canonical_url)
-        .output()
-        .map_err(|error| format!("Não foi possível consultar o YouTube: {error}"))?;
+        .arg(&canonical_url);
+    let output = crate::process::output_with_timeout(
+        &mut command,
+        crate::process::YTDLP_INSPECT_TIMEOUT,
+        "A consulta ao YouTube",
+        false,
+    )?;
 
     if !output.status.success() {
         return Err(youtube_error(&String::from_utf8_lossy(&output.stderr)));

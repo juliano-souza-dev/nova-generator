@@ -20,15 +20,21 @@ import { parseSuperJsonCues, sceneSpecToMotionGraphics, sceneTemplateToMotionGra
 import { buildIHubSuperJson } from "./features/motion-graphics/super-json-export";
 import { lucideIconLibrary, lucideIconNames, lucideIconPickerNames } from "./features/motion-graphics/icon-library";
 import type { LucideIconName } from "./features/motion-graphics/icon-library";
-import { captionStyleFrom, duplicateCaption, mergeCaptions, splitCaption } from "./features/motion-graphics/caption-editing";
+import { adjustCaptionsForClipTrim, captionStyleFrom, duplicateCaption, mergeCaptionJobUpdate, mergeCaptions, shiftCaptionsForClipMove, splitCaption } from "./features/motion-graphics/caption-editing";
+import { normalizeStoredClips, normalizeStoredGroups, normalizeStoredMotion, normalizeStoredOverlays, normalizeStoredSession, parseTtkTimelinePayload, serializeTtkTimeline } from "./features/timeline/persistence";
+import type { TtkTimelineState } from "./features/timeline/persistence";
 import { captionBackgroundRgba } from "./features/motion-graphics/caption-style";
+import { createMotionElement, createNeonArrowElement, motionElementLabel, normalizeStoredMotionElements, MOTION_ELEMENT_LABELS } from "./features/motion-graphics/elements";
+import type { MotionElement, MotionElementKind } from "./features/motion-graphics/elements";
+import ElementPreview from "./features/motion-graphics/ElementPreview";
+import ElementProperties from "./features/motion-graphics/ElementProperties";
 import { buildExportTimelinePayload } from "./features/export/payload";
 import { transcriptToCaptions } from "./features/motion-graphics/transcript-import";
 import { useGlobalSounds } from "./features/sounds/useGlobalSounds";
 import SubtitleTimingAdjuster, { type SubtitleTimingCue } from "../../media/SubtitleTimingAdjuster";
 export { supportedLucideIconNames } from "./features/motion-graphics/icon-library";
 
-import { AudioLines, Film, Plus, Play, Pause, Trash2, Scissors, Copy, SkipBack, SkipForward, Volume2, VolumeX, Music2, Type, WandSparkles, MousePointer2, ChevronLeft, ChevronRight, Download, LoaderCircle, PanelsTopLeft, FileJson, Upload, Eye, Search, Image, ShieldCheck, Captions, Layers, Clock3 } from "lucide-react";
+import { AudioLines, Film, Plus, Play, Pause, Trash2, Scissors, Copy, SkipBack, SkipForward, Volume2, VolumeX, Music2, Type, WandSparkles, MousePointer2, ChevronLeft, ChevronRight, Download, LoaderCircle, PanelsTopLeft, FileJson, Upload, Eye, Search, Image, ShieldCheck, Captions, Layers, Clock3, Undo2, Redo2, Shapes, Sparkles } from "lucide-react";
 import { SCENE_TEMPLATES, buildTemplateScene, createSceneSpecFromMotion, validateSceneSpec } from "./shared/scene-spec";
 
 type CaptionGlobalStyle = Required<Pick<MotionGraphic, "fontFamily" | "fontSize" | "fontWeight" | "textAlign" | "x" | "y" | "captionWidth" | "captionBackgroundColor" | "captionBackgroundOpacity" | "captionPaddingEm" | "color" | "accent" | "captionMode">>;
@@ -47,6 +53,14 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
   const transcriptionTranslationInput = useRef<HTMLInputElement | null>(null);
   const storageKey = `ttk-creator:timeline:${projectId}`;
   const sessionKey = `ttk-creator:session:${projectId}`;
+  // Set only after the backend/local load for this project finished. Every
+  // persistence effect is gated on it so an empty initial state can never
+  // overwrite the stored timeline before the load completes.
+  const [loadedProjectId, setLoadedProjectId] = useState<string | null>(null);
+  const timelineLoaded = loadedProjectId === projectId;
+  const [persistenceWarning, setPersistenceWarning] = useState("");
+  const backendSaveFailuresRef = useRef(0);
+  const backendBrokenRef = useRef(false);
   const [clips, setClips] = useState<TimelineClip[]>([]);
   const groupKey = "ttk-creator:groups:" + projectId;
   const [groups, setGroups] = useState<TimelineGroup[]>([]);
@@ -61,11 +75,9 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
   const [captions, setCaptions] = useState<MotionGraphic[]>([]);
   const captionGlobalStyleKey = "ttk-creator:caption-global-style:" + projectId;
   const [captionGlobalStyle, setCaptionGlobalStyle] = useState<CaptionGlobalStyle>(DEFAULT_CAPTION_GLOBAL_STYLE);
-  const [loadedCaptionStyleKey, setLoadedCaptionStyleKey] = useState<string | null>(null);
   const captionGlobalStyleRef = useRef<CaptionGlobalStyle>(captionGlobalStyle);
   captionGlobalStyleRef.current = captionGlobalStyle;
   const [motionOrder, setMotionOrder] = useState<string[]>([]);
-  const [loadedMotionKey, setLoadedMotionKey] = useState<string | null>(null);
   const motion = useMemo(
     () => mergeMotionLayers(textLayers, captions, motionOrder),
     [textLayers, captions, motionOrder],
@@ -101,26 +113,35 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
   }
 
   useEffect(() => {
-    let style = DEFAULT_CAPTION_GLOBAL_STYLE;
-    try {
-      const raw = window.localStorage.getItem(captionGlobalStyleKey);
-      if (raw) style = { ...DEFAULT_CAPTION_GLOBAL_STYLE, ...JSON.parse(raw) };
-    } catch { /* Keep safe defaults if saved settings are invalid. */ }
-    captionGlobalStyleRef.current = style;
-    setCaptionGlobalStyle(style);
-    setLoadedCaptionStyleKey(captionGlobalStyleKey);
-  }, [captionGlobalStyleKey]);
-
-  useEffect(() => {
-    if (loadedCaptionStyleKey !== captionGlobalStyleKey) return;
-    window.localStorage.setItem(captionGlobalStyleKey, JSON.stringify(captionGlobalStyle));
-  }, [captionGlobalStyleKey, captionGlobalStyle, loadedCaptionStyleKey]);
+    if (!timelineLoaded) return;
+    try { window.localStorage.setItem(captionGlobalStyleKey, JSON.stringify(captionGlobalStyle)); } catch { /* cache only */ }
+  }, [captionGlobalStyleKey, captionGlobalStyle, timelineLoaded]);
   const overlayKey = `ttk-creator:image-overlays:${projectId}`;
   const [imageOverlays,setImageOverlays]=useState<ImageOverlay[]>([]);
+  const elementKey = `ttk-creator:motion-elements:${projectId}`;
+  const [motionElements, setMotionElements] = useState<MotionElement[]>([]);
+  const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
   const [selectedOverlayId,setSelectedOverlayId]=useState<string|null>(null);
   const overlayDrag=useRef<{id:string;mode:"move"|"resize";startX:number;startY:number;x:number;y:number;width:number;height:number;ratio:number}|null>(null);
   const overlayTimelineDragRef=useRef<MotionTrimDrag|null>(null);
   const overlayTimelineDidMoveRef=useRef(false);
+
+  const transcriptionJobSnapshotRef = useRef<{ clipId: string; byCueId: Map<string, MotionGraphic> } | null>(null);
+  const transcriptionBusy = transcription.transcriptionBusy;
+  const transcriptionContextClipId = transcription.transcriptionContext?.clipId;
+  const prevTranscriptionBusyRef = useRef(false);
+  useEffect(() => {
+    const started = transcriptionBusy && !prevTranscriptionBusyRef.current;
+    prevTranscriptionBusyRef.current = transcriptionBusy;
+    if (!started || !transcriptionContextClipId) return;
+    const byCueId = new Map<string, MotionGraphic>();
+    for (const item of motionRef.current) {
+      if (item.isCaption && item.sourceClipId === transcriptionContextClipId && item.captionSourceCueId) {
+        byCueId.set(item.captionSourceCueId, item);
+      }
+    }
+    transcriptionJobSnapshotRef.current = { clipId: transcriptionContextClipId, byCueId };
+  }, [transcriptionBusy, transcriptionContextClipId]);
 
   useEffect(() => {
     const onTranscript = (event: Event) => {
@@ -145,29 +166,31 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
       const existingFirstId = (firstCueId
         ? existingForClip.find(item => item.captionSourceCueId === firstCueId)?.id
         : undefined) ?? existingForClip[0]?.id;
+      const jobSnapshot = transcriptionJobSnapshotRef.current?.clipId === clipId
+        ? transcriptionJobSnapshotRef.current.byCueId
+        : null;
+      transcriptionJobSnapshotRef.current = null;
       setMotion(current => {
         const existing = current.filter(item => item.isCaption && item.sourceClipId === clipId && item.captionSourceCueId);
         const unused = [...existing];
-        const reconciled = created.map((incoming, index) => {
+        const reconciled: MotionGraphic[] = created.flatMap((incoming, index): MotionGraphic[] => {
           const exactIndex = unused.findIndex(item => item.captionSourceCueId === incoming.captionSourceCueId);
           const matchIndex = exactIndex >= 0 ? exactIndex : (unused.length ? Math.min(index, unused.length - 1) : -1);
           const match = matchIndex >= 0 ? unused.splice(matchIndex, 1)[0] : undefined;
-          if (!match) return { ...incoming, ...captionGlobalStyleRef.current };
-          return {
-            ...match,
+          if (!match) {
+            // The cue existed when the job started but was deleted while it
+            // ran: do not resurrect it.
+            if (jobSnapshot && incoming.captionSourceCueId && jobSnapshot.has(incoming.captionSourceCueId)) return [];
+            return [{ ...incoming, ...captionGlobalStyleRef.current }];
+          }
+          const base = incoming.captionSourceCueId ? jobSnapshot?.get(incoming.captionSourceCueId) : undefined;
+          const merged = mergeCaptionJobUpdate(match, base, incoming);
+          return [{
+            ...merged,
             sourceClipId: clipId,
             captionSourceCueId: incoming.captionSourceCueId,
-            captionEnglish: incoming.captionEnglish,
-            captionTranslation: incoming.captionTranslation,
-            captionTranslationLanguage: incoming.captionTranslationLanguage,
             captionSourceLanguage: incoming.captionSourceLanguage,
-            captionMode: incoming.captionMode,
-            captionWords: incoming.captionWords,
-            text: incoming.text,
-            startMs: incoming.startMs,
-            endMs: incoming.endMs,
-            durationMs: incoming.durationMs,
-          };
+          }];
         });
         // Reprocessing replaces the generated caption set for this exact clip
         // instance. Existing IDs and visual styling survive reconciliation.
@@ -183,26 +206,21 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
     };
     window.addEventListener("framelab:transcription-ready", onTranscript);
     const onTranscriptUpdate = (event: Event) => {
-      const detail = (event as CustomEvent<{ projectId?: string; result: TranscriptResult; translations?: Array<{ id: string; text: string }>; context?: { clipId: string; timelineStartMs: number; sourceStartMs: number; sourceEndMs: number } }>).detail;
+      const detail = (event as CustomEvent<{ projectId?: string; result: TranscriptResult; translations?: Array<{ id: string; text: string }>; context?: { clipId: string; timelineStartMs: number; sourceStartMs: number; sourceEndMs: number }; baseResult?: TranscriptResult; baseTranslations?: Array<{ id: string; text: string }> }>).detail;
       if (!detail || detail.projectId !== projectId || !detail.context) return;
       const refreshed = transcriptToCaptions(detail.result, detail.context, () => "", detail.translations ?? []);
       const bySourceCue = new Map(refreshed.map(item => [item.captionSourceCueId, item]));
+      // Async jobs carry the snapshot from when they started; fields edited
+      // locally since then are preserved instead of overwritten.
+      const baseBySourceCue = detail.baseResult
+        ? new Map(transcriptToCaptions(detail.baseResult, detail.context, () => "", detail.baseTranslations ?? [])
+            .map(item => [item.captionSourceCueId, item]))
+        : null;
       setMotion(current => current.map(item => {
         if (!item.isCaption || item.sourceClipId !== detail.context!.clipId || !item.captionSourceCueId) return item;
         const update = bySourceCue.get(item.captionSourceCueId);
         if (!update) return item;
-        return {
-          ...item,
-          captionEnglish: update.captionEnglish,
-          captionTranslation: update.captionTranslation,
-          captionTranslationLanguage: update.captionTranslationLanguage,
-          captionMode: update.captionMode,
-          captionWords: update.captionWords,
-          text: update.text,
-          startMs: update.startMs,
-          endMs: update.endMs,
-          durationMs: update.durationMs,
-        };
+        return mergeCaptionJobUpdate(item, baseBySourceCue?.get(item.captionSourceCueId), update);
       }));
     };
     window.addEventListener("framelab:transcription-update", onTranscriptUpdate);
@@ -220,7 +238,6 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
   const [selectedTransition, setSelectedTransition] = useState<TimelineClip["transitionType"] | null>(null);
   const [timelineZoom, setTimelineZoom] = useState(100);
   const lastMotionSounds = useRef<Record<string, number>>({});
-  const [loadedStorageKey, setLoadedStorageKey] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
   // Keep the real media duration independently from the editable clip end.
@@ -247,6 +264,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
   const motionSoundPlayers = useRef<Record<string, HTMLAudioElement>>({});
   const lastTickRef = useRef(0);
   const trimDragRef = useRef<TrimDrag | null>(null);
+  const trimCaptionBaseRef = useRef<{ clip: TimelineClip; motion: MotionGraphic[] } | null>(null);
   const clipMoveDragRef = useRef<ClipMoveDrag | null>(null);
   const motionTrimDragRef = useRef<MotionTrimDrag | null>(null);
   const motionTimelineDidMoveRef = useRef(false);
@@ -263,127 +281,323 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    try {
-      setSelectedId(null);
-      const saved = window.localStorage.getItem(storageKey);
-      const parsed = saved ? JSON.parse(saved) as Array<Record<string, unknown>> : [];
-      let legacyCursor = 0;
-      const restored: TimelineClip[] = [];
-      for (const raw of Array.isArray(parsed) ? parsed : []) {
-        if (!raw || typeof raw.id !== "string" || typeof raw.assetId !== "string") continue;
-        const oldStart = Number(raw.startMs ?? raw.sourceStartMs ?? 0);
-        const oldEnd = Number(raw.endMs ?? raw.sourceEndMs ?? 0);
-        if (!Number.isFinite(oldStart) || !Number.isFinite(oldEnd) || oldEnd <= oldStart) continue;
-        const isNew = Number.isFinite(raw.timelineStartMs) && Number.isFinite(raw.sourceStartMs) && Number.isFinite(raw.sourceEndMs);
-        const clip: TimelineClip = {
-          id: raw.id,
-          assetId: raw.assetId,
-          sourceStartMs: isNew ? Number(raw.sourceStartMs) : oldStart,
-          sourceEndMs: isNew ? Number(raw.sourceEndMs) : oldEnd,
-          sourceDurationMs: Number.isFinite(raw.sourceDurationMs) ? Math.max(0, Number(raw.sourceDurationMs)) : undefined,
-          timelineStartMs: isNew ? Math.max(0, Number(raw.timelineStartMs)) : legacyCursor,
-          volume: Number.isFinite(raw.volume) ? Math.max(0, Math.min(100, Number(raw.volume))) : 100,
-          muted: raw.muted === true,
-          cameraMotion: ["none", "zoom-in", "zoom-out", "pan-left", "pan-right", "pan-up", "pan-down"].includes(String(raw.cameraMotion)) ? raw.cameraMotion as TimelineClip["cameraMotion"] : "none",
-          transitionMs: Number.isFinite(raw.transitionMs) ? Math.max(0, Math.min(2000, Number(raw.transitionMs))) : 500,
-          transitionType: ["fade-black", "fade-white", "flash"].includes(String(raw.transitionType)) ? raw.transitionType as TimelineClip["transitionType"] : "fade-black"
-        };
-        restored.push(clip);
-        if (!isNew) legacyCursor += clipDuration(clip);
-      }
-      setClips(restored);
-      const savedGroups = window.localStorage.getItem(groupKey);
-      if (savedGroups) {
-        const parsed = JSON.parse(savedGroups);
-        if (Array.isArray(parsed)) setGroups(parsed.filter((group: TimelineGroup) => group && typeof group.id === "string" && Array.isArray(group.members) && group.members.length >= 2));
-      }
-      const sessionRaw = window.localStorage.getItem(sessionKey);
-      if (sessionRaw) {
-        const session = JSON.parse(sessionRaw) as Record<string, unknown>;
-        if (Number.isFinite(session.playheadMs)) setPlayheadMs(Math.max(0, Number(session.playheadMs)));
-        if (Number.isFinite(session.timelineZoom)) setTimelineZoom(Math.max(50, Math.min(200, Number(session.timelineZoom))));
-        if (typeof session.activeTool === "string" && ["media", "audio", "text", "captions", "effects", "templates"].includes(session.activeTool)) setActiveTool(session.activeTool as "media" | "audio" | "text" | "captions" | "effects" | "templates");
-        if (typeof session.selectedId === "string") setSelectedId(session.selectedId);
-        if (typeof session.selectedMotionId === "string") setSelectedMotionId(session.selectedMotionId);
-      }
-    } catch {
-      // Dado salvo corrompido: não sobrescrever com vazio — preservar o
-      // original no storage para recuperação manual e avisar.
-      storageBrokenRef.current = true;
-      setClips([]);
-      setExportMessage("Os dados salvos deste projeto estão corrompidos e não foram carregados. O salvamento automático foi pausado para não apagar o original.");
-    }
-    finally { setLoadedStorageKey(storageKey); }
-  }, [storageKey, groupKey]);
+  // ---- Timeline persistence -------------------------------------------------
+  // Backend (load_ttk_timeline/save_ttk_timeline) is the source of truth;
+  // the legacy localStorage keys remain as cache/fallback and as the
+  // migration source for projects saved before the backend existed.
+  function readLocalTimeline(): { state: TtkTimelineState; hadLocalData: boolean } {
+    const get = (key: string) => window.localStorage.getItem(key);
+    const timelineRaw = get(storageKey);
+    const groupsRaw = get(groupKey);
+    const textRaw = get(textLayersKey);
+    const captionsRaw = get(captionsKey);
+    const orderRaw = get(motionOrderKey);
+    const legacyRaw = get(motionKey);
+    const overlayRaw = get(overlayKey);
+    const elementRaw = get(elementKey);
+    const sessionRaw = get(sessionKey);
+    const styleRaw = get(captionGlobalStyleKey);
+    const hadLocalData = [timelineRaw, textRaw, captionsRaw, legacyRaw, overlayRaw, elementRaw]
+      .some(raw => raw !== null && raw !== "[]" && raw !== "");
+    const storedText = textRaw ? JSON.parse(textRaw) : [];
+    const storedCaptions = captionsRaw ? JSON.parse(captionsRaw) : [];
+    const legacy = legacyRaw ? JSON.parse(legacyRaw) : [];
+    const separated = [...(Array.isArray(storedText) ? storedText : []), ...(Array.isArray(storedCaptions) ? storedCaptions : [])];
+    // The first split release could create empty separated stores while the old
+    // combined store still contained the user's layers. Recover that data once,
+    // then remove the legacy key so deleted layers are never resurrected.
+    const migrateLegacy = orderRaw === null && Array.isArray(legacy) && legacy.length > 0;
+    const source = (textRaw !== null || captionsRaw !== null)
+      ? (migrateLegacy ? [...legacy, ...separated] : separated)
+      : (Array.isArray(legacy) ? legacy : []);
+    const normalized = normalizeStoredMotion(source);
+    if (migrateLegacy) window.localStorage.removeItem(motionKey);
+    const savedOrder = orderRaw ? JSON.parse(orderRaw) : null;
+    let captionGlobalStyle: Record<string, unknown> | null = null;
+    try { captionGlobalStyle = styleRaw ? JSON.parse(styleRaw) : null; } catch { captionGlobalStyle = null; }
+    return {
+      hadLocalData,
+      state: {
+        clips: normalizeStoredClips(timelineRaw ? JSON.parse(timelineRaw) : []),
+        groups: normalizeStoredGroups(groupsRaw ? JSON.parse(groupsRaw) : []),
+        textLayers: normalized.filter(item => !item.isCaption),
+        captions: normalized.filter(item => !!item.isCaption),
+        motionOrder: Array.isArray(savedOrder)
+          ? savedOrder.filter((id: unknown) => typeof id === "string")
+          : normalized.map(item => item.id),
+        imageOverlays: normalizeStoredOverlays(overlayRaw ? JSON.parse(overlayRaw) : []),
+        motionElements: normalizeStoredMotionElements(elementRaw ? JSON.parse(elementRaw) : []),
+        captionGlobalStyle,
+        session: normalizeStoredSession(sessionRaw ? JSON.parse(sessionRaw) : null),
+      },
+    };
+  }
+
+  function applyTimelineState(state: TtkTimelineState) {
+    setClips(state.clips);
+    setGroups(state.groups);
+    setTextLayers(state.textLayers);
+    setCaptions(state.captions);
+    setMotionOrder(state.motionOrder);
+    setImageOverlays(state.imageOverlays);
+    setMotionElements(state.motionElements);
+    setSelectedOverlayId(null);
+    setSelectedMembers([]);
+    const style = { ...DEFAULT_CAPTION_GLOBAL_STYLE, ...(state.captionGlobalStyle ?? {}) } as CaptionGlobalStyle;
+    captionGlobalStyleRef.current = style;
+    setCaptionGlobalStyle(style);
+    const session = state.session;
+    setPlayheadMs(session?.playheadMs ?? 0);
+    setTimelineZoom(session?.timelineZoom ?? 100);
+    setActiveTool(session && ["media", "audio", "text", "captions", "effects", "templates"].includes(session.activeTool)
+      ? session.activeTool as "media" | "audio" | "text" | "captions" | "effects" | "templates"
+      : "media");
+    setSelectedId(session?.selectedId ?? null);
+    setSelectedMotionId(session?.selectedMotionId ?? null);
+    setSelectedElementId(session?.selectedElementId ?? null);
+  }
 
   useEffect(() => {
-    if (loadedStorageKey === storageKey) {
-      safeStore(storageKey, JSON.stringify(clips));
-      safeStore(groupKey, JSON.stringify(groups));
-    }
-  }, [storageKey, groupKey, clips, groups, loadedStorageKey]);
+    let cancelled = false;
+    backendBrokenRef.current = false;
+    storageBrokenRef.current = false;
+    backendSaveFailuresRef.current = 0;
+    setPersistenceWarning("");
+    resetHistory();
+    void (async () => {
+      let local: { state: TtkTimelineState; hadLocalData: boolean } | null = null;
+      const readLocal = () => {
+        if (!local) {
+          try { local = readLocalTimeline(); }
+          catch {
+            // Dado salvo corrompido: não sobrescrever com vazio — preservar o
+            // original para recuperação manual e pausar o salvamento.
+            storageBrokenRef.current = true;
+            setExportMessage("Os dados salvos deste projeto estão corrompidos e não foram carregados. O salvamento automático foi pausado para não apagar o original.");
+            local = { hadLocalData: false, state: { clips: [], groups: [], textLayers: [], captions: [], motionOrder: [], imageOverlays: [], motionElements: [], captionGlobalStyle: null, session: null } };
+          }
+        }
+        return local;
+      };
+      try {
+        if (!isDesktopRuntime) {
+          if (!cancelled) applyTimelineState(readLocal().state);
+          return;
+        }
+        let payload: string | null = null;
+        let loadFailed = false;
+        try {
+          payload = await Promise.race([
+            desktopApi.loadTtkTimeline(projectId),
+            new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error("timeout")), 5000)),
+          ]);
+        } catch { loadFailed = true; }
+        if (cancelled) return;
+        if (payload !== null && !loadFailed) {
+          const parsed = parseTtkTimelinePayload(payload);
+          if (parsed) {
+            applyTimelineState(parsed);
+          } else {
+            // Corrupt backend payload: fall back to the local cache and stop
+            // backend saves so the original is preserved for recovery.
+            backendBrokenRef.current = true;
+            applyTimelineState(readLocal().state);
+            setPersistenceWarning("Os dados da timeline no aplicativo estão corrompidos; usando a cópia local e pausando o salvamento no aplicativo para preservar o original.");
+          }
+          return;
+        }
+        // Nothing in the backend yet (or it could not be read): use the
+        // localStorage cache and migrate it to the backend.
+        const { state, hadLocalData } = readLocal();
+        applyTimelineState(state);
+        if (!loadFailed && hadLocalData && !storageBrokenRef.current) {
+          try {
+            await desktopApi.saveTtkTimeline(projectId, serializeTtkTimeline(state));
+          } catch {
+            backendSaveFailuresRef.current += 1;
+          }
+        }
+      } finally {
+        if (!cancelled) setLoadedProjectId(projectId);
+      }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
+
+  // localStorage cache/fallback writes (kept in sync after load).
   useEffect(() => {
-    try {
-      const textRaw = window.localStorage.getItem(textLayersKey);
-      const captionsRaw = window.localStorage.getItem(captionsKey);
-      const orderRaw = window.localStorage.getItem(motionOrderKey);
-      const legacyRaw = window.localStorage.getItem(motionKey);
-      const hasSeparatedData = textRaw !== null || captionsRaw !== null;
-      const storedText = textRaw ? JSON.parse(textRaw) : [];
-      const storedCaptions = captionsRaw ? JSON.parse(captionsRaw) : [];
-      const legacy = legacyRaw ? JSON.parse(legacyRaw) : [];
-      const separated = [...(Array.isArray(storedText) ? storedText : []), ...(Array.isArray(storedCaptions) ? storedCaptions : [])];
-      // The first split release could create empty separated stores while the old
-      // combined store still contained the user's layers. Recover that data once,
-      // then remove the legacy key so deleted layers are never resurrected.
-      const migrateLegacy = orderRaw === null && Array.isArray(legacy) && legacy.length > 0;
-      const source = hasSeparatedData
-        ? (migrateLegacy ? [...legacy, ...separated] : separated)
-        : (Array.isArray(legacy) ? legacy : []);
-      const uniqueSource = [...new Map(source.filter((item: MotionGraphic) => !!item?.id).map((item: MotionGraphic) => [item.id, item] as const)).values()];
-      const normalized = uniqueSource.map((item: MotionGraphic) => {
-        const startMs = Math.max(0, Number(item.startMs) || 0);
-        const legacyDuration = Math.max(300, Number(item.durationMs) || 1800);
-        const endMs = Number.isFinite(item.endMs) ? Math.max(startMs + 300, Number(item.endMs)) : startMs + legacyDuration;
-        const legacyComposition = item.preset === "composition";
-        const legacyIcon = item.icon || (legacyComposition ? item.elements?.find(element => element.type === "icon")?.content : "");
-        const hasWordTiming = item.isCaption && Array.isArray(item.captionWords) && item.captionWords.length > 0;
-        const captionMode = item.captionMode || (hasWordTiming ? "karaoke" : item.captionTranslation ? "bilingual" : "source");
-        return { ...item, captionMode, preset: legacyComposition ? "pop" : item.preset, entranceDurationMs: Math.max(100, Math.min(10000, Number(item.entranceDurationMs) || 700)), typewriterDurationMs: Math.max(100, Math.min(10000, Number(item.typewriterDurationMs) || 1500)), icon: legacyIcon || "", fontFamily: item.fontFamily || "Arial", fontWeight: item.fontWeight || 900, textAlign: item.textAlign || "center", startMs, endMs, durationMs: endMs - startMs, x: Number.isFinite(item.x) ? item.x : 50, y: Number.isFinite(item.y) ? item.y : 50 };
-      });
-      setTextLayers(normalized.filter(item => !item.isCaption));
-      setCaptions(normalized.filter(item => !!item.isCaption));
-      const savedOrder = orderRaw ? JSON.parse(orderRaw) : null;
-      setMotionOrder(Array.isArray(savedOrder) ? savedOrder.filter((id: unknown) => typeof id === "string") : normalized.map(item => item.id));
-      if (migrateLegacy) window.localStorage.removeItem(motionKey);
-    } catch {
-      storageBrokenRef.current = true;
-      setTextLayers([]);
-      setCaptions([]);
-      setMotionOrder([]);
-      setExportMessage("As legendas/textos salvos estão corrompidos e não foram carregados. O salvamento automático foi pausado para não apagar o original.");
-    } finally {
-      setLoadedMotionKey(motionKey);
-    }
-  }, [motionKey, textLayersKey, captionsKey, motionOrderKey]);
+    if (!timelineLoaded) return;
+    safeStore(storageKey, JSON.stringify(clips));
+    safeStore(groupKey, JSON.stringify(groups));
+  }, [storageKey, groupKey, clips, groups, timelineLoaded]);
   useEffect(() => {
-    if (loadedMotionKey !== motionKey || loadedStorageKey !== storageKey) return;
+    if (!timelineLoaded) return;
     safeStore(textLayersKey, JSON.stringify(textLayers));
     safeStore(captionsKey, JSON.stringify(captions));
     safeStore(motionOrderKey, JSON.stringify(motionOrder));
-  }, [motionKey, textLayersKey, captionsKey, motionOrderKey, textLayers, captions, motionOrder, loadedMotionKey, loadedStorageKey, storageKey]);
-  useEffect(()=>{try{const raw=localStorage.getItem(overlayKey);const parsed=raw?JSON.parse(raw):[];setImageOverlays(Array.isArray(parsed)?parsed:[]);}catch{setImageOverlays([]);}},[overlayKey]);
-  useEffect(()=>{if(loadedStorageKey===storageKey)safeStore(overlayKey,JSON.stringify(imageOverlays));},[overlayKey,imageOverlays,loadedStorageKey,storageKey]);
+  }, [textLayersKey, captionsKey, motionOrderKey, textLayers, captions, motionOrder, timelineLoaded]);
+  useEffect(() => {
+    if (timelineLoaded) safeStore(overlayKey, JSON.stringify(imageOverlays));
+  }, [overlayKey, imageOverlays, timelineLoaded]);
+  useEffect(() => {
+    if (timelineLoaded) safeStore(elementKey, JSON.stringify(motionElements));
+  }, [elementKey, motionElements, timelineLoaded]);
   const lastSessionSaveAt = useRef(0);
   useEffect(() => {
-    if (loadedStorageKey !== storageKey) return;
+    if (!timelineLoaded) return;
     const now = Date.now();
     if (playing && now - lastSessionSaveAt.current < 1000) return;
-    const session = { playheadMs, timelineZoom, activeTool, selectedId, selectedMotionId, savedAt: now };
+    const session = { playheadMs, timelineZoom, activeTool, selectedId, selectedMotionId, selectedElementId, savedAt: now };
     safeStore(sessionKey, JSON.stringify(session));
     lastSessionSaveAt.current = now;
-  }, [sessionKey, storageKey, loadedStorageKey, playheadMs, timelineZoom, activeTool, selectedId, selectedMotionId, playing]);
+  }, [sessionKey, timelineLoaded, playheadMs, timelineZoom, activeTool, selectedId, selectedMotionId, selectedElementId, playing]);
+
+  // Debounced autosave to the backend. The localStorage cache above is
+  // written immediately, so a failing backend never loses the edit; warn
+  // discreetly only after repeated failures.
+  useEffect(() => {
+    if (!timelineLoaded || !isDesktopRuntime) return;
+    const timer = window.setTimeout(() => {
+      if (storageBrokenRef.current || backendBrokenRef.current) return;
+      const payload = serializeTtkTimeline({
+        clips, groups, textLayers, captions, motionOrder, imageOverlays, motionElements,
+        captionGlobalStyle: captionGlobalStyle as unknown as Record<string, unknown>,
+        session: { playheadMs, timelineZoom, activeTool, selectedId, selectedMotionId, selectedElementId },
+      });
+      void desktopApi.saveTtkTimeline(projectId, payload).then(() => {
+        if (backendSaveFailuresRef.current > 0) {
+          backendSaveFailuresRef.current = 0;
+          setPersistenceWarning("");
+        }
+      }).catch(() => {
+        backendSaveFailuresRef.current += 1;
+        if (backendSaveFailuresRef.current >= 3) {
+          setPersistenceWarning("Não foi possível salvar a timeline no aplicativo. As alterações estão guardadas na cópia local deste computador.");
+        }
+      });
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [timelineLoaded, projectId, clips, groups, textLayers, captions, motionOrder, imageOverlays, motionElements, captionGlobalStyle, playheadMs, timelineZoom, activeTool, selectedId, selectedMotionId, selectedElementId]);
+
+  // ---- Undo/redo ------------------------------------------------------------
+  // Snapshots of the editable timeline state (clips, groups, text layers,
+  // captions, overlays, caption style). Session/selection/playhead are not
+  // part of the history. Commits are debounced so a drag registers a single
+  // entry; drag-end handlers flush immediately.
+  const historySnapshot = useMemo(() => JSON.stringify({
+    clips, groups, textLayers, captions, motionOrder, imageOverlays, motionElements, captionGlobalStyle,
+  }), [clips, groups, textLayers, captions, motionOrder, imageOverlays, motionElements, captionGlobalStyle]);
+  const historySnapshotRef = useRef(historySnapshot);
+  historySnapshotRef.current = historySnapshot;
+  const historyPastRef = useRef<string[]>([]);
+  const historyFutureRef = useRef<string[]>([]);
+  const historyLastCommittedRef = useRef<string | null>(null);
+  const historyTimerRef = useRef<number | null>(null);
+  const [, setHistoryVersion] = useState(0);
+  const canUndo = historyPastRef.current.length > 0
+    || (historyLastCommittedRef.current !== null && historySnapshot !== historyLastCommittedRef.current);
+  const canRedo = historyFutureRef.current.length > 0;
+
+  function resetHistory() {
+    historyPastRef.current = [];
+    historyFutureRef.current = [];
+    historyLastCommittedRef.current = null;
+    if (historyTimerRef.current !== null) window.clearTimeout(historyTimerRef.current);
+    historyTimerRef.current = null;
+    setHistoryVersion(version => version + 1);
+  }
+
+  function commitHistory(current: string) {
+    const last = historyLastCommittedRef.current;
+    if (last === null) { historyLastCommittedRef.current = current; return; }
+    if (current === last) return;
+    historyPastRef.current = [...historyPastRef.current.slice(-49), last];
+    historyFutureRef.current = [];
+    historyLastCommittedRef.current = current;
+    setHistoryVersion(version => version + 1);
+  }
+
+  function flushHistory() {
+    if (historyTimerRef.current !== null) window.clearTimeout(historyTimerRef.current);
+    historyTimerRef.current = null;
+    if (timelineLoaded) commitHistory(historySnapshotRef.current);
+  }
+
+  useEffect(() => {
+    if (!timelineLoaded) return;
+    if (historyLastCommittedRef.current === null) {
+      historyLastCommittedRef.current = historySnapshot;
+      return;
+    }
+    if (historyTimerRef.current !== null) window.clearTimeout(historyTimerRef.current);
+    historyTimerRef.current = window.setTimeout(() => {
+      historyTimerRef.current = null;
+      commitHistory(historySnapshotRef.current);
+    }, 500);
+    return () => {
+      if (historyTimerRef.current !== null) window.clearTimeout(historyTimerRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [historySnapshot, timelineLoaded]);
+
+  function applyHistorySnapshot(snapshot: string) {
+    const parsed = JSON.parse(snapshot) as {
+      clips: TimelineClip[]; groups: TimelineGroup[]; textLayers: MotionGraphic[];
+      captions: MotionGraphic[]; motionOrder: string[]; imageOverlays: ImageOverlay[];
+      motionElements?: MotionElement[];
+      captionGlobalStyle: CaptionGlobalStyle;
+    };
+    historyLastCommittedRef.current = snapshot;
+    setClips(parsed.clips);
+    setGroups(parsed.groups);
+    setTextLayers(parsed.textLayers);
+    setCaptions(parsed.captions);
+    setMotionOrder(parsed.motionOrder);
+    setImageOverlays(parsed.imageOverlays);
+    setMotionElements(parsed.motionElements ?? []);
+    captionGlobalStyleRef.current = parsed.captionGlobalStyle;
+    setCaptionGlobalStyle(parsed.captionGlobalStyle);
+    setHistoryVersion(version => version + 1);
+  }
+
+  function undoHistory() {
+    if (!timelineLoaded) return;
+    flushHistory();
+    const previous = historyPastRef.current[historyPastRef.current.length - 1];
+    if (previous === undefined) return;
+    historyPastRef.current = historyPastRef.current.slice(0, -1);
+    historyFutureRef.current = [...historyFutureRef.current, historyLastCommittedRef.current ?? historySnapshotRef.current];
+    applyHistorySnapshot(previous);
+  }
+
+  function redoHistory() {
+    if (!timelineLoaded) return;
+    flushHistory();
+    const next = historyFutureRef.current[historyFutureRef.current.length - 1];
+    if (next === undefined) return;
+    historyFutureRef.current = historyFutureRef.current.slice(0, -1);
+    historyPastRef.current = [...historyPastRef.current.slice(-49), historyLastCommittedRef.current ?? historySnapshotRef.current];
+    applyHistorySnapshot(next);
+  }
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      const key = event.key.toLowerCase();
+      const isUndo = key === "z" && !event.shiftKey;
+      const isRedo = (key === "z" && event.shiftKey) || key === "y";
+      if (!isUndo && !isRedo) return;
+      // Keep native text undo inside fields.
+      const target = event.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
+      event.preventDefault();
+      if (isUndo) undoHistory(); else redoHistory();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timelineLoaded]);
 
   const {
     globalSounds, soundUrls, newSoundName, setNewSoundName,
@@ -405,11 +619,12 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
     return () => { cancelled = true; };
   }, [assets, projectId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const timelineContentEndMs = Math.max(clips.reduce((max, clip) => Math.max(max, clipEnd(clip)), 0), motion.reduce((max, item) => Math.max(max, item.endMs), 0), imageOverlays.filter(item=>item.id!==selectedOverlayId).reduce((max,item)=>Math.max(max,item.endMs),0));
+  const timelineContentEndMs = Math.max(clips.reduce((max, clip) => Math.max(max, clipEnd(clip)), 0), motion.reduce((max, item) => Math.max(max, item.endMs), 0), imageOverlays.filter(item=>item.id!==selectedOverlayId).reduce((max,item)=>Math.max(max,item.endMs),0), motionElements.filter(item=>item.kind!=="progress-bar").reduce((max,item)=>Math.max(max,item.endMs),0));
   const totalDuration = Math.max(timelineContentEndMs, imageOverlays.reduce((max,item)=>Math.max(max,item.endMs),0));
   const selectedOverlay=!selectedId&&!selectedMotionId?(imageOverlays.find(item=>item.id===selectedOverlayId)??null):null;
   const activeOverlays=imageOverlays.filter(item=>item.visible!==false&&playheadMs>=item.startMs&&playheadMs<item.endMs);
   const selectedMotion = motion.find(item => item.id === selectedMotionId) ?? null;
+  const selectedElement = motionElements.find(item => item.id === selectedElementId) ?? null;
   const activeMotion = motion.filter(item => !item.isCaption && item.visible!==false && playheadMs >= item.startMs && playheadMs < item.endMs);
   const activeCaptions = captions.filter(item => item.visible!==false && playheadMs >= item.startMs && playheadMs < item.endMs);
   // Keep the selected layer visible while editing, even when its timing is adjusted.
@@ -685,6 +900,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
         motion,
         textLayers,
         imageOverlays,
+        motionElements,
       });
       await desktopApi.exportTimeline(payload);
       setExportProgress(100);
@@ -735,14 +951,53 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
   function endOverlayTimelineDrag(event:ReactPointerEvent<HTMLElement>){
     if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);
     overlayTimelineDragRef.current=null;
+    flushHistory();
   }
   function removeOverlay(id:string){setImageOverlays(current=>current.filter(item=>item.id!==id));setSelectedOverlayId(null);}
   function overlayPointerDown(event:ReactPointerEvent<HTMLDivElement>,item:ImageOverlay,mode:"move"|"resize"){if(item.locked)return;event.preventDefault();event.stopPropagation();event.currentTarget.setPointerCapture(event.pointerId);overlayDrag.current={id:item.id,mode,startX:event.clientX,startY:event.clientY,x:item.x,y:item.y,width:item.width,height:item.height,ratio:item.width/Math.max(1,item.height)};setSelectedOverlayId(item.id);setSelectedMotionId(null);setSelectedId(null);}
   function overlayPointerMove(event:ReactPointerEvent<HTMLDivElement>){const drag=overlayDrag.current;if(!drag||!event.currentTarget.hasPointerCapture(event.pointerId))return;const rect=previewFrameRef.current?.getBoundingClientRect();if(!rect)return;if(drag.mode==="move"){updateOverlay(drag.id,{x:Math.max(0,Math.min(100,drag.x+(event.clientX-drag.startX)/rect.width*100)),y:Math.max(0,Math.min(100,drag.y+(event.clientY-drag.startY)/rect.height*100))});}else{const dx=(event.clientX-drag.startX)/rect.width*1080;const dy=(event.clientY-drag.startY)/rect.height*1920;const delta=Math.abs(dx)>Math.abs(dy*drag.ratio)?dx:dy*drag.ratio;const width=Math.max(60,Math.min(1080,drag.width+delta));updateOverlay(drag.id,{width,height:width/drag.ratio});}}
-  function overlayPointerUp(event:ReactPointerEvent<HTMLDivElement>){overlayDrag.current=null;if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);}
+  function overlayPointerUp(event:ReactPointerEvent<HTMLDivElement>){overlayDrag.current=null;if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);flushHistory();}
   function addMotion(preset: MotionGraphic["preset"]) {
     const item: MotionGraphic = { id: crypto.randomUUID(), text: preset === "typewriter" ? "YOUR WORD" : "WATCH", icon: "", fontFamily: "Arial", fontWeight: 900, textAlign: "center", startMs: playheadMs, endMs: playheadMs + 3000, durationMs: 3000, entranceDurationMs: 700, preset, typewriterDurationMs: 1500, color: "#ffffff", accent: "#65d6c0", fontSize: 64, x: 50, y: 50, sound: "none", soundId: "", soundVolume: 80 };
     appendTextLayers([item]); setSelectedMotionId(item.id); stopPlayback();
+  }
+  function selectElement(item: MotionElement) {
+    setSelectedElementId(item.id);
+    setSelectedId(null);
+    setSelectedMotionId(null);
+    setSelectedOverlayId(null);
+    setActiveTool("text");
+    if (item.kind !== "progress-bar") setPlayheadMs(item.startMs);
+    setPreviewTick(value => value + 1);
+    stopPlayback();
+  }
+  function addElement(kind: MotionElementKind) {
+    const item = createMotionElement(kind, playheadMs, totalDuration);
+    setMotionElements(current => [...current, item]);
+    selectElement(item);
+  }
+  function addNeonArrow() {
+    const item = createNeonArrowElement(playheadMs);
+    setMotionElements(current => [...current, item]);
+    selectElement(item);
+  }
+  function updateElement(id: string, patch: Partial<MotionElement>) {
+    setMotionElements(current => current.map(item => {
+      if (item.id !== id) return item;
+      const next = { ...item, ...patch };
+      next.startMs = Math.max(0, next.startMs);
+      next.endMs = Math.max(next.startMs + 300, next.endMs);
+      return next;
+    }));
+  }
+  function removeElement(id: string) {
+    setMotionElements(current => current.filter(item => item.id !== id));
+    if (selectedElementId === id) setSelectedElementId(null);
+  }
+  function duplicateElement(item: MotionElement) {
+    const copy = { ...item, id: crypto.randomUUID(), startMs: item.startMs + 500, endMs: item.endMs + 500 };
+    setMotionElements(current => [...current, copy]);
+    selectElement(copy);
   }
   function updateMotion(id: string, patch: Partial<MotionGraphic>) {
     setMotion(current => current.map(item => {
@@ -914,14 +1169,49 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
       }
     }
   }, [playheadMs, playing, motion, imageOverlays, soundUrls]);
-  function updateClip(id: string, patch: Partial<TimelineClip>) {
+  // Captions generated from a clip follow it: pure moves shift them by the
+  // same delta; trims (source range changes) realign and clip them to the
+  // new interval. `captionBase` lets a trim drag recompute from the state at
+  // drag start, so dragging back out restores captions clipped mid-drag.
+  function updateClip(
+    id: string,
+    patch: Partial<TimelineClip>,
+    captionBase?: { clip: TimelineClip; motion: MotionGraphic[] },
+  ) {
+    const capturedBase = captionBase
+      ?? (trimCaptionBaseRef.current?.clip.id === id ? trimCaptionBaseRef.current : undefined);
+    const before = capturedBase?.clip ?? clips.find(clip => clip.id === id);
     setClips(current => current.map(clip => clip.id === id ? { ...clip, ...patch } : clip));
+    if (!before) return;
+    const after = { ...before, ...patch };
+    const trimmed = after.sourceStartMs !== before.sourceStartMs || after.sourceEndMs !== before.sourceEndMs;
+    if (trimmed) {
+      if (capturedBase) {
+        const adjusted = adjustCaptionsForClipTrim(capturedBase.motion, before, after)
+          .filter(item => item.isCaption && item.sourceClipId === id);
+        const adjustedById = new Map(adjusted.map(item => [item.id, item]));
+        setMotion(current => {
+          const kept = current.flatMap(item => {
+            if (!item.isCaption || item.sourceClipId !== id) return [item];
+            const replacement = adjustedById.get(item.id);
+            return replacement ? [replacement] : [];
+          });
+          const present = new Set(kept.map(item => item.id));
+          return [...kept, ...adjusted.filter(item => !present.has(item.id))];
+        });
+      } else {
+        setMotion(current => adjustCaptionsForClipTrim(current, before, after));
+      }
+    } else if (after.timelineStartMs !== before.timelineStartMs) {
+      setMotion(current => shiftCaptionsForClipMove(current, id, after.timelineStartMs - before.timelineStartMs));
+    }
   }
   function beginClipTrim(event: ReactPointerEvent<HTMLSpanElement>, clip: TimelineClip, edge: "start" | "end") {
     event.preventDefault();
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
     trimDragRef.current = { clipId: clip.id, edge, startX: event.clientX, sourceStartMs: clip.sourceStartMs, sourceEndMs: clip.sourceEndMs, timelineStartMs: clip.timelineStartMs, scaleMs: scale, didMove: false };
+    trimCaptionBaseRef.current = { clip, motion: motionRef.current };
   }
   function moveClipTrim(event: ReactPointerEvent<HTMLSpanElement>) {
     const drag = trimDragRef.current;
@@ -940,16 +1230,18 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
     if (drag.edge === "start") {
       const sourceStartMs = Math.max(0, Math.min(drag.sourceEndMs - 250, drag.sourceStartMs + deltaMs));
       const shift = sourceStartMs - drag.sourceStartMs;
-      updateClip(drag.clipId, { sourceStartMs, timelineStartMs: Math.max(0, drag.timelineStartMs + shift) });
+      updateClip(drag.clipId, { sourceStartMs, timelineStartMs: Math.max(0, drag.timelineStartMs + shift) }, trimCaptionBaseRef.current ?? undefined);
     } else {
       const maxSourceEndMs = asset.kind === "image" ? 10 * 60 * 1000 : (clip.sourceDurationMs ?? mediaDurations[asset.id] ?? defaultDuration(asset));
       const sourceEndMs = Math.max(drag.sourceStartMs + 250, Math.min(maxSourceEndMs, drag.sourceEndMs + deltaMs));
-      updateClip(drag.clipId, { sourceEndMs });
+      updateClip(drag.clipId, { sourceEndMs }, trimCaptionBaseRef.current ?? undefined);
     }
   }
   function endClipTrim(event: ReactPointerEvent<HTMLSpanElement>) {
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     trimDragRef.current = null;
+    trimCaptionBaseRef.current = null;
+    flushHistory();
   }
 
   function toggleMemberSelection(key: string) { setSelectedMembers(current => current.includes(key) ? current.filter(item => item !== key) : [...current, key]); }
@@ -991,16 +1283,25 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
     const memberStarts = [...clips.filter(item => keys.has(memberKeyForClip(item.id))).map(item => item.timelineStartMs), ...motion.filter(item => keys.has(memberKeyForMotion(item.id))).map(item => item.startMs)];
     const safeDeltaMs = Math.max(-(memberStarts.length ? Math.min(...memberStarts) : 0), deltaMs);
     setClips(current => current.map(item => keys.has(memberKeyForClip(item.id)) ? { ...item, timelineStartMs: item.timelineStartMs + safeDeltaMs } : item));
-    setMotion(current => current.map(item => keys.has(memberKeyForMotion(item.id)) ? (() => { const startMs = item.startMs + safeDeltaMs; return { ...item, startMs, endMs: startMs + (item.endMs - item.startMs), durationMs: item.endMs - item.startMs }; })() : item));
+    setMotion(current => {
+      let next = current.map(item => keys.has(memberKeyForMotion(item.id)) ? (() => { const startMs = item.startMs + safeDeltaMs; return { ...item, startMs, endMs: startMs + (item.endMs - item.startMs), durationMs: item.endMs - item.startMs }; })() : item);
+      const movedMotionIds = new Set(next.filter(item => keys.has(memberKeyForMotion(item.id))).map(item => item.id));
+      for (const clip of clips) {
+        if (keys.has(memberKeyForClip(clip.id))) next = shiftCaptionsForClipMove(next, clip.id, safeDeltaMs, movedMotionIds);
+      }
+      return next;
+    });
   }
   function endClipMove(event: ReactPointerEvent<HTMLDivElement>) {
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     clipMoveDragRef.current = null;
+    flushHistory();
   }
   function selectMotionItem(item: MotionGraphic) {
     setSelectedMotionId(item.id);
     setSelectedId(null);
     setSelectedOverlayId(null);
+    setSelectedElementId(null);
     setActiveTool(item.isCaption ? "captions" : "text");
     setPlayheadMs(item.startMs);
     setPreviewTick(value => value + 1);
@@ -1047,7 +1348,14 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
       const memberStarts = [...clips.filter(item => keys.has(memberKeyForClip(item.id))).map(item => item.timelineStartMs), ...motion.filter(item => keys.has(memberKeyForMotion(item.id))).map(item => item.startMs)];
       const safeDeltaMs = Math.max(-(memberStarts.length ? Math.min(...memberStarts) : 0), deltaMs);
       setClips(current => current.map(item => keys.has(memberKeyForClip(item.id)) ? { ...item, timelineStartMs: item.timelineStartMs + safeDeltaMs } : item));
-      setMotion(current => current.map(item => keys.has(memberKeyForMotion(item.id)) ? (() => { const startMs = item.startMs + safeDeltaMs; return { ...item, startMs, endMs: startMs + (item.endMs - item.startMs), durationMs: item.endMs - item.startMs }; })() : item));
+      setMotion(current => {
+        let next = current.map(item => keys.has(memberKeyForMotion(item.id)) ? (() => { const startMs = item.startMs + safeDeltaMs; return { ...item, startMs, endMs: startMs + (item.endMs - item.startMs), durationMs: item.endMs - item.startMs }; })() : item);
+        const movedMotionIds = new Set(next.filter(item => keys.has(memberKeyForMotion(item.id))).map(item => item.id));
+        for (const clip of clips) {
+          if (keys.has(memberKeyForClip(clip.id))) next = shiftCaptionsForClipMove(next, clip.id, safeDeltaMs, movedMotionIds);
+        }
+        return next;
+      });
     } else if (drag.edge === "start") {
       updateMotion(drag.id, { startMs: Math.max(0, Math.min(drag.endMs - 300, drag.startMs + deltaMs)) });
     } else {
@@ -1065,6 +1373,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
       }
     }
     motionTrimDragRef.current = null;
+    flushHistory();
   }
 
   function addToTimeline(asset: MediaAsset, atMs?: number) {
@@ -1112,6 +1421,14 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
     if (!reordered) return;
     const byId = new Map(reordered.map(clip => [clip.id, clip]));
     setClips(current => current.map(clip => byId.get(clip.id) ?? clip));
+    setMotion(current => {
+      let next = current;
+      for (const clip of visualClips) {
+        const target = byId.get(clip.id);
+        if (target) next = shiftCaptionsForClipMove(next, clip.id, target.timelineStartMs - clip.timelineStartMs);
+      }
+      return next;
+    });
     setSelectedId(id);
     setSelectedMotionId(null);
     stopPlayback();
@@ -1143,6 +1460,10 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
     const split = splitTimelineClipAt(clip, playheadMs);
     if (!split) return;
     setClips(current => current.flatMap(item => item.id === clip.id ? [split.left, split.right] : [item]));
+    setMotion(current => current.map(item =>
+      item.isCaption && item.sourceClipId === clip.id && item.startMs >= playheadMs
+        ? { ...item, sourceClipId: split.right.id }
+        : item));
     setSelectedId(split.right.id);
     setSelectedMotionId(null);
     setSelectedMembers([]);
@@ -1206,7 +1527,8 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
   const percentWidth = (clip: TimelineClip) => Math.max(1.2, (clipDuration(clip) / scale) * 100);
 
 
-  return <section className="framelab-editor">
+  return <section className="framelab-editor" aria-busy={!timelineLoaded}>
+    {!timelineLoaded && <div className="timeline-loading-overlay" role="status"><LoaderCircle className="spin" size={18}/> Carregando timeline…</div>}
     <aside className="editor-tool-rail" aria-label="Ferramentas">
       <button className={activeTool === "media" ? "active" : ""} onClick={() => setActiveTool("media")}><Film size={19}/><small>Mídia</small></button>
       <button className={activeTool === "audio" ? "active" : ""} onClick={() => setActiveTool("audio")}><Music2 size={19}/><small>Áudio</small></button>
@@ -1231,6 +1553,21 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
       {activeTool === "text" && <>
         <div className="editor-panel-head"><div><b>Textos e composições</b><small>Elementos gráficos independentes das legendas.</small></div><span className="preview-live">{textLayers.length} ELEMENTO(S)</span></div>
         <div className="motion-presets editor-preset-grid">{motionPresets.map(preset => <button key={preset.id} className="motion-preset" onClick={() => addMotion(preset.id)}><b>{preset.label}</b><small>Som: {preset.sound}</small><span>+ Adicionar</span></button>)}</div>
+        <div className="editor-panel-head mg-panel-head"><div><b><Shapes size={14}/> Elementos de motion graphics</b><small>Título, faixa, formas, seta neon e barra de progresso — editáveis e exportáveis.</small></div><span className="preview-live">{motionElements.length} ELEMENTO(S)</span></div>
+        <div className="motion-presets editor-preset-grid mg-add-grid">
+          <button className="motion-preset" onClick={() => addElement("title")}><b>Título animado</b><small>Palavra-chave em destaque</small><span>+ Adicionar</span></button>
+          <button className="motion-preset" onClick={() => addElement("lower-third")}><b>Faixa de destaque</b><small>Lower third colorido</small><span>+ Adicionar</span></button>
+          <button className="motion-preset" onClick={() => addElement("shape")}><b>Forma</b><small>Retângulo, círculo, linha, seta</small><span>+ Adicionar</span></button>
+          <button className="motion-preset" onClick={addNeonArrow}><b><Sparkles size={13}/> Seta neon</b><small>Brilho pulsante</small><span>+ Adicionar</span></button>
+          <button className="motion-preset" onClick={() => addElement("progress-bar")}><b>Barra de progresso</b><small>Automática, vídeo inteiro</small><span>+ Adicionar</span></button>
+        </div>
+        {motionElements.length > 0 && <div className="mg-element-list">
+          {motionElements.map(item => <div key={item.id} className={"layer-manager-row" + (selectedElementId === item.id ? " selected" : "")} onClick={() => selectElement(item)}>
+            <Shapes size={14}/><span>{MOTION_ELEMENT_LABELS[item.kind]} · {motionElementLabel(item)}</span>
+            <button type="button" title="Visibilidade" onClick={event => { event.stopPropagation(); updateElement(item.id, { visible: item.visible === false }); }}><Eye size={13}/></button>
+            <button type="button" title="Excluir elemento" onClick={event => { event.stopPropagation(); removeElement(item.id); }}><Trash2 size={13}/></button>
+          </div>)}
+        </div>}
       </>}
       {activeTool === "captions" && <>
         <div className="editor-panel-head"><div><b>Legendas</b><small>Transcreva, traduza, alinhe e edite as legendas neste painel.</small></div><span className="preview-live">{captions.length} LEGENDA(S)</span></div>
@@ -1350,6 +1687,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
             </span>
           </div>;
         })}
+        <ElementPreview elements={motionElements} playheadMs={playheadMs} previewScale={previewScale} totalDurationMs={totalDuration} selectedElementId={selectedElementId} playing={playing}/>
       </div></div>
       <div className="editor-transport">
         <button className="transport-button" title="Voltar ao início" onClick={() => { stopPlayback(); seekTo(0); }}><SkipBack size={15}/></button>
@@ -1362,9 +1700,10 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
     <aside className="editor-properties">
       <div className="editor-panel-head layer-panel-heading"><div><b><Layers size={14}/> Camadas</b><small>Visibilidade, bloqueio e ordem</small></div></div>
       <div className="layer-manager">
-        <details className="layer-manager-group"><summary>Imagens</summary>{[...imageOverlays].reverse().map((item,ri)=>{const index=imageOverlays.length-1-ri;return <div key={item.id} className={"layer-manager-row"+(selectedOverlayId===item.id?" selected":"")} onClick={()=>{setSelectedOverlayId(item.id);setSelectedMotionId(null);setSelectedId(null);}}><Image size={14}/><span>{assets.find(asset=>asset.id===item.assetId)?.name||"Imagem"}</span><button type="button" title="Visibilidade" onClick={event=>{event.stopPropagation();updateOverlay(item.id,{visible:item.visible===false});}}><Eye size={13}/></button><button type="button" title="Bloquear" onClick={event=>{event.stopPropagation();updateOverlay(item.id,{locked:!item.locked});}}>{item.locked?<ShieldCheck size={13}/>:<MousePointer2 size={13}/>}</button><button type="button" title="Subir camada" disabled={index===imageOverlays.length-1} onClick={event=>{event.stopPropagation();moveOverlayLayer(item.id,1);}}>↑</button><button type="button" title="Descer camada" disabled={index===0} onClick={event=>{event.stopPropagation();moveOverlayLayer(item.id,-1);}}>↓</button></div>;})}{!imageOverlays.length&&<small className="layer-empty">Nenhuma imagem</small>}</details>
+        <details className="layer-manager-group"><summary>Imagens</summary>{[...imageOverlays].reverse().map((item,ri)=>{const index=imageOverlays.length-1-ri;return <div key={item.id} className={"layer-manager-row"+(selectedOverlayId===item.id?" selected":"")} onClick={()=>{setSelectedOverlayId(item.id);setSelectedMotionId(null);setSelectedId(null);setSelectedElementId(null);}}><Image size={14}/><span>{assets.find(asset=>asset.id===item.assetId)?.name||"Imagem"}</span><button type="button" title="Visibilidade" onClick={event=>{event.stopPropagation();updateOverlay(item.id,{visible:item.visible===false});}}><Eye size={13}/></button><button type="button" title="Bloquear" onClick={event=>{event.stopPropagation();updateOverlay(item.id,{locked:!item.locked});}}>{item.locked?<ShieldCheck size={13}/>:<MousePointer2 size={13}/>}</button><button type="button" title="Subir camada" disabled={index===imageOverlays.length-1} onClick={event=>{event.stopPropagation();moveOverlayLayer(item.id,1);}}>↑</button><button type="button" title="Descer camada" disabled={index===0} onClick={event=>{event.stopPropagation();moveOverlayLayer(item.id,-1);}}>↓</button></div>;})}{!imageOverlays.length&&<small className="layer-empty">Nenhuma imagem</small>}</details>
         <details className="layer-manager-group"><summary>Textos e composições</summary>{[...textLayers].reverse().map(item=>{const index=motion.findIndex(layer=>layer.id===item.id);return <div key={item.id} className={"layer-manager-row"+(selectedMotionId===item.id?" selected":"")} onClick={()=>selectMotionItem(item)}><Type size={14}/><span>{(item.text||"Texto").slice(0,24)}</span><button type="button" title="Visibilidade" onClick={event=>{event.stopPropagation();updateMotion(item.id,{visible:item.visible===false});}}><Eye size={13}/></button><button type="button" title="Bloquear" onClick={event=>{event.stopPropagation();updateMotion(item.id,{locked:!item.locked});}}>{item.locked?<ShieldCheck size={13}/>:<MousePointer2 size={13}/>}</button><button type="button" title="Subir camada" disabled={index===motion.length-1} onClick={event=>{event.stopPropagation();moveMotionLayer(item.id,1);}}>↑</button><button type="button" title="Descer camada" disabled={index===0} onClick={event=>{event.stopPropagation();moveMotionLayer(item.id,-1);}}>↓</button></div>;})}{!textLayers.length&&<small className="layer-empty">Nenhum texto ou composição</small>}</details>
          <details className="layer-manager-group"><summary>Transcrição e legendas</summary>{[...captions].reverse().map(item=>{const index=motion.findIndex(layer=>layer.id===item.id);return <div key={item.id} className={"layer-manager-row"+(selectedMotionId===item.id?" selected":"")} onClick={()=>selectMotionItem(item)}><Captions size={14}/><span>{(item.captionEnglish||item.text||"Legenda").slice(0,24)}</span><button type="button" title="Visibilidade" onClick={event=>{event.stopPropagation();updateMotion(item.id,{visible:item.visible===false});}}><Eye size={13}/></button><button type="button" title="Bloquear" onClick={event=>{event.stopPropagation();updateMotion(item.id,{locked:!item.locked});}}>{item.locked?<ShieldCheck size={13}/>:<MousePointer2 size={13}/>}</button><button type="button" title="Subir camada" disabled={index===motion.length-1} onClick={event=>{event.stopPropagation();moveMotionLayer(item.id,1);}}>↑</button><button type="button" title="Descer camada" disabled={index===0} onClick={event=>{event.stopPropagation();moveMotionLayer(item.id,-1);}}>↓</button></div>;})}{!captions.length&&<small className="layer-empty">Nenhuma legenda</small>}</details>
+        <details className="layer-manager-group"><summary>Elementos de motion graphics</summary>{[...motionElements].reverse().map(item=><div key={item.id} className={"layer-manager-row"+(selectedElementId===item.id?" selected":"")} onClick={()=>selectElement(item)}><Shapes size={14}/><span>{motionElementLabel(item)}</span><button type="button" title="Visibilidade" onClick={event=>{event.stopPropagation();updateElement(item.id,{visible:item.visible===false});}}><Eye size={13}/></button><button type="button" title="Excluir elemento" onClick={event=>{event.stopPropagation();removeElement(item.id);}}><Trash2 size={13}/></button></div>)}{!motionElements.length&&<small className="layer-empty">Nenhum elemento</small>}</details>
       </div>
       {activeTool === "captions" && <details className="property-section caption-global-style"><summary>Estilo global das legendas</summary>
           <small>Uma configuração para todos os blocos, incluindo transcrição e tradução. No modo karaokê, cada palavra muda para a cor de destaque no instante definido pela sincronização. Legendas sem tempo por palavra continuam em texto normal. Também será aplicada às próximas legendas criadas.</small>
@@ -1386,7 +1725,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
           <div className="motion-colors"><label>Cor do texto<input type="color" value={captionGlobalStyle.color} onChange={event=>updateGlobalCaptionStyle({color:event.target.value})}/></label><label>Cor do destaque<input type="color" value={captionGlobalStyle.accent} onChange={event=>updateGlobalCaptionStyle({accent:event.target.value})}/></label></div>
           <small>As alterações são aplicadas imediatamente a todas as legendas deste projeto e salvas automaticamente.</small>
         </details>}
-      {selectedOverlay ? <><div className="editor-panel-head"><div><b>Imagem sobreposta</b><small>Camada independente</small></div></div><div className="properties-scroll"><div className="property-section"><b>Dimensões proporcionais</b><label>Largura <strong>{Math.round(selectedOverlay.width)} px</strong><input type="range" min="60" max="1080" value={selectedOverlay.width} onChange={event=>{const width=Number(event.target.value);updateOverlay(selectedOverlay.id,{width,height:width/(selectedOverlay.width/Math.max(1,selectedOverlay.height))});}}/></label><small>Arraste a alça no canto inferior direito para redimensionar diretamente no preview.</small></div><div className="property-section"><b>Animação de entrada</b><label>Estilo<select value={selectedOverlay.entranceAnimation||"none"} onChange={event=>updateOverlay(selectedOverlay.id,{entranceAnimation:event.target.value as ImageOverlay["entranceAnimation"]})}><option value="none">Sem animação</option><option value="fade">Aparecer suavemente</option><option value="slide-left">Entrar pela esquerda</option><option value="slide-right">Entrar pela direita</option><option value="slide-up">Entrar por baixo</option><option value="slide-down">Entrar por cima</option></select></label>{(selectedOverlay.entranceAnimation||"none")!=="none"&&<label>Duração <strong>{((selectedOverlay.entranceDurationMs??600)/1000).toFixed(1)} s</strong><input type="range" min="100" max="2000" step="100" value={selectedOverlay.entranceDurationMs??600} onChange={event=>updateOverlay(selectedOverlay.id,{entranceDurationMs:Number(event.target.value)})}/></label>}</div><div className="property-section"><b>Tempo</b><label>Início (s)<input type="number" min="0" step="0.1" value={(selectedOverlay.startMs/1000).toFixed(1)} onChange={event=>updateOverlay(selectedOverlay.id,{startMs:Math.max(0,Number(event.target.value)*1000)})}/></label><label>Saída (s)<input type="number" min={(selectedOverlay.startMs+100)/1000} step="0.1" value={(selectedOverlay.endMs/1000).toFixed(1)} onChange={event=>{const value=Number(event.target.value);if(Number.isFinite(value))updateOverlay(selectedOverlay.id,{endMs:Math.max(selectedOverlay.startMs+100,value*1000)});}}/></label><div className="overlay-duration-actions"><button type="button" title="Diminuir saída em 0,1 segundo" disabled={selectedOverlay.endMs<=selectedOverlay.startMs+100} onClick={()=>updateOverlay(selectedOverlay.id,{endMs:Math.max(selectedOverlay.startMs+100,selectedOverlay.endMs-100)})}>− 0,1 s</button><button type="button" title="Aumentar saída em 0,1 segundo" onClick={()=>updateOverlay(selectedOverlay.id,{endMs:selectedOverlay.endMs+100})}>+ 0,1 s</button><button type="button" title="Estender a imagem até o fim do restante da timeline" onClick={()=>updateOverlay(selectedOverlay.id,{endMs:Math.max(selectedOverlay.startMs+100,timelineContentEndMs)})}>Até o fim da timeline</button></div></div><div className="property-section"><b>Efeito sonoro da imagem</b><label>Som<select value={selectedOverlay.soundId||""} onChange={event=>updateOverlay(selectedOverlay.id,{soundId:event.target.value})}><option value="">Sem efeito sonoro</option>{globalSounds.map(sound=><option key={sound.id} value={sound.id}>{sound.name}</option>)}</select></label><label>Volume <strong>{selectedOverlay.soundVolume}%</strong><input type="range" min="0" max="100" value={selectedOverlay.soundVolume} onChange={event=>updateOverlay(selectedOverlay.id,{soundVolume:Number(event.target.value)})}/></label></div><div className="property-section"><b>Posição</b><label>Horizontal (%)<input type="range" min="0" max="100" value={selectedOverlay.x} onChange={event=>updateOverlay(selectedOverlay.id,{x:Number(event.target.value)})}/></label><label>Vertical (%)<input type="range" min="0" max="100" value={selectedOverlay.y} onChange={event=>updateOverlay(selectedOverlay.id,{y:Number(event.target.value)})}/></label></div><button className="danger-action property-delete" onClick={()=>removeOverlay(selectedOverlay.id)}>Excluir imagem</button></div></> : selectedMotion ? <>
+      {selectedElement ? <ElementProperties element={selectedElement} onChange={patch => updateElement(selectedElement.id, patch)} onDelete={() => removeElement(selectedElement.id)} onDuplicate={() => duplicateElement(selectedElement)}/> : selectedOverlay ? <><div className="editor-panel-head"><div><b>Imagem sobreposta</b><small>Camada independente</small></div></div><div className="properties-scroll"><div className="property-section"><b>Dimensões proporcionais</b><label>Largura <strong>{Math.round(selectedOverlay.width)} px</strong><input type="range" min="60" max="1080" value={selectedOverlay.width} onChange={event=>{const width=Number(event.target.value);updateOverlay(selectedOverlay.id,{width,height:width/(selectedOverlay.width/Math.max(1,selectedOverlay.height))});}}/></label><small>Arraste a alça no canto inferior direito para redimensionar diretamente no preview.</small></div><div className="property-section"><b>Animação de entrada</b><label>Estilo<select value={selectedOverlay.entranceAnimation||"none"} onChange={event=>updateOverlay(selectedOverlay.id,{entranceAnimation:event.target.value as ImageOverlay["entranceAnimation"]})}><option value="none">Sem animação</option><option value="fade">Aparecer suavemente</option><option value="slide-left">Entrar pela esquerda</option><option value="slide-right">Entrar pela direita</option><option value="slide-up">Entrar por baixo</option><option value="slide-down">Entrar por cima</option></select></label>{(selectedOverlay.entranceAnimation||"none")!=="none"&&<label>Duração <strong>{((selectedOverlay.entranceDurationMs??600)/1000).toFixed(1)} s</strong><input type="range" min="100" max="2000" step="100" value={selectedOverlay.entranceDurationMs??600} onChange={event=>updateOverlay(selectedOverlay.id,{entranceDurationMs:Number(event.target.value)})}/></label>}</div><div className="property-section"><b>Tempo</b><label>Início (s)<input type="number" min="0" step="0.1" value={(selectedOverlay.startMs/1000).toFixed(1)} onChange={event=>updateOverlay(selectedOverlay.id,{startMs:Math.max(0,Number(event.target.value)*1000)})}/></label><label>Saída (s)<input type="number" min={(selectedOverlay.startMs+100)/1000} step="0.1" value={(selectedOverlay.endMs/1000).toFixed(1)} onChange={event=>{const value=Number(event.target.value);if(Number.isFinite(value))updateOverlay(selectedOverlay.id,{endMs:Math.max(selectedOverlay.startMs+100,value*1000)});}}/></label><div className="overlay-duration-actions"><button type="button" title="Diminuir saída em 0,1 segundo" disabled={selectedOverlay.endMs<=selectedOverlay.startMs+100} onClick={()=>updateOverlay(selectedOverlay.id,{endMs:Math.max(selectedOverlay.startMs+100,selectedOverlay.endMs-100)})}>− 0,1 s</button><button type="button" title="Aumentar saída em 0,1 segundo" onClick={()=>updateOverlay(selectedOverlay.id,{endMs:selectedOverlay.endMs+100})}>+ 0,1 s</button><button type="button" title="Estender a imagem até o fim do restante da timeline" onClick={()=>updateOverlay(selectedOverlay.id,{endMs:Math.max(selectedOverlay.startMs+100,timelineContentEndMs)})}>Até o fim da timeline</button></div></div><div className="property-section"><b>Efeito sonoro da imagem</b><label>Som<select value={selectedOverlay.soundId||""} onChange={event=>updateOverlay(selectedOverlay.id,{soundId:event.target.value})}><option value="">Sem efeito sonoro</option>{globalSounds.map(sound=><option key={sound.id} value={sound.id}>{sound.name}</option>)}</select></label><label>Volume <strong>{selectedOverlay.soundVolume}%</strong><input type="range" min="0" max="100" value={selectedOverlay.soundVolume} onChange={event=>updateOverlay(selectedOverlay.id,{soundVolume:Number(event.target.value)})}/></label></div><div className="property-section"><b>Posição</b><label>Horizontal (%)<input type="range" min="0" max="100" value={selectedOverlay.x} onChange={event=>updateOverlay(selectedOverlay.id,{x:Number(event.target.value)})}/></label><label>Vertical (%)<input type="range" min="0" max="100" value={selectedOverlay.y} onChange={event=>updateOverlay(selectedOverlay.id,{y:Number(event.target.value)})}/></label></div><button className="danger-action property-delete" onClick={()=>removeOverlay(selectedOverlay.id)}>Excluir imagem</button></div></> : selectedMotion ? <>
         <div className="editor-panel-head"><div><b>{selectedMotion.isCaption ? "Propriedades da legenda" : "Propriedades do texto"}</b><small>{selectedMotion.isCaption ? "Conteúdo falado, estilo, fundo e sincronização." : "Tipografia, composição, animação e efeitos."}</small></div></div>
         {selectedMotion.isCaption && <div className="caption-quick-actions">
           <button type="button" className="secondary-action" onClick={splitSelectedCaption} title="Dividir legenda"><Scissors size={12}/> Dividir</button>
@@ -1456,8 +1795,8 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
         <div className="properties-scroll">
           {selectedClip && selectedAsset ? <>
             <div className="trim-heading"><b><Scissors size={14}/> Ajustes do clipe</b><span>{timeLabel(selectedDuration)}</span></div>
-            <label className="property-control">Início do arquivo <strong>{timeLabel(selectedClip.sourceStartMs)}</strong><input type="range" min={0} max={Math.max(1000, selectedSourceDuration - 250)} step={100} value={selectedClip.sourceStartMs} onChange={event => updateClip(selectedClip.id, { sourceStartMs: Math.min(Number(event.target.value), selectedClip.sourceEndMs - 250) })}/><input className="numeric-time-input" type="number" min="0" max={Math.max(0, selectedClip.sourceEndMs-250)} step="0.1" value={(selectedClip.sourceStartMs/1000).toFixed(1)} aria-label="Início do arquivo em segundos" onChange={event=>{const value=Number(event.target.value);if(event.target.value!==""&&Number.isFinite(value))updateClip(selectedClip.id,{sourceStartMs:Math.max(0,Math.min(value*1000,selectedClip.sourceEndMs-250))});}}/></label>
-            <label className="property-control">Fim do arquivo <strong>{timeLabel(selectedClip.sourceEndMs)}</strong><input type="range" min={250} max={Math.max(250, selectedSourceDuration)} step={100} value={Math.min(selectedClip.sourceEndMs, selectedSourceDuration)} onChange={event => updateClip(selectedClip.id, { sourceEndMs: Math.max(Number(event.target.value), selectedClip.sourceStartMs + 250) })}/><input className="numeric-time-input" type="number" min={(selectedClip.sourceStartMs+250)/1000} max={selectedSourceDuration/1000} step="0.1" value={(selectedClip.sourceEndMs/1000).toFixed(1)} aria-label="Fim do arquivo em segundos" onChange={event=>{const value=Number(event.target.value);if(event.target.value!==""&&Number.isFinite(value))updateClip(selectedClip.id,{sourceEndMs:Math.max(selectedClip.sourceStartMs+250,Math.min(value*1000,selectedSourceDuration))});}}/></label>
+            <label className="property-control">Início do arquivo <strong>{timeLabel(selectedClip.sourceStartMs)}</strong><input type="range" onFocus={() => { trimCaptionBaseRef.current = { clip: selectedClip, motion: motionRef.current }; }} onBlur={() => { trimCaptionBaseRef.current = null; }} min={0} max={Math.max(1000, selectedSourceDuration - 250)} step={100} value={selectedClip.sourceStartMs} onChange={event => updateClip(selectedClip.id, { sourceStartMs: Math.min(Number(event.target.value), selectedClip.sourceEndMs - 250) })}/><input className="numeric-time-input" type="number" min="0" max={Math.max(0, selectedClip.sourceEndMs-250)} step="0.1" value={(selectedClip.sourceStartMs/1000).toFixed(1)} aria-label="Início do arquivo em segundos" onChange={event=>{const value=Number(event.target.value);if(event.target.value!==""&&Number.isFinite(value))updateClip(selectedClip.id,{sourceStartMs:Math.max(0,Math.min(value*1000,selectedClip.sourceEndMs-250))});}}/></label>
+            <label className="property-control">Fim do arquivo <strong>{timeLabel(selectedClip.sourceEndMs)}</strong><input type="range" onFocus={() => { trimCaptionBaseRef.current = { clip: selectedClip, motion: motionRef.current }; }} onBlur={() => { trimCaptionBaseRef.current = null; }} min={250} max={Math.max(250, selectedSourceDuration)} step={100} value={Math.min(selectedClip.sourceEndMs, selectedSourceDuration)} onChange={event => updateClip(selectedClip.id, { sourceEndMs: Math.max(Number(event.target.value), selectedClip.sourceStartMs + 250) })}/><input className="numeric-time-input" type="number" min={(selectedClip.sourceStartMs+250)/1000} max={selectedSourceDuration/1000} step="0.1" value={(selectedClip.sourceEndMs/1000).toFixed(1)} aria-label="Fim do arquivo em segundos" onChange={event=>{const value=Number(event.target.value);if(event.target.value!==""&&Number.isFinite(value))updateClip(selectedClip.id,{sourceEndMs:Math.max(selectedClip.sourceStartMs+250,Math.min(value*1000,selectedSourceDuration))});}}/></label>
             <div className="clip-order-controls"><span>Ordem de exibição</span><div><button className="secondary-action" onClick={() => moveVisualClip(selectedClip.id, -1)} disabled={visualClips.slice().sort((a,b)=>a.timelineStartMs-b.timelineStartMs)[0]?.id === selectedClip.id}><ChevronLeft size={14}/> Antes</button><button className="secondary-action" onClick={() => moveVisualClip(selectedClip.id, 1)} disabled={visualClips.slice().sort((a,b)=>a.timelineStartMs-b.timelineStartMs)[visualClips.length - 1]?.id === selectedClip.id}>Depois <ChevronRight size={14}/></button></div></div>
             {selectedAsset.kind === "video" && <div className="clip-toggle-row"><span><Volume2 size={14}/> Áudio original do vídeo</span><button className={selectedClip.muted ? "mute-toggle muted" : "mute-toggle"} onClick={() => updateClip(selectedClip.id, { muted: !selectedClip.muted })}>{selectedClip.muted ? <><VolumeX size={14}/> Silenciado</> : <><Volume2 size={14}/> Com som</>}</button></div>}
             {(selectedAsset.kind === "audio" || selectedAsset.kind === "video") && <label className="volume-control">Volume {selectedAsset.kind === "audio" ? "do áudio" : "do vídeo"} <strong>{selectedClip.volume}%</strong><input type="range" min={0} max={100} value={selectedClip.volume} onChange={event => updateClip(selectedClip.id, { volume: Number(event.target.value) })}/></label>}
@@ -1472,6 +1811,9 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
       <div className="timeline-toolbar">
         <div className="timeline-toolbar-actions">
           <small className="timeline-group-hint">Clique para posicionar a mídia · Ctrl + clique para agrupar</small>
+          <button className="secondary-action" onClick={undoHistory} disabled={!canUndo} title="Desfazer (Ctrl+Z)"><Undo2 size={13}/> Desfazer</button>
+          <button className="secondary-action" onClick={redoHistory} disabled={!canRedo} title="Refazer (Ctrl+Shift+Z)"><Redo2 size={13}/> Refazer</button>
+          {persistenceWarning && <small className="timeline-persistence-warning" role="status">{persistenceWarning}</small>}
           <button className="secondary-action" onClick={()=>void addImageOverlay()}><Image size={13}/> Imagem sobreposta</button>
           <button className="secondary-action" onClick={createGroup} disabled={selectedMembers.length < 2}><Copy size={13}/> Agrupar ({selectedMembers.length})</button>
           <button className="secondary-action" onClick={ungroupSelection} disabled={!groups.some(group => group.members.some(member => selectedMembers.includes(member)))}>Desagrupar</button>
@@ -1501,7 +1843,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
               onPointerDown={event => beginClipMove(event, clip)}
               onPointerMove={moveClipOnTimeline}
               onPointerUp={endClipMove}
-              onSelect={() => { setSelectedId(clip.id); setSelectedMotionId(null); seekTo(clip.timelineStartMs); }}
+              onSelect={() => { setSelectedId(clip.id); setSelectedMotionId(null); setSelectedElementId(null); seekTo(clip.timelineStartMs); }}
               onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelectedId(clip.id); setSelectedMotionId(null); seekTo(clip.timelineStartMs); } }}
               onTrimStart={(event, edge) => beginClipTrim(event, clip, edge)}
               onTrimMove={moveClipTrim}
@@ -1529,7 +1871,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
               onPointerDown={event => beginClipMove(event, clip)}
               onPointerMove={moveClipOnTimeline}
               onPointerUp={endClipMove}
-              onSelect={() => { setSelectedId(clip.id); setSelectedMotionId(null); seekTo(clip.timelineStartMs); }}
+              onSelect={() => { setSelectedId(clip.id); setSelectedMotionId(null); setSelectedElementId(null); seekTo(clip.timelineStartMs); }}
               onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelectedId(clip.id); setSelectedMotionId(null); seekTo(clip.timelineStartMs); } }}
               onTrimStart={(event, edge) => beginClipTrim(event, clip, edge)}
               onTrimMove={moveClipTrim}
@@ -1551,6 +1893,10 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
         <div className="motion-track-row timeline-motion-row"><div className="track-label">COMPOSIÇÕES</div><div className="track-clips timeline-canvas motion-timeline" style={{width:Math.max(100,timelineZoom)+"%"}} onClick={event=>{if((event.target as HTMLElement).closest(".motion-timeline-clip"))return;const rect=event.currentTarget.getBoundingClientRect();if(!rect.width)return;const atMs=Math.max(0,Math.min(scale,((event.clientX-rect.left)/rect.width)*scale));setTimelineInsertAtMs(atMs);setPlayheadMs(atMs);setPreviewTick(value=>value+1);stopPlayback();}} onDragOver={event=>event.preventDefault()} onDrop={event=>{event.preventDefault();const id=event.dataTransfer.getData("text/motion-graphic-id");if(!id)return;const rect=event.currentTarget.getBoundingClientRect();updateMotion(id,{startMs:Math.max(0,(event.clientX-rect.left)/rect.width*scale)});}}>
           {textLayers.filter(item=>item.visible!==false).map(item=><button key={item.id} className={"motion-timeline-clip"+(selectedMotionId===item.id?" selected":"")+(groups.some(group=>group.members.includes(memberKeyForMotion(item.id)))?" grouped":"")+(selectedMembers.includes(memberKeyForMotion(item.id))?" multi-selected":"")} style={{left:item.startMs/scale*100+"%",width:Math.max(3,(item.endMs-item.startMs)/scale*100)+"%",touchAction:"none"}} onPointerDown={event=>beginMotionMove(event,item)} onPointerMove={moveMotionOnTimeline} onPointerUp={endMotionTrim} onPointerCancel={endMotionTrim} onClick={()=>{if(motionTimelineDidMoveRef.current){motionTimelineDidMoveRef.current=false;return;}selectMotionItem(item);}}><span className="motion-trim-edge left" onPointerDown={event=>beginMotionTrim(event,item,"start")} onPointerMove={moveMotionOnTimeline} onPointerUp={endMotionTrim} onPointerCancel={endMotionTrim}/><b>{item.icon ? item.icon + " " : ""}{item.text}</b><small>{item.preset}</small><span className="motion-trim-edge right" onPointerDown={event=>beginMotionTrim(event,item,"end")} onPointerMove={moveMotionOnTimeline} onPointerUp={endMotionTrim} onPointerCancel={endMotionTrim}/></button>)}
           <div className="timeline-cursor" style={{left:playheadMs/scale*100+"%"}}/>
+        </div></div>
+        <div className="motion-track-row timeline-motion-row mg-track-row"><div className="track-label">ELEMENTOS</div><div className="track-clips timeline-canvas motion-timeline" style={{width:Math.max(100,timelineZoom)+"%"}} onClick={event=>{if((event.target as HTMLElement).closest(".motion-timeline-clip"))return;const rect=event.currentTarget.getBoundingClientRect();if(!rect.width)return;const atMs=Math.max(0,Math.min(scale,((event.clientX-rect.left)/rect.width)*scale));setTimelineInsertAtMs(atMs);setPlayheadMs(atMs);setPreviewTick(value=>value+1);stopPlayback();}}>
+          {motionElements.filter(item=>item.visible!==false).map(item=><button key={item.id} type="button" className={"motion-timeline-clip mg-timeline-clip"+(selectedElementId===item.id?" selected":"")} style={{left:(item.kind==="progress-bar"?0:item.startMs)/scale*100+"%",width:Math.max(3,((item.kind==="progress-bar"?totalDuration:item.endMs)-(item.kind==="progress-bar"?0:item.startMs))/scale*100)+"%"}} onClick={event=>{event.stopPropagation();selectElement(item);}}><b>{motionElementLabel(item)}</b><small>{MOTION_ELEMENT_LABELS[item.kind]}</small></button>)}
+          {!motionElements.some(item=>item.visible!==false)&&<span className="track-hint">{motionElements.length?"Todos os elementos estão ocultos. Reative-os no painel Texto.":"Adicione elementos no painel Texto"}</span>}<div className="timeline-cursor" style={{left:playheadMs/scale*100+"%"}}/>
         </div></div>
       </div>
       {audioClips.map(clip=>{const asset=assets.find(item=>item.id===clip.assetId);const url=mediaUrls[clip.assetId];return asset&&url?<audio key={clip.id} ref={node=>{audioRefs.current[clip.id]=node;}} src={url} preload="metadata" onLoadedMetadata={event=>{const durationMs=event.currentTarget.duration*1000;if(!Number.isFinite(durationMs)||durationMs<=0)return;const measuredDurationMs=Math.round(durationMs);setMediaDurations(current=>({...current,[asset.id]:measuredDurationMs}));setClips(current=>current.map(item=>{if(item.assetId!==asset.id)return item;const shouldExpandDefault=item.sourceDurationMs==null&&item.sourceEndMs===30000;const shouldClamp=item.sourceEndMs>durationMs;return {...item,sourceDurationMs:measuredDurationMs,sourceEndMs:shouldExpandDefault||shouldClamp?measuredDurationMs:item.sourceEndMs};}));}}/>:null;})}
@@ -1590,7 +1936,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
           return { ...item, startMs, endMs, durationMs: endMs - startMs, captionWords: captionWords ?? item.captionWords };
         });
         const nextCaptions = splitMotionLayers(nextMotion).captions;
-        window.localStorage.setItem(captionsKey, JSON.stringify(nextCaptions));
+        safeStore(captionsKey, JSON.stringify(nextCaptions));
         setMotion(nextMotion);
         setTimingAdjusterOpen(false);
         setSceneSpecMessage("Sincronização das legendas ajustada e salva automaticamente.");

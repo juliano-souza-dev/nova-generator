@@ -6,6 +6,7 @@ import type { MotionGraphic } from "../motion-graphics/model";
 import { getLucideIconExportOffset } from "../motion-graphics/icon-layout";
 import { lucideIconLibrary, renderLucideIconPng } from "../motion-graphics/icon-library";
 import type { LucideIconName } from "../motion-graphics/icon-library";
+import type { MotionElement } from "../motion-graphics/elements";
 
 export type ExportTimelineInput = {
   projectId: string;
@@ -15,6 +16,7 @@ export type ExportTimelineInput = {
   motion: MotionGraphic[];
   textLayers: MotionGraphic[];
   imageOverlays: ImageOverlay[];
+  motionElements: MotionElement[];
 };
 
 export async function buildExportTimelinePayload(input: ExportTimelineInput) {
@@ -92,6 +94,30 @@ export async function buildExportTimelinePayload(input: ExportTimelineInput) {
       soundVolume: item.soundVolume,
       entranceAnimation: item.entranceAnimation || "none",
       entranceDurationMs: Math.min(Math.max(100, Math.min(3000, item.entranceDurationMs ?? 600)), Math.max(1, item.endMs - item.startMs)),
+    })),
+    motionElements: input.motionElements.filter(item => item.visible !== false).map(item => ({
+      kind: item.kind,
+      text: item.text,
+      startMs: Math.round(item.startMs),
+      endMs: Math.round(item.endMs),
+      x: item.x,
+      y: item.y,
+      width: Math.round(item.width),
+      height: Math.round(item.height),
+      fontSize: Math.round(item.fontSize),
+      color: item.color,
+      accentColor: item.accentColor,
+      backgroundColor: item.backgroundColor,
+      opacity: item.opacity,
+      shape: item.shape,
+      entrance: item.entrance,
+      entranceDurationMs: Math.round(item.entranceDurationMs),
+      progressPosition: item.progressPosition,
+      glowEnabled: item.glowEnabled,
+      glowColor: item.glowColor,
+      glowRadius: Math.round(item.glowRadius),
+      glowIntensity: item.glowIntensity,
+      glowPulse: item.glowPulse,
     })),
     soundEffects: [
       ...input.textLayers.filter(item => !!item.soundId).map(item => ({

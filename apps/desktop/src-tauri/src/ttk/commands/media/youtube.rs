@@ -80,7 +80,8 @@ pub async fn trim_youtube_cache(
         if end_ms <= start_ms || end_ms - start_ms < 300 {
             return Err("Selecione um trecho de pelo menos 0,3 segundo.".to_string());
         }
-        let _cache_guard = cache.lock()?;
+        let video_lock = crate::infrastructure::youtube_cache::shared_video_lock(&video_id);
+        let _cache_guard = crate::infrastructure::youtube_cache::lock_guard(&video_lock);
         let entry = cache.validate_entry(&video_id)?;
         if let Some(duration) = entry.duration_ms {
             if end_ms > duration { return Err("O fim do recorte ultrapassa a duração do vídeo.".into()); }
@@ -132,11 +133,18 @@ pub async fn trim_youtube_cache(
         } else {
             command.args(["-map", "0:v:0"]);
         }
-        let result = command
+        command
             .args(["-map", "0:a?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
-            .arg(&output)
-            .output()
-            .map_err(|e| format!("Não foi possível iniciar o recorte: {e}"))?;
+            .arg(&output);
+        let trim_timeout = std::time::Duration::from_secs(5 * 60)
+            .saturating_add(std::time::Duration::from_millis(duration.saturating_mul(5)));
+        let result = match crate::process::output_with_timeout(&mut command, trim_timeout, "O recorte do vídeo", false) {
+            Ok(result) => result,
+            Err(error) => {
+                let _ = std::fs::remove_file(&output);
+                return Err(error);
+            }
+        };
         if !result.status.success() {
             let _ = std::fs::remove_file(&output);
             return Err(format!("O FFmpeg não conseguiu gerar o trecho: {}", String::from_utf8_lossy(&result.stderr).trim()));

@@ -14,6 +14,7 @@ type ProgressCallback<'a> = dyn FnMut(&str, f32, usize, usize, &str) + 'a;
 fn run_python(
     python: &Path,
     args: &[&str],
+    audio_duration_ms: Option<u64>,
     on_progress: &mut ProgressCallback<'_>,
 ) -> Result<std::process::Output, String> {
     let mut command = crate::process::hidden_command(python);
@@ -44,7 +45,26 @@ fn run_python(
     let mut stderr_lines = Vec::new();
     let mut last_stage = "loading_model".to_string();
     let mut last_percent = 8.0_f32;
+    // Teto proporcional à duração (+ base p/ baixar/carregar o modelo): um
+    // worker pendurado é morto em vez de segurar a transcrição para sempre.
+    // O cancelamento do usuário chega pela flag global da dependency_queue,
+    // zerada em begin_operation() antes desta execução.
+    let timeout = crate::process::transcription_timeout(audio_duration_ms);
+    let deadline = std::time::Instant::now() + timeout;
+    let mut interruption: Option<String> = None;
     loop {
+        if crate::nova_runtime::dependency_queue::cancel_requested() {
+            interruption = Some("Transcrição cancelada pelo usuário.".into());
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            interruption = Some(format!(
+                "A transcrição excedeu o tempo limite de {} min e foi interrompida. \
+                 Tente um modelo menor ou um trecho mais curto.",
+                timeout.as_secs() / 60
+            ));
+            break;
+        }
         match receiver.recv_timeout(Duration::from_secs(5)) {
             Ok(line) => {
                 if let Some(progress) = line.strip_prefix("NOVA_PROGRESS|") {
@@ -76,6 +96,12 @@ fn run_python(
         }
     }
 
+    if let Some(error) = interruption {
+        crate::process::kill_child_tree(&mut child);
+        // Não aguarda as leitoras: com o filho morto os pipes fecham e elas
+        // terminam sozinhas; aguardar aqui poderia travar num neto órfão.
+        return Err(error);
+    }
     let status = child.wait().map_err(|error| format!("Falha ao aguardar o Faster-Whisper: {error}"))?;
     let stdout = stdout_reader.join()
         .map_err(|_| "Falha ao ler o resultado do Faster-Whisper.".to_string())?
@@ -97,6 +123,7 @@ pub(super) fn run_local_python(
     audio: &Path,
     model: &str,
     language: Option<&str>,
+    audio_duration_ms: Option<u64>,
     on_progress: &mut ProgressCallback<'_>,
 ) -> Result<TranscriptResult, String> {
     const SCRIPT: &str = r#"import contextlib,json,sys
@@ -128,12 +155,13 @@ sys.stdout.buffer.flush()
     let lang = language.unwrap_or("");
     let audio_arg = audio.to_string_lossy().into_owned();
 
-    crate::nova_runtime::dependency_queue::begin_operation();
+    // begin_operation() é chamado por transcribe() antes da extração, para o
+    // cancelamento valer para a operação inteira sem ser zerado no meio.
     on_progress("preparing_runtime", 6.0, 0, 0, "Verificando o ambiente local do Faster-Whisper");
     let python = crate::nova_runtime::dependency_manager::ensure_faster_whisper_runtime()
         .map_err(|error| format!("Não foi possível preparar automaticamente o mecanismo de transcrição local: {error}"))?;
 
-    let output = run_python(&python, &["-u", "-c", SCRIPT, model, audio_arg.as_str(), lang], on_progress)?;
+    let output = run_python(&python, &["-u", "-c", SCRIPT, model, audio_arg.as_str(), lang], audio_duration_ms, on_progress)?;
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct LocalOutput { language: Option<String>, cues: Vec<TranscriptCue> }

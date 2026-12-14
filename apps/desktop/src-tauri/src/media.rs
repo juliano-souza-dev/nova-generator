@@ -83,7 +83,7 @@ pub fn nova_authorize_youtube_preview(app: AppHandle, video_id: String) -> Resul
     Ok(canonical_video.to_string_lossy().into_owned())
 }
 
-fn run_ytdlp(s: &NovaMediaResources, args: &[String]) -> Result<std::process::Output, String> {
+fn run_ytdlp(s: &NovaMediaResources, args: &[String], timeout: std::time::Duration) -> Result<std::process::Output, String> {
     let mut cmd = crate::process::hidden_command(&s.ytdlp);
     cmd.args(args);
     // Metadata inspection does not require FFmpeg. Download and media-processing
@@ -94,7 +94,8 @@ fn run_ytdlp(s: &NovaMediaResources, args: &[String]) -> Result<std::process::Ou
             cmd.arg("--ffmpeg-location").arg(parent);
         }
     }
-    cmd.output().map_err(|e| format!("Não foi possível iniciar o yt-dlp: {e}"))
+    // Sem teto, um download pendurado segurava a tarefa para sempre.
+    crate::process::output_with_timeout(&mut cmd, timeout, "O yt-dlp", false)
 }
 /// Aceita só URLs http(s) de hosts do YouTube. Sem isso, um texto colado
 /// começando com "-" seria interpretado pelo yt-dlp como opção de linha de
@@ -120,7 +121,7 @@ fn validate_youtube_url(raw: &str) -> Result<String, String> {
 
 fn inspect(s: &NovaMediaResources, raw: &str) -> Result<YoutubeInspection, String> {
     let url = validate_youtube_url(raw)?;
-    let out = run_ytdlp(s, &vec!["--dump-single-json".into(), "--skip-download".into(), "--no-playlist".into(), "--no-warnings".into(), "--socket-timeout".into(), "20".into(), "--".into(), url])?;
+    let out = run_ytdlp(s, &vec!["--dump-single-json".into(), "--skip-download".into(), "--no-playlist".into(), "--no-warnings".into(), "--socket-timeout".into(), "20".into(), "--".into(), url], crate::process::YTDLP_INSPECT_TIMEOUT)?;
     if !out.status.success() { return Err(format!("Não foi possível consultar o vídeo: {}", String::from_utf8_lossy(&out.stderr).trim())); }
     let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("Metadados do YouTube inválidos: {e}"))?;
     let id = v.get("id").and_then(Value::as_str).ok_or("O YouTube não informou o ID do vídeo.")?.to_string();
@@ -163,7 +164,23 @@ pub async fn nova_prepare_youtube_cache(app: AppHandle, project_id: String, url:
         if !s.media.is_dir() { return Err("A biblioteca local de mídia do Nova ainda não está disponível.".into()); }
         let video = s.media.join(format!("{}.mp4", info.video_id));
         let manifest = s.media.join(format!("{}.json", info.video_id));
-        let reused = video.is_file() && fs::metadata(&video).map(|m| m.len() > 0).unwrap_or(false);
+        // Mesmo lock por vídeo do cache TTK: os dois caminhos gravam os mesmos
+        // arquivos, então preparar o mesmo vídeo em paralelo não baixa 2x.
+        let video_lock = crate::infrastructure::youtube_cache::shared_video_lock(&info.video_id);
+        let _video_guard = crate::infrastructure::youtube_cache::lock_guard(&video_lock);
+        // TTL na leitura: só reutiliza dentro do lease de 7 dias. Expirado ou
+        // sem manifesto válido, apaga e baixa de novo (antes reutilizava para
+        // sempre, renovando o manifesto a cada acesso).
+        let manifest_expires_at = fs::read(&manifest).ok()
+            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+            .and_then(|value| value.get("expiresAt").and_then(Value::as_u64));
+        let mut reused = video.is_file() && fs::metadata(&video).map(|m| m.len() > 0).unwrap_or(false)
+            && manifest_expires_at.is_some_and(|expires_at| expires_at > now_ms());
+        if !reused && video.is_file() {
+            let _ = fs::remove_file(&video);
+            let _ = fs::remove_file(&manifest);
+            reused = false;
+        }
         if !reused {
             send("running", 8.0, "Baixando o vídeo original...");
             let height = max_height.unwrap_or(1080);
@@ -171,14 +188,24 @@ pub async fn nova_prepare_youtube_cache(app: AppHandle, project_id: String, url:
             // Prefere H.264: VP9/AV1 remuxado em MP4 não reproduz no preview (WebView2) nem no TikTok.
             let selector = if height == 0 { "bv*[vcodec^=avc1]+ba/bv*+ba/b".to_string() } else { format!("bv*[vcodec^=avc1][height<={height}]+ba/bv*[height<={height}]+ba/b[height<={height}]") };
             let template = s.media.join(format!(".{}.download.%(ext)s", info.video_id));
-            let out = run_ytdlp(&s, &vec!["--no-warnings".into(), "--no-playlist".into(), "--format".into(), selector,
+            let out = match run_ytdlp(&s, &vec!["--no-warnings".into(), "--no-playlist".into(), "--format".into(), selector,
                 "--merge-output-format".into(), "mp4".into(), "--remux-video".into(), "mp4".into(),
-                "--output".into(), template.to_string_lossy().into_owned(), "--".into(), info.url.clone()])?;
-            if !out.status.success() { return Err(format!("Falha no download: {}", String::from_utf8_lossy(&out.stderr).trim())); }
+                "--output".into(), template.to_string_lossy().into_owned(), "--".into(), info.url.clone()], crate::process::YTDLP_DOWNLOAD_TIMEOUT) {
+                Ok(out) => out,
+                Err(error) => {
+                    crate::infrastructure::youtube_cache::remove_download_partials(&s.media, &info.video_id);
+                    return Err(error);
+                }
+            };
+            if !out.status.success() {
+                crate::infrastructure::youtube_cache::remove_download_partials(&s.media, &info.video_id);
+                return Err(format!("Falha no download: {}", String::from_utf8_lossy(&out.stderr).trim()));
+            }
             let downloaded = fs::read_dir(&s.media).map_err(|e| e.to_string())?.filter_map(Result::ok).map(|e| e.path()).find(|p| {
                 p.file_name().and_then(|v| v.to_str()).is_some_and(|n| n.starts_with(&format!(".{}.download.", info.video_id))) &&
                 p.extension().and_then(|v| v.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
             }).ok_or("O download terminou, mas o MP4 não foi encontrado na biblioteca local.")?;
+            if video.exists() { let _ = fs::remove_file(&video); }
             fs::rename(downloaded, &video).map_err(|e| format!("Não foi possível concluir o arquivo original: {e}"))?;
         }
         // Nova Generator owns this cache and its seven-day retention metadata.
@@ -232,6 +259,10 @@ pub async fn nova_trim_youtube_cache(app: AppHandle, project_id: String, video_i
         if end_ms <= start_ms || end_ms - start_ms < 300 { return Err("Selecione um trecho de pelo menos 0,3 segundo.".into()); }
         let s = nova_media_resources(&app)?;
         if video_id.len() != 11 || !video_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') { return Err("ID do vídeo inválido.".into()); }
+        // Segura o lock do vídeo durante o recorte p/ a limpeza de TTL não
+        // apagar a fonte no meio do FFmpeg.
+        let video_lock = crate::infrastructure::youtube_cache::shared_video_lock(&video_id);
+        let _video_guard = crate::infrastructure::youtube_cache::lock_guard(&video_lock);
         let source = s.media.join(format!("{video_id}.mp4"));
         let canonical_root = s.media.canonicalize().map_err(|e| e.to_string())?;
         let canonical_source = source.canonicalize().map_err(|_| "Vídeo original ausente na biblioteca local. Prepare-o novamente.".to_string())?;
@@ -239,16 +270,31 @@ pub async fn nova_trim_youtube_cache(app: AppHandle, project_id: String, video_i
         let root = project_dir(&app, &project_id)?;
         let meta = s.media.join(format!("{video_id}.json"));
         if meta.is_file() {
-            let data: YoutubeCacheEntry = serde_json::from_slice(&fs::read(meta).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-            if data.duration_ms.is_some_and(|duration| end_ms > duration) { return Err("O fim do trecho ultrapassa a duração do vídeo.".into()); }
+            // Manifesto genérico: o cache TTK escreve outro esquema no mesmo
+            // arquivo; durationMs/expiresAt existem nos dois.
+            if let Ok(data) = serde_json::from_slice::<Value>(&fs::read(&meta).map_err(|e| e.to_string())?) {
+                if data.get("expiresAt").and_then(Value::as_u64).is_some_and(|expires_at| expires_at <= now_ms()) {
+                    let _ = fs::remove_file(&canonical_source);
+                    let _ = fs::remove_file(&meta);
+                    return Err("O cache deste vídeo expirou. Prepare-o novamente.".into());
+                }
+                if data.get("durationMs").and_then(Value::as_u64).is_some_and(|duration| end_ms > duration) { return Err("O fim do trecho ultrapassa a duração do vídeo.".into()); }
+            }
         }
         let id = uuid::Uuid::new_v4().to_string(); let output = root.join("media").join(format!("{id}.mp4"));
         let ffmpeg = nova_ffmpeg_path(&app)?;
-        let result = crate::process::hidden_command(&ffmpeg).args(["-y","-hide_banner","-loglevel","error","-ss"])
+        let mut command = crate::process::hidden_command(&ffmpeg);
+        command.args(["-y","-hide_banner","-loglevel","error","-ss"])
             .arg(format!("{:.3}", start_ms as f64 / 1000.0)).arg("-i").arg(&canonical_source)
             .arg("-t").arg(format!("{:.3}", (end_ms-start_ms) as f64 / 1000.0))
             .args(["-map","0:v:0","-map","0:a?","-c:v","libx264","-preset","veryfast","-crf","20","-pix_fmt","yuv420p","-c:a","aac","-b:a","192k","-movflags","+faststart"])
-            .arg(&output).output().map_err(|e| format!("Não foi possível iniciar FFmpeg: {e}"))?;
+            .arg(&output);
+        let trim_timeout = std::time::Duration::from_secs(5 * 60)
+            .saturating_add(std::time::Duration::from_millis((end_ms - start_ms).saturating_mul(5)));
+        let result = match crate::process::output_with_timeout(&mut command, trim_timeout, "O recorte do vídeo", false) {
+            Ok(result) => result,
+            Err(error) => { let _ = fs::remove_file(&output); return Err(error); }
+        };
         if !result.status.success() { let _ = fs::remove_file(&output); return Err(format!("Falha ao criar trecho: {}", String::from_utf8_lossy(&result.stderr).trim())); }
         let size = fs::metadata(&output).map_err(|e| e.to_string())?.len();
         if size == 0 { let _ = fs::remove_file(&output); return Err("O trecho gerado está vazio.".into()); }

@@ -3,6 +3,9 @@ use uuid::Uuid;
 
 use crate::domain::models::{timestamp_millis, MediaAsset};
 
+/// Teto do payload da timeline (JSON opaco do frontend).
+pub const MAX_TIMELINE_BYTES: usize = 20 * 1024 * 1024;
+
 #[derive(Clone)]
 pub struct MediaStorage {
     projects_directory: PathBuf,
@@ -20,10 +23,72 @@ impl MediaStorage {
         Ok(directory)
     }
 
-    pub fn remove_project_directory(&self, project_id: &str) {
-        if validate_project_id(project_id).is_ok() {
-            let _ = fs::remove_dir_all(self.projects_directory.join(project_id));
+    /// Apaga a pasta do projeto (mídias + timeline.json) com segurança: o id
+    /// precisa ser UUID (sem path traversal), o alvo precisa ser filho direto
+    /// do diretório de projetos e um symlink é removido como link, nunca
+    /// seguido até o destino.
+    pub fn remove_project_directory(&self, project_id: &str) -> Result<(), String> {
+        validate_project_id(project_id)?;
+        let target = self.projects_directory.join(project_id);
+        let metadata = match fs::symlink_metadata(&target) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(format!("Não foi possível acessar a pasta do projeto: {error}")),
+        };
+        if metadata.file_type().is_symlink() {
+            return fs::remove_file(&target)
+                .map_err(|error| format!("Não foi possível remover o link da pasta do projeto: {error}"));
         }
+        let canonical_parent = self.projects_directory.canonicalize()
+            .map_err(|error| format!("Não foi possível acessar o diretório de projetos: {error}"))?;
+        let canonical_target = target.canonicalize()
+            .map_err(|error| format!("Não foi possível acessar a pasta do projeto: {error}"))?;
+        if canonical_target.parent() != Some(canonical_parent.as_path()) {
+            return Err("A pasta do projeto está fora do diretório de dados do aplicativo.".into());
+        }
+        fs::remove_dir_all(&canonical_target)
+            .map_err(|error| format!("Não foi possível apagar os arquivos do projeto: {error}"))
+    }
+
+    fn timeline_path(&self, project_id: &str) -> Result<PathBuf, String> {
+        validate_project_id(project_id)?;
+        Ok(self.projects_directory.join(project_id).join("timeline.json"))
+    }
+
+    /// Timeline persistida do projeto (JSON opaco do frontend) em
+    /// projects/<id>/timeline.json, junto às mídias. None = nunca salva.
+    pub fn load_timeline(&self, project_id: &str) -> Result<Option<String>, String> {
+        let path = self.timeline_path(project_id)?;
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let size = fs::metadata(&path).map_err(|error| error.to_string())?.len();
+        if size > MAX_TIMELINE_BYTES as u64 {
+            return Err("A timeline salva excede o limite de 20 MB e não foi carregada.".into());
+        }
+        let payload = fs::read_to_string(&path)
+            .map_err(|error| format!("Não foi possível ler a timeline salva: {error}"))?;
+        if payload.trim().is_empty() {
+            return Ok(None);
+        }
+        serde_json::from_str::<serde_json::Value>(&payload)
+            .map_err(|error| format!("A timeline salva está corrompida (JSON inválido): {error}"))?;
+        Ok(Some(payload))
+    }
+
+    pub fn save_timeline(&self, project_id: &str, payload: &str) -> Result<(), String> {
+        if payload.len() > MAX_TIMELINE_BYTES {
+            return Err("A timeline excede o limite de 20 MB e não foi salva.".into());
+        }
+        // Não grava payload corrompido por cima de uma timeline boa.
+        serde_json::from_str::<serde_json::Value>(payload)
+            .map_err(|error| format!("A timeline não é um JSON válido: {error}"))?;
+        // Garante a pasta (projeto pode ter perdido o diretório) sem aceitar
+        // id arbitrário: create_project_directory valida o UUID.
+        self.create_project_directory(project_id)?;
+        let path = self.timeline_path(project_id)?;
+        crate::fsutil::atomic_write(&path, payload.as_bytes())
+            .map_err(|error| format!("Não foi possível salvar a timeline: {error}"))
     }
 
     pub fn project_media_directory(&self, project_id: &str) -> Result<PathBuf, String> {
@@ -134,5 +199,55 @@ fn classify_extension(extension: &str) -> Option<(&'static str, &'static str)> {
         "gif" => Some(("image", "image/gif")),
         "bmp" => Some(("image", "image/bmp")),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn storage() -> (tempfile::TempDir, MediaStorage) {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = MediaStorage::new(directory.path().to_path_buf());
+        (directory, storage)
+    }
+
+    #[test]
+    fn timeline_roundtrip_and_missing_is_none() {
+        let (_directory, storage) = storage();
+        let id = Uuid::new_v4().to_string();
+        storage.create_project_directory(&id).unwrap();
+        assert_eq!(storage.load_timeline(&id).unwrap(), None);
+        storage.save_timeline(&id, r#"{"version":1,"clips":[]}"#).unwrap();
+        assert_eq!(
+            storage.load_timeline(&id).unwrap().as_deref(),
+            Some(r#"{"version":1,"clips":[]}"#)
+        );
+    }
+
+    #[test]
+    fn timeline_rejects_invalid_json_and_traversal_ids() {
+        let (_directory, storage) = storage();
+        let id = Uuid::new_v4().to_string();
+        storage.create_project_directory(&id).unwrap();
+        assert!(storage.save_timeline(&id, "não é json").is_err());
+        assert!(storage.save_timeline("../fora", "{}").is_err());
+        assert!(storage.load_timeline("../../etc").is_err());
+        assert!(storage.remove_project_directory("../fora").is_err());
+    }
+
+    #[test]
+    fn remove_project_directory_deletes_only_the_project() {
+        let (directory, storage) = storage();
+        let id = Uuid::new_v4().to_string();
+        let other = Uuid::new_v4().to_string();
+        storage.create_project_directory(&id).unwrap();
+        storage.create_project_directory(&other).unwrap();
+        storage.save_timeline(&id, "{}").unwrap();
+        storage.remove_project_directory(&id).unwrap();
+        assert!(!directory.path().join("projects").join(&id).exists());
+        assert!(directory.path().join("projects").join(&other).is_dir());
+        // Remover de novo é no-op, não erro.
+        storage.remove_project_directory(&id).unwrap();
     }
 }

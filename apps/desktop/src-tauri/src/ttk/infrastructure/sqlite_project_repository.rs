@@ -210,6 +210,15 @@ impl ProjectRepository for SqliteProjectRepository {
         rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
     }
 
+    fn delete_project(&self, project_id: &str) -> Result<bool, String> {
+        let connection = self.connect()?;
+        let changed = connection.execute(
+            "DELETE FROM projects WHERE id = ?1",
+            params![project_id],
+        ).map_err(|error| format!("Não foi possível excluir o projeto: {error}"))?;
+        Ok(changed > 0)
+    }
+
     fn add_assets(&self, project_id: &str, assets: &[MediaAsset]) -> Result<(), String> {
         let mut connection = self.connect()?;
         let transaction = connection.transaction().map_err(|error| error.to_string())?;
@@ -262,6 +271,30 @@ mod tests {
         assert_eq!(assets[0].id, asset.id);
         assert_eq!(assets[0].size_bytes, 1234);
         assert_eq!(assets[0].height, Some(1080));
+    }
+
+    #[test]
+    fn delete_project_cascades_assets() {
+        let directory = tempfile::tempdir().unwrap();
+        let projects_directory = directory.path().join("projects");
+        fs::create_dir_all(&projects_directory).unwrap();
+        let repository = SqliteProjectRepository::initialize(
+            directory.path().join("app.sqlite3"), &projects_directory
+        ).unwrap();
+        let project = sample_project("project-1");
+        repository.create_project(&project).unwrap();
+        repository.add_assets(&project.id, &[MediaAsset {
+            id: "asset-1".into(), name: "aula.mp4".into(), original_name: "aula.mp4".into(),
+            kind: "video".into(), mime_type: "video/mp4".into(), size_bytes: 1,
+            relative_path: "media/asset-1.mp4".into(), source: "local".into(),
+            source_url: None, duration_ms: None, width: None, height: None,
+            created_at: timestamp_millis(),
+        }]).unwrap();
+
+        assert!(repository.delete_project(&project.id).unwrap());
+        assert!(!repository.project_exists(&project.id).unwrap());
+        assert!(repository.list_assets(&project.id).unwrap().is_empty());
+        assert!(!repository.delete_project(&project.id).unwrap());
     }
 
     #[test]
