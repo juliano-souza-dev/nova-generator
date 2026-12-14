@@ -43,6 +43,10 @@ export default function App() {
   const [projectName, setProjectName] = useState("");
   const [projectType, setProjectType] = useState<"original" | "ttk_media">("ttk_media");
   const [busy, setBusy] = useState(false);
+  // AudioStudio só monta na primeira visita (antes montava oculto na home e
+  // em Configurações, com polling da fila a cada 4s e 5 invokes no startup).
+  // Depois de visitado, continua montado oculto para preservar estado/geração.
+  const [audioVisited, setAudioVisited] = useState(false);
   const [error, setError] = useState("");
 
   async function refreshProjects() {
@@ -57,9 +61,9 @@ export default function App() {
   useEffect(() => { void refreshProjects(); }, []);
 
   const sorted = useMemo(() => [...projects].sort((a, b) => b.updated_at.localeCompare(a.updated_at)), [projects]);
-  const inProgress = sorted.filter(p => p.status === "in_progress");
-  const completed = sorted.filter(p => p.status === "completed");
-  const filtered = sorted.filter(p => (filter === "all" || p.status === filter) && p.name.toLowerCase().includes(search.toLowerCase()));
+  const inProgress = useMemo(() => sorted.filter(p => p.status === "in_progress"), [sorted]);
+  const completed = useMemo(() => sorted.filter(p => p.status === "completed"), [sorted]);
+  const filtered = useMemo(() => sorted.filter(p => (filter === "all" || p.status === filter) && p.name.toLowerCase().includes(search.toLowerCase())), [sorted, filter, search]);
 
   async function createProject() {
     const name = projectName.trim();
@@ -110,7 +114,7 @@ export default function App() {
   }
 
   if (view === "settings") {
-    return <div className="home-shell"><TaskCenter /><div style={{ display: "none" }} aria-hidden="true"><AudioStudio onBack={() => setView("home")} /></div><header className="home-topbar"><div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div></header><Settings onBack={() => setView("home")} /></div>;
+    return <div className="home-shell"><TaskCenter />{audioVisited && <div style={{ display: "none" }} aria-hidden="true"><AudioStudio onBack={() => setView("home")} /></div>}<header className="home-topbar"><div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div></header><Settings onBack={() => setView("home")} /></div>;
   }
 
   if (view === "audio") {
@@ -153,10 +157,10 @@ export default function App() {
 
   return <div className="home-shell">
     <TaskCenter />
-    <div style={{ display: "none" }} aria-hidden="true"><AudioStudio onBack={() => setView("home")} /></div>
+    {audioVisited && <div style={{ display: "none" }} aria-hidden="true"><AudioStudio onBack={() => setView("home")} /></div>}
     <header className="home-topbar">
       <div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div>
-      <div className="home-top-actions"><span className="local-status"><i/> Ambiente local</span><button className="secondary-button" onClick={() => setView("audio")}><AudioLines size={15}/> Audio Studio</button><button className="secondary-button" onClick={() => setView("settings")}><Settings2 size={15}/> Configurações</button><button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={17}/> Novo projeto</button></div>
+      <div className="home-top-actions"><span className="local-status"><i/> Ambiente local</span><button className="secondary-button" onClick={() => { setAudioVisited(true); setView("audio"); }}><AudioLines size={15}/> Audio Studio</button><button className="secondary-button" onClick={() => setView("settings")}><Settings2 size={15}/> Configurações</button><button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={17}/> Novo projeto</button></div>
     </header>
     <main className="home-content">
       <section className="overview-head">

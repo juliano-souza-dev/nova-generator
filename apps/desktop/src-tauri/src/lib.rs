@@ -302,6 +302,12 @@ pub fn run() {
             ttk::commands::transcription::install_local_asr,
             ttk::commands::export::export_timeline,
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run Nova Generator");
+        .build(tauri::generate_context!())
+        .expect("failed to build Nova Generator")
+        .run(|_app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                // Encerra os workers TTS persistentes (modelo em memória) de forma limpa.
+                nova_runtime::voices::shutdown_persistent_workers_matching("");
+            }
+        });
 }

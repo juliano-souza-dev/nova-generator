@@ -199,18 +199,34 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
 
   // Fila de geração no padrão do Voicebox: chip de status com polling enquanto
   // há trabalho ativo no Central Processing.
+  const queueJsonRef = useRef("");
+  const applyQueue = useCallback((status: Queue) => {
+    // Evita setState (e re-render do estúdio inteiro) quando nada mudou.
+    const json = JSON.stringify(status);
+    if (json === queueJsonRef.current) return;
+    queueJsonRef.current = json;
+    setQueue(status);
+  }, []);
   useEffect(() => {
     let cancelled = false;
+    let timer = 0;
     async function poll() {
+      if (cancelled) return;
+      if (document.hidden) { timer = window.setTimeout(poll, 5000); return; }
+      let delay = busy ? 1200 : 8000;
       try {
         const status = await invoke<Queue>("nova_dependency_queue_status");
-        if (!cancelled) setQueue(status);
+        if (!cancelled) {
+          applyQueue(status);
+          const active = ["queued", "installing", "running", "cancelling"].includes(status.status ?? "");
+          delay = busy || active ? 1200 : 8000;
+        }
       } catch { /* fila indisponível fora do Tauri */ }
+      if (!cancelled) timer = window.setTimeout(poll, delay);
     }
     void poll();
-    const timer = window.setInterval(poll, busy ? 1200 : 4000);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [busy]);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [busy, applyQueue]);
 
   useEffect(() => { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); }, [settings]);
   useEffect(() => { localStorage.setItem(FAVORITES_KEY, JSON.stringify(favorites)); }, [favorites]);
@@ -223,7 +239,7 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
     let waitingForStart = 0;
     while (true) {
       const queueStatus = await invoke<Queue>("nova_dependency_queue_status");
-      setQueue(queueStatus);
+      applyQueue(queueStatus);
       if (expectedTitle && queueStatus.taskTitle !== expectedTitle) {
         const state = queueStatus.status ?? "idle";
         if (["installing", "queued", "running", "cancelling"].includes(state)) {

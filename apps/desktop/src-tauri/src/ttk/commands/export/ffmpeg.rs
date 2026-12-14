@@ -24,10 +24,37 @@ pub(super) fn media_has_audio_stream(
     Ok(!String::from_utf8_lossy(&output.stdout).trim().is_empty())
 }
 
-pub(super) fn ensure_ffmpeg_capabilities(
-    ffmpeg_path: &std::path::Path,
-    required_filters: &[&str],
-) -> Result<(), String> {
+/// Filter/encoder listing of one FFmpeg binary, cached per process and
+/// invalidated when the binary's mtime/length changes. Listing spawns two
+/// processes (`-filters`, `-encoders`) and previously ran on every export.
+struct Capabilities {
+    path: std::path::PathBuf,
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    filters: std::collections::HashSet<String>,
+    has_libx264: bool,
+}
+
+static CAPABILITIES_CACHE: std::sync::Mutex<Option<Capabilities>> = std::sync::Mutex::new(None);
+
+fn listing_names(listing: &str) -> std::collections::HashSet<String> {
+    listing.lines().filter_map(|line| {
+        line.split_whitespace().nth(1).map(str::to_owned)
+    }).collect()
+}
+
+fn ffmpeg_capabilities(ffmpeg_path: &std::path::Path) -> Result<(std::collections::HashSet<String>, bool), String> {
+    let metadata = std::fs::metadata(ffmpeg_path).ok();
+    let modified = metadata.as_ref().and_then(|m| m.modified().ok());
+    let len = metadata.map(|m| m.len()).unwrap_or(0);
+    if let Ok(cache) = CAPABILITIES_CACHE.lock() {
+        if let Some(cached) = cache.as_ref() {
+            if cached.path == ffmpeg_path && cached.modified == modified && cached.len == len {
+                return Ok((cached.filters.clone(), cached.has_libx264));
+            }
+        }
+    }
+
     let output = crate::process::hidden_command(ffmpeg_path)
         .args(["-hide_banner", "-filters"])
         .output()
@@ -36,18 +63,43 @@ pub(super) fn ensure_ffmpeg_capabilities(
         let details = String::from_utf8_lossy(&output.stderr);
         return Err(format!("Não foi possível listar os filtros do FFmpeg: {}", details.trim()));
     }
-
-    let listing = format!(
+    let filters = listing_names(&format!(
         "{}\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
-    );
-    let missing: Vec<&str> = required_filters.iter().copied().filter(|required| {
-        !listing.lines().any(|line| {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            fields.get(1).copied() == Some(*required)
-        })
-    }).collect();
+    ));
+
+    let encoders = crate::process::hidden_command(ffmpeg_path)
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .map_err(|error| format!("Não foi possível consultar os encoders do FFmpeg: {error}"))?;
+    let encoder_names = listing_names(&format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&encoders.stdout),
+        String::from_utf8_lossy(&encoders.stderr)
+    ));
+    let has_libx264 = encoder_names.contains("libx264");
+
+    if let Ok(mut cache) = CAPABILITIES_CACHE.lock() {
+        *cache = Some(Capabilities {
+            path: ffmpeg_path.to_path_buf(),
+            modified,
+            len,
+            filters: filters.clone(),
+            has_libx264,
+        });
+    }
+    Ok((filters, has_libx264))
+}
+
+pub(super) fn ensure_ffmpeg_capabilities(
+    ffmpeg_path: &std::path::Path,
+    required_filters: &[&str],
+) -> Result<(), String> {
+    let (filters, has_libx264) = ffmpeg_capabilities(ffmpeg_path)?;
+    let missing: Vec<&str> = required_filters.iter().copied()
+        .filter(|required| !filters.contains(*required))
+        .collect();
 
     if !missing.is_empty() {
         let missing_list = missing.join(", ");
@@ -61,20 +113,7 @@ pub(super) fn ensure_ffmpeg_capabilities(
         ));
     }
 
-    let encoders = crate::process::hidden_command(ffmpeg_path)
-        .args(["-hide_banner", "-encoders"])
-        .output()
-        .map_err(|error| format!("Não foi possível consultar os encoders do FFmpeg: {error}"))?;
-    let encoder_listing = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&encoders.stdout),
-        String::from_utf8_lossy(&encoders.stderr)
-    );
-    let has_h264 = encoder_listing.lines().any(|line| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        fields.get(1).copied() == Some("libx264")
-    });
-    if !has_h264 {
+    if !has_libx264 {
         return Err(
             "A instalação do FFmpeg não inclui o encoder libx264, necessário para exportar MP4.".into()
         );

@@ -7,6 +7,7 @@ follow the Kokoro catalog: pf_dora/pm_alex/pm_santa (pt-BR), af_*/am_*
 """
 import contextlib
 import json
+import os
 import re
 import sys
 import traceback
@@ -95,11 +96,35 @@ def main() -> int:
     try:
         stage = "model_loading"
         from kokoro_onnx import Kokoro
+        # NOVA_TTS_DEVICE=cpu forces the CPU provider; otherwise use CUDA
+        # when the installed onnxruntime build offers it (the default CPU
+        # wheel does not). The ONNX graph precision is fixed by the file.
+        providers = None
+        if os.environ.get("NOVA_TTS_DEVICE", "auto").strip().lower() != "cpu":
+            try:
+                import onnxruntime
+                if "CUDAExecutionProvider" in onnxruntime.get_available_providers():
+                    providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            except Exception:
+                providers = None
+        print(f"nova_tts_providers={providers or ['CPUExecutionProvider']}",
+              file=sys.stderr, flush=True)
         with contextlib.redirect_stdout(sys.stderr):
-            kokoro = Kokoro(
-                str(model_dir / "kokoro-v1.0.onnx"),
-                str(model_dir / "voices-v1.0.bin"),
-            )
+            try:
+                kokoro = Kokoro(
+                    str(model_dir / "kokoro-v1.0.onnx"),
+                    str(model_dir / "voices-v1.0.bin"),
+                    providers=providers,
+                ) if providers else Kokoro(
+                    str(model_dir / "kokoro-v1.0.onnx"),
+                    str(model_dir / "voices-v1.0.bin"),
+                )
+            except TypeError:
+                # Older kokoro-onnx without the providers argument.
+                kokoro = Kokoro(
+                    str(model_dir / "kokoro-v1.0.onnx"),
+                    str(model_dir / "voices-v1.0.bin"),
+                )
     except Exception as error:
         print(json.dumps({
             "status": "error", "id": None, "operation": "startup", "stage": stage,
@@ -109,12 +134,19 @@ def main() -> int:
         return 1
 
     for line_number, raw in enumerate(sys.stdin, start=1):
+        if not raw.strip():
+            continue
         request, operation, stage = {}, "request_parsing", "request_parsing"
         try:
             request = json.loads(raw)
             if not isinstance(request, dict):
                 raise TypeError("A solicitação recebida precisa ser um objeto JSON.")
             operation = str(request.get("operation") or "unknown")
+            if operation == "shutdown":
+                print(json.dumps({"status": "completed", "id": request.get("id"),
+                                  "operation": "shutdown", "stage": "completed"},
+                                 ensure_ascii=False), flush=True)
+                return 0
             stage = "voice_generation"
             def set_stage(value):
                 nonlocal stage

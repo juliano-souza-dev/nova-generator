@@ -49,7 +49,7 @@ export default function TimelineClipItem({
   >
     <span className="clip-trim-edge left" onPointerDown={event => onTrimStart(event, "start")} onPointerMove={onTrimMove} onPointerUp={onTrimEnd} onPointerCancel={onTrimEnd}/>
     <span className="clip-trim-edge right" onPointerDown={event => onTrimStart(event, "end")} onPointerMove={onTrimMove} onPointerUp={onTrimEnd} onPointerCancel={onTrimEnd}/>
-    {!audio && asset.kind === "video" && mediaUrl && <video className="timeline-thumb-video" src={mediaUrl} muted preload="auto" playsInline/>}
+    {!audio && asset.kind === "video" && mediaUrl && <video className="timeline-thumb-video" src={mediaUrl} muted preload="metadata" playsInline/>}
     {!audio && asset.kind === "image" && mediaUrl && <img className="timeline-thumb-video" src={mediaUrl} alt=""/>}
     <b>{asset.name}</b>
     <small>{audio ? timeLabel(clipDuration(clip)) + " · " + timeLabel(clip.timelineStartMs) : timeLabel(clipDuration(clip))}</small>

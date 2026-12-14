@@ -73,7 +73,7 @@
 .vs-history-actions button.fav{color:#e0ad69;border-color:#51402d}
 .vs-history-actions button:disabled{opacity:.5;cursor:not-allowed}
 .vs-history-item audio{grid-column:2/4;width:100%;height:34px;margin-top:2px}
-.vs-composer{position:sticky;bottom:18px;margin-top:8px;padding:14px;border:1px solid #494052;border-radius:14px;background:#1b1920f2;box-shadow:0 18px 50px #000a;backdrop-filter:blur(6px)}
+.vs-composer{position:sticky;bottom:18px;margin-top:8px;padding:14px;border:1px solid #494052;border-radius:14px;background:#1b1920f2;box-shadow:0 18px 50px #000a}
 .vs-preview{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:12px;padding:10px 12px;border:1px solid #3b3544;border-radius:9px;background:#141318}
 .vs-preview span{display:inline-flex;align-items:center;gap:7px;color:#cdb9f0;font-size:11px}
 .vs-preview audio{flex:1;min-width:220px;height:34px}
@@ -155,7 +155,7 @@
 .vs-storage-meta dt{color:#918d9b}
 .vs-storage-meta dd{margin:0;color:#d8d2e1;font-family:'DM Mono';font-size:10px}
 /* Modal de detalhe do modelo */
-.vs-modal-backdrop{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:20px;background:#08070bbd;backdrop-filter:blur(5px)}
+.vs-modal-backdrop{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:20px;background:#08070bbd}
 .vs-modal{width:min(480px,100%);max-height:calc(100vh - 40px);overflow:auto;padding:24px;border:1px solid #494052;border-radius:13px;background:#1b1920;box-shadow:0 25px 80px #0009}
 .vs-modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;margin-bottom:13px}
 .vs-modal-head h2{font:600 19px 'Space Grotesk';margin:0 0 4px}
@@ -176,3 +176,7 @@
   .vs-history-actions{grid-column:2}
   .vs-history-item audio{grid-column:1/3}
 }
+
+/* Listas longas: navegador pula layout/pintura dos itens fora da tela. */
+.vs-history-item{content-visibility:auto;contain-intrinsic-size:auto 120px}
+.vs-voice-card{content-visibility:auto;contain-intrinsic-size:auto 110px}

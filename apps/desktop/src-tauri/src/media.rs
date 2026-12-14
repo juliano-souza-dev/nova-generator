@@ -223,7 +223,14 @@ pub async fn nova_prepare_youtube_cache(app: AppHandle, project_id: String, url:
 pub fn list_project_media(app: AppHandle, project_id: String) -> Result<Vec<MediaAsset>, String> { read_assets(&project_dir(&app, &project_id)?) }
 
 #[tauri::command]
-pub fn nova_import_media_files(app: AppHandle, project_id: String, paths: Vec<String>) -> Result<Vec<MediaAsset>, String> {
+pub async fn nova_import_media_files(app: AppHandle, project_id: String, paths: Vec<String>) -> Result<Vec<MediaAsset>, String> {
+    // File copies of up to 100 media files must not block the main thread.
+    tauri::async_runtime::spawn_blocking(move || nova_import_media_files_blocking(app, project_id, paths))
+        .await
+        .map_err(|error| format!("A importação foi interrompida: {error}"))?
+}
+
+fn nova_import_media_files_blocking(app: AppHandle, project_id: String, paths: Vec<String>) -> Result<Vec<MediaAsset>, String> {
     if paths.len() > 100 { return Err("Importe até 100 arquivos por vez.".into()); }
     let root = project_dir(&app, &project_id)?; let mut created: Vec<PathBuf> = Vec::new(); let mut assets = Vec::new();
     // Qualquer falha no meio da importação remove os arquivos já copiados:

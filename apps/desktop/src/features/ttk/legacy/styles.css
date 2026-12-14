@@ -773,7 +773,7 @@
 .mg-progress-bar{left:0;width:100%;z-index:7}
 .mg-progress-bar.mg-element-selected{outline:1px dashed #d8b9ff;outline-offset:2px}
 .mg-timeline-clip{background:linear-gradient(120deg,#14532d,#1d3a2a);border-color:#4ade80}
-.mg-glow-pulse-text{animation:mgGlowPulseText 1.6s ease-in-out infinite}
-.mg-glow-pulse-shape{animation:mgGlowPulseShape 1.6s ease-in-out infinite}
+.mg-glow-pulse-text{animation:mgGlowPulseText 1.6s ease-in-out infinite;will-change:filter}
+.mg-glow-pulse-shape{animation:mgGlowPulseShape 1.6s ease-in-out infinite;will-change:filter}
 @keyframes mgGlowPulseText{0%,100%{filter:brightness(.82)}50%{filter:brightness(1.25)}}
 @keyframes mgGlowPulseShape{0%,100%{filter:drop-shadow(0 0 var(--mg-glow-radius,10px) var(--mg-glow-color,#22d3ee)) brightness(.82)}50%{filter:drop-shadow(0 0 calc(var(--mg-glow-radius,10px)*1.6) var(--mg-glow-color,#22d3ee)) brightness(1.25)}}

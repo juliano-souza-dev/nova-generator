@@ -8,8 +8,38 @@ const APPLICATION_ID: &str = "nova-generator";
 
 static DEPENDENCY_SYNC_RUNNING: AtomicBool = AtomicBool::new(false);
 
+/// Registration rewrites the registry file and regenerates `libs.json`
+/// from it, and this runs on hot paths (settings/status/media resolution).
+/// Skip it while the registry stamp is unchanged since the last successful
+/// registration in this process; any install/registry change (in this or
+/// another process) changes the stamp and re-registers.
+struct RegistrationCache {
+    app_root: PathBuf,
+    registry_modified: Option<std::time::SystemTime>,
+    registry_len: u64,
+}
+
+static REGISTRATION_CACHE: std::sync::Mutex<Option<RegistrationCache>> =
+    std::sync::Mutex::new(None);
+
+fn registry_stamp() -> Option<(Option<std::time::SystemTime>, u64)> {
+    let root = nova_runtime::manager::root().ok()?;
+    let metadata = fs::metadata(root.join("registry").join("state.json")).ok()?;
+    Some((metadata.modified().ok(), metadata.len()))
+}
+
 fn ensure_nova_registration(app: &AppHandle) -> Result<PathBuf, String> {
     let app_root = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    // Serialize registration attempts; the cache check must be atomic with
+    // the registration it may skip.
+    let mut cache = REGISTRATION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = cache.as_ref() {
+        if cached.app_root == app_root
+            && registry_stamp() == Some((cached.registry_modified, cached.registry_len))
+        {
+            return Ok(app_root);
+        }
+    }
     fs::create_dir_all(&app_root).map_err(|e| e.to_string())?;
     let example = app_root.join("libs-example.json");
     if !example.is_file() {
@@ -21,6 +51,13 @@ fn ensure_nova_registration(app: &AppHandle) -> Result<PathBuf, String> {
         "Nova Generator",
         &app_root.to_string_lossy(),
     ).map_err(|e| format!("Não foi possível preparar o ambiente do Nova Generator: {e:#}"))?;
+    if let Some((modified, len)) = registry_stamp() {
+        *cache = Some(RegistrationCache {
+            app_root: app_root.clone(),
+            registry_modified: modified,
+            registry_len: len,
+        });
+    }
     Ok(app_root)
 }
 
@@ -35,7 +72,16 @@ pub struct NovaDependencySummary {
 }
 
 #[tauri::command]
-pub fn get_nova_settings(app: AppHandle) -> Result<Value, String> {
+pub async fn get_nova_settings(app: AppHandle) -> Result<Value, String> {
+    // Heavy/blocking work (disk scans, synthesis, network, directory
+    // removal) must not run on the main thread: synchronous Tauri commands
+    // freeze the whole UI until they return.
+    tauri::async_runtime::spawn_blocking(move || get_nova_settings_blocking(app))
+        .await
+        .map_err(|error| format!("A leitura das configurações foi interrompida: {error}"))?
+}
+
+fn get_nova_settings_blocking(app: AppHandle) -> Result<Value, String> {
     ensure_nova_registration(&app)?;
     let example: Value = serde_json::from_str(include_str!("../../../../libs-example.json"))
         .map_err(|e| format!("libs-example.json inválido: {e}"))?;
@@ -120,7 +166,16 @@ pub fn cancel_nova_dependency_queue() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn list_nova_voices() -> Result<Value, String> {
+pub async fn list_nova_voices() -> Result<Value, String> {
+    // Heavy/blocking work (disk scans, synthesis, network, directory
+    // removal) must not run on the main thread: synchronous Tauri commands
+    // freeze the whole UI until they return.
+    tauri::async_runtime::spawn_blocking(move || list_nova_voices_blocking())
+        .await
+        .map_err(|error| format!("A leitura das vozes foi interrompida: {error}"))?
+}
+
+fn list_nova_voices_blocking() -> Result<Value, String> {
     nova_runtime::voices::list().map_err(|e| format!("{e:#}"))
 }
 
@@ -130,7 +185,16 @@ pub fn set_nova_default_voice(voice_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn preview_nova_voice(voice_id: String, title: String, text: String, language: String, accent_instruction: String, clone_conditioning: String, seed: Option<i64>, accent_guidance: Option<bool>) -> Result<String, String> {
+pub async fn preview_nova_voice(voice_id: String, title: String, text: String, language: String, accent_instruction: String, clone_conditioning: String, seed: Option<i64>, accent_guidance: Option<bool>) -> Result<String, String> {
+    // Heavy/blocking work (disk scans, synthesis, network, directory
+    // removal) must not run on the main thread: synchronous Tauri commands
+    // freeze the whole UI until they return.
+    tauri::async_runtime::spawn_blocking(move || preview_nova_voice_blocking(voice_id, title, text, language, accent_instruction, clone_conditioning, seed, accent_guidance))
+        .await
+        .map_err(|error| format!("A prévia de voz foi interrompida: {error}"))?
+}
+
+fn preview_nova_voice_blocking(voice_id: String, title: String, text: String, language: String, accent_instruction: String, clone_conditioning: String, seed: Option<i64>, accent_guidance: Option<bool>) -> Result<String, String> {
     if text.trim().is_empty() { return Err("Digite um texto para gerar a prévia.".into()); }
     if text.chars().count() > 3000 { return Err("O texto da prévia deve ter no máximo 3.000 caracteres.".into()); }
     if !matches!(language.as_str(), "Auto" | "English" | "Portuguese" | "Spanish" | "French" | "German" | "Italian" | "Japanese" | "Korean" | "Chinese" | "Russian") {
@@ -174,7 +238,16 @@ pub fn preview_nova_voice(voice_id: String, title: String, text: String, languag
 }
 
 #[tauri::command]
-pub fn list_nova_audio_library() -> Result<Vec<nova_runtime::voices::SavedAudio>, String> {
+pub async fn list_nova_audio_library() -> Result<Vec<nova_runtime::voices::SavedAudio>, String> {
+    // Heavy/blocking work (disk scans, synthesis, network, directory
+    // removal) must not run on the main thread: synchronous Tauri commands
+    // freeze the whole UI until they return.
+    tauri::async_runtime::spawn_blocking(move || list_nova_audio_library_blocking())
+        .await
+        .map_err(|error| format!("A leitura da biblioteca de áudios foi interrompida: {error}"))?
+}
+
+fn list_nova_audio_library_blocking() -> Result<Vec<nova_runtime::voices::SavedAudio>, String> {
     nova_runtime::voices::list_audio().map_err(|e| format!("{e:#}"))
 }
 
@@ -315,7 +388,16 @@ pub async fn create_nova_voice_design_profile(name: String, instruct: String) ->
 
 
 #[tauri::command]
-pub fn get_nova_tada_status() -> Result<nova_runtime::tada::TadaStatus, String> {
+pub async fn get_nova_tada_status() -> Result<nova_runtime::tada::TadaStatus, String> {
+    // Heavy/blocking work (disk scans, synthesis, network, directory
+    // removal) must not run on the main thread: synchronous Tauri commands
+    // freeze the whole UI until they return.
+    tauri::async_runtime::spawn_blocking(move || get_nova_tada_status_blocking())
+        .await
+        .map_err(|error| format!("A consulta do TADA foi interrompida: {error}"))?
+}
+
+fn get_nova_tada_status_blocking() -> Result<nova_runtime::tada::TadaStatus, String> {
     nova_runtime::tada::status().map_err(|error| format!("{error:#}"))
 }
 
@@ -346,7 +428,16 @@ pub async fn install_nova_tada() -> Result<nova_runtime::tada::TadaStatus, Strin
 }
 
 #[tauri::command]
-pub fn uninstall_nova_tada() -> Result<(), String> {
+pub async fn uninstall_nova_tada() -> Result<(), String> {
+    // Heavy/blocking work (disk scans, synthesis, network, directory
+    // removal) must not run on the main thread: synchronous Tauri commands
+    // freeze the whole UI until they return.
+    tauri::async_runtime::spawn_blocking(move || uninstall_nova_tada_blocking())
+        .await
+        .map_err(|error| format!("A remoção do TADA foi interrompida: {error}"))?
+}
+
+fn uninstall_nova_tada_blocking() -> Result<(), String> {
     let queue = nova_runtime::dependency_queue::status().map_err(|error| format!("{error:#}"))?;
     if matches!(queue.get("status").and_then(Value::as_str), Some("installing" | "queued" | "running" | "cancelling")) {
         return Err("Não é possível remover o TADA enquanto existe um processamento ativo.".into());
@@ -374,7 +465,16 @@ pub fn unload_nova_tada() -> Result<String, String> {
 
 
 #[tauri::command]
-pub fn get_nova_extra_engine_status(engine_id: String) -> Result<nova_runtime::extra_engines::ExtraEngineStatus, String> {
+pub async fn get_nova_extra_engine_status(engine_id: String) -> Result<nova_runtime::extra_engines::ExtraEngineStatus, String> {
+    // Heavy/blocking work (disk scans, synthesis, network, directory
+    // removal) must not run on the main thread: synchronous Tauri commands
+    // freeze the whole UI until they return.
+    tauri::async_runtime::spawn_blocking(move || get_nova_extra_engine_status_blocking(engine_id))
+        .await
+        .map_err(|error| format!("A consulta do motor de voz foi interrompida: {error}"))?
+}
+
+fn get_nova_extra_engine_status_blocking(engine_id: String) -> Result<nova_runtime::extra_engines::ExtraEngineStatus, String> {
     nova_runtime::extra_engines::status(&engine_id).map_err(|error| format!("{error:#}"))
 }
 
@@ -412,7 +512,16 @@ pub async fn install_nova_extra_engine(engine_id: String) -> Result<nova_runtime
 }
 
 #[tauri::command]
-pub fn uninstall_nova_extra_engine(engine_id: String) -> Result<(), String> {
+pub async fn uninstall_nova_extra_engine(engine_id: String) -> Result<(), String> {
+    // Heavy/blocking work (disk scans, synthesis, network, directory
+    // removal) must not run on the main thread: synchronous Tauri commands
+    // freeze the whole UI until they return.
+    tauri::async_runtime::spawn_blocking(move || uninstall_nova_extra_engine_blocking(engine_id))
+        .await
+        .map_err(|error| format!("A remoção do motor de voz foi interrompida: {error}"))?
+}
+
+fn uninstall_nova_extra_engine_blocking(engine_id: String) -> Result<(), String> {
     let queue = nova_runtime::dependency_queue::status().map_err(|error| format!("{error:#}"))?;
     if matches!(queue.get("status").and_then(Value::as_str), Some("installing" | "queued" | "running" | "cancelling")) {
         return Err("Não é possível remover o motor enquanto existe um processamento ativo.".into());
@@ -536,7 +645,16 @@ pub fn revoke_nova_api_provider(provider: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn nova_available_api_models(provider: String) -> Result<Vec<String>, String> {
+pub async fn nova_available_api_models(provider: String) -> Result<Vec<String>, String> {
+    // Heavy/blocking work (disk scans, synthesis, network, directory
+    // removal) must not run on the main thread: synchronous Tauri commands
+    // freeze the whole UI until they return.
+    tauri::async_runtime::spawn_blocking(move || nova_available_api_models_blocking(provider))
+        .await
+        .map_err(|error| format!("A consulta de modelos foi interrompida: {error}"))?
+}
+
+fn nova_available_api_models_blocking(provider: String) -> Result<Vec<String>, String> {
     nova_runtime::api::available_models(&provider).map_err(|e| format!("{e:#}"))
 }
 
@@ -599,19 +717,48 @@ fn config_path(_app: &AppHandle) -> Result<PathBuf, String> {
     }
 }
 
+/// Parsed `libs.json` cached by file stamp; it is re-read on most media /
+/// voice / provider resolutions. A regenerated config changes the stamp.
+struct ConfigCache {
+    path: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    config: Value,
+}
+
+static CONFIG_CACHE: std::sync::Mutex<Option<ConfigCache>> = std::sync::Mutex::new(None);
+
 fn load_config(app: &AppHandle) -> Result<(PathBuf, Value), String> {
     let path = config_path(app)?;
-    let bytes = std::fs::read(&path).map_err(|error| {
-        format!("Não foi possível ler o vínculo Nova Generator em {}: {error}", path.display())
-    })?;
-    let config: Value = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("libs.json inválido: {error}"))?;
+    let stamp = fs::metadata(&path).ok()
+        .map(|metadata| (metadata.modified().ok(), metadata.len()));
+    let cached_config = stamp.and_then(|(modified, len)| {
+        let cache = CONFIG_CACHE.lock().ok()?;
+        let cached = cache.as_ref()?;
+        (cached.path == path && cached.modified == modified && cached.len == len)
+            .then(|| cached.config.clone())
+    });
+    let config: Value = match cached_config {
+        Some(config) => config,
+        None => {
+            let bytes = std::fs::read(&path).map_err(|error| {
+                format!("Não foi possível ler o vínculo Nova Generator em {}: {error}", path.display())
+            })?;
+            serde_json::from_slice(&bytes)
+                .map_err(|error| format!("libs.json inválido: {error}"))?
+        }
+    };
 
     if config.get("schemaVersion").and_then(Value::as_str) != Some("1.0") {
         return Err("A versão do libs.json não é compatível. Atualize o vínculo pelo Nova Generator.".into());
     }
     if config.pointer("/nova/enabled").and_then(Value::as_bool) != Some(true) {
         return Err("O ambiente local do Nova está desativado para esta aplicação.".into());
+    }
+    if let Some((modified, len)) = stamp {
+        if let Ok(mut cache) = CONFIG_CACHE.lock() {
+            *cache = Some(ConfigCache { path: path.clone(), modified, len, config: config.clone() });
+        }
     }
     // application.id is project-owned metadata, not the Nova registry key.
     // Nova resources are resolved from this config and API authorization continues
@@ -689,7 +836,16 @@ pub(crate) fn resolve_provider_credential(app: &AppHandle, provider_id: &str) ->
 }
 
 #[tauri::command]
-pub fn get_nova_runtime_status(app: AppHandle) -> Result<NovaRuntimeStatus, String> {
+pub async fn get_nova_runtime_status(app: AppHandle) -> Result<NovaRuntimeStatus, String> {
+    // Heavy/blocking work (disk scans, synthesis, network, directory
+    // removal) must not run on the main thread: synchronous Tauri commands
+    // freeze the whole UI until they return.
+    tauri::async_runtime::spawn_blocking(move || get_nova_runtime_status_blocking(app))
+        .await
+        .map_err(|error| format!("A consulta do ambiente foi interrompida: {error}"))?
+}
+
+fn get_nova_runtime_status_blocking(app: AppHandle) -> Result<NovaRuntimeStatus, String> {
     ensure_nova_registration(&app)?;
     let (path, config) = load_config(&app)?;
     let media_nova = config.pointer("/nova/directories/media")

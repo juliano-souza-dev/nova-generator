@@ -51,9 +51,10 @@ export default function Settings({ onBack }: { onBack: () => void }) {
   useEffect(() => {
     if (!queueActive) return;
     const timer = window.setInterval(async () => {
+      if (document.hidden) return;
       try {
         const next = await invoke<Queue>("nova_dependency_queue_status");
-        setSnapshot(current => current ? { ...current, queue: next } : current);
+        setSnapshot(current => !current || JSON.stringify(current.queue) === JSON.stringify(next) ? current : { ...current, queue: next });
         if (next.status === "completed" || next.status === "error" || next.status === "cancelled") await refresh();
       } catch { /* the next poll retries */ }
     }, 1200);

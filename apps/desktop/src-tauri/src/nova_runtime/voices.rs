@@ -3,13 +3,14 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     fs,
     ffi::OsStr,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    io::{Read, Write},
+    process::{Child, ChildStdin, Command, Stdio},
+    io::{BufRead, BufReader, Read, Write},
     thread,
-    sync::mpsc,
+    sync::{mpsc, Arc, Mutex, OnceLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -320,7 +321,363 @@ fn parse_worker_response(stdout: &str) -> Result<(Value, String)> {
     bail!("Nenhum objeto JSON válido foi encontrado na saída do executor.")
 }
 
+// ---------------------------------------------------------------------------
+// Persistent TTS workers
+//
+// Every runner already speaks JSON-lines on stdin/stdout and loads its model
+// once before the request loop; the old Rust side spawned a fresh Python
+// process per generation and closed stdin after one request, so the model
+// (Qwen 1.7B, Chatterbox, Kokoro) was reloaded from disk every time. The
+// registry below keeps one worker alive per (python, runner, model) with
+// the model resident in memory:
+//
+// - lazy start on first request, profile travels inside each request;
+// - requests serialized per worker (mutex), different engines independent;
+// - automatic restart when a reused worker died while idle, then fallback
+//   to the legacy spawn-per-generation path if persistence keeps failing;
+// - per-request timeout and user cancellation kill the worker (the next
+//   request respawns it); application errors keep the worker alive;
+// - idle workers are reaped (NOVA_TTS_IDLE_SECS, default 600, 0 = never)
+//   so a 1.7B model does not sit in RAM forever; closing stdin (app exit
+//   or shutdown_persistent_workers) ends the Python loop cleanly.
+//
+// Env knobs: NOVA_TTS_PERSISTENT=0 disables (legacy one-shot, useful for
+// A/B), NOVA_TTS_REQUEST_TIMEOUT_SECS (default 1800), NOVA_TTS_IDLE_SECS.
+// ---------------------------------------------------------------------------
+
+struct PersistentWorker {
+    child: Child,
+    stdin: ChildStdin,
+    stdout_lines: mpsc::Receiver<String>,
+    stderr_tail: Arc<Mutex<String>>,
+    last_used: Instant,
+}
+
+enum PersistentFailure {
+    /// Worker died / pipe broke / startup failed before answering: the
+    /// caller may retry on a fresh worker or fall back to one-shot.
+    Transport(String),
+    /// Worker answered with status=error (or the user cancelled): retrying
+    /// one-shot would just repeat the same expensive failure.
+    Application(anyhow::Error),
+}
+
+fn persistent_enabled() -> bool {
+    !matches!(
+        std::env::var("NOVA_TTS_PERSISTENT").unwrap_or_default().trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "no" | "off"
+    )
+}
+
+/// Installers historically force the CPU PyTorch wheel (and even reinstall
+/// it over a CUDA build), which makes GPU inference unreachable no matter
+/// what the runners detect. NOVA_TTS_GPU=1 at install/repair time opts in
+/// to the CUDA wheel instead; the default stays CPU to avoid a multi-GB
+/// download on machines without an NVIDIA GPU.
+pub(crate) fn gpu_install_requested() -> bool {
+    matches!(
+        std::env::var("NOVA_TTS_GPU").unwrap_or_default().trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+fn env_secs(name: &str, default: u64) -> u64 {
+    std::env::var(name).ok().and_then(|value| value.trim().parse().ok()).unwrap_or(default)
+}
+
+fn worker_registry() -> &'static Mutex<HashMap<String, Arc<Mutex<Option<PersistentWorker>>>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<Mutex<Option<PersistentWorker>>>>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn runner_fingerprint(runner: &Path) -> String {
+    // The bundled runner is re-synced into the runtime dir after app
+    // updates; a changed file must respawn the worker with the new code.
+    fs::metadata(runner)
+        .map(|metadata| {
+            let modified = metadata.modified().ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            format!("{}:{modified}", metadata.len())
+        })
+        .unwrap_or_else(|_| "missing".to_owned())
+}
+
+fn worker_slot(key: &str) -> Arc<Mutex<Option<PersistentWorker>>> {
+    let mut registry = worker_registry().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    registry.entry(key.to_owned()).or_insert_with(|| Arc::new(Mutex::new(None))).clone()
+}
+
+fn spawn_persistent_worker(python: &Path, runner: &Path, model: &Path, profile: &Path, label: &str) -> Result<PersistentWorker, PersistentFailure> {
+    let mut child = silent_command(python)
+        .arg(runner).arg(model).arg(profile)
+        .env("PYTHONUNBUFFERED", "1")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| PersistentFailure::Transport(format!("Não foi possível iniciar o executor persistente {label}: {error}")))?;
+    let stdin = child.stdin.take()
+        .ok_or_else(|| PersistentFailure::Transport(format!("Entrada do executor {label} indisponível")))?;
+    let stdout_pipe = child.stdout.take()
+        .ok_or_else(|| PersistentFailure::Transport(format!("Saída do executor {label} indisponível")))?;
+    let stderr_pipe = child.stderr.take()
+        .ok_or_else(|| PersistentFailure::Transport(format!("Diagnóstico do executor {label} indisponível")))?;
+    let (sender, stdout_lines) = mpsc::channel::<String>();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout_pipe).lines() {
+            match line {
+                Ok(line) => if sender.send(line).is_err() { break; },
+                Err(_) => break,
+            }
+        }
+    });
+    let stderr_tail = Arc::new(Mutex::new(String::new()));
+    let tail = Arc::clone(&stderr_tail);
+    thread::spawn(move || {
+        for line in BufReader::new(stderr_pipe).lines() {
+            let Ok(line) = line else { break; };
+            if let Ok(mut buffer) = tail.lock() {
+                buffer.push_str(&line);
+                buffer.push('\n');
+                if buffer.len() > 12000 {
+                    let excess = buffer.len() - 12000;
+                    buffer.drain(..excess);
+                }
+            }
+        }
+    });
+    Ok(PersistentWorker { child, stdin, stdout_lines, stderr_tail, last_used: Instant::now() })
+}
+
+fn stop_worker(worker: &mut PersistentWorker, graceful: bool) {
+    if graceful {
+        // EOF on stdin ends the runner loop after any current request.
+        let _ = worker.stdin.flush();
+        // Replace stdin with a sink by shutting the pipe down via drop of a
+        // duplicate is not possible; send the shutdown operation instead.
+        let _ = worker.stdin.write_all(b"{\"operation\":\"shutdown\"}\n");
+        let _ = worker.stdin.flush();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match worker.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+                _ => break,
+            }
+        }
+    }
+    let _ = worker.child.kill();
+    let _ = worker.child.wait();
+}
+
+/// Cleanly stops every persistent worker whose key contains `needle`
+/// (empty needle stops all). Used before uninstalling an engine so its
+/// runtime files are not locked by a live Python process on Windows.
+pub(crate) fn shutdown_persistent_workers_matching(needle: &str) {
+    let slots: Vec<Arc<Mutex<Option<PersistentWorker>>>> = {
+        let registry = worker_registry().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        registry.iter()
+            .filter(|(key, _)| needle.is_empty() || key.contains(needle))
+            .map(|(_, slot)| Arc::clone(slot))
+            .collect()
+    };
+    for slot in slots {
+        if let Ok(mut guard) = slot.lock() {
+            if let Some(mut worker) = guard.take() {
+                stop_worker(&mut worker, true);
+            }
+        }
+    }
+}
+
+fn start_idle_reaper() {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        thread::spawn(|| loop {
+            thread::sleep(Duration::from_secs(30));
+            let idle_limit = env_secs("NOVA_TTS_IDLE_SECS", 600);
+            if idle_limit == 0 { continue; }
+            let slots: Vec<Arc<Mutex<Option<PersistentWorker>>>> = {
+                let registry = worker_registry().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                registry.values().cloned().collect()
+            };
+            for slot in slots {
+                // try_lock: a worker mid-request is never reaped.
+                if let Ok(mut guard) = slot.try_lock() {
+                    let idle = guard.as_ref()
+                        .is_some_and(|worker| worker.last_used.elapsed() >= Duration::from_secs(idle_limit));
+                    if idle {
+                        if let Some(mut worker) = guard.take() {
+                            eprintln!("Encerrando executor TTS ocioso há mais de {idle_limit}s para liberar memória.");
+                            stop_worker(&mut worker, true);
+                        }
+                    }
+                }
+            }
+        });
+    });
+}
+
+fn format_worker_error(label: &str, response: &Value, stderr_tail: &str) -> anyhow::Error {
+    let stage = response.get("stage").and_then(Value::as_str).unwrap_or("não informada");
+    let operation = response.get("operation").and_then(Value::as_str).unwrap_or("não informada");
+    let error_type = response.get("error_type").and_then(Value::as_str).unwrap_or("não informado");
+    let error = response.get("error").and_then(Value::as_str).unwrap_or("O worker não informou a causa.");
+    let traceback = response.get("traceback").and_then(Value::as_str).unwrap_or("");
+    let mut detail = format!(
+        "Falha no executor {label}. Etapa: {stage}. Operação: {operation}. Tipo: {error_type}.\nCausa: {error}"
+    );
+    if !traceback.trim().is_empty() {
+        detail.push_str("\n\nRastreamento Python:\n");
+        detail.push_str(&diagnostic_excerpt(traceback, 10000));
+    }
+    if !stderr_tail.trim().is_empty() {
+        detail.push_str("\n\nDiagnóstico (stderr):\n");
+        detail.push_str(&diagnostic_excerpt(stderr_tail, 6000));
+    }
+    anyhow!("{detail}")
+}
+
+fn run_persistent_once(
+    python: &Path, runner: &Path, model: &Path, profile: &Path,
+    request: &Value, label: &str,
+) -> Result<Value, PersistentFailure> {
+    start_idle_reaper();
+    let key = format!(
+        "{label}|{}|{}|{}|{}",
+        python.display(), runner.display(), model.display(), runner_fingerprint(runner)
+    );
+    let slot = worker_slot(&key);
+    // Serializes requests for this engine; other engines run independently.
+    let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let reused = guard.is_some();
+    if guard.is_none() {
+        *guard = Some(spawn_persistent_worker(python, runner, model, profile, label)?);
+    }
+    let worker = guard.as_mut().expect("worker just ensured");
+    // A worker that died while idle is detected on write/read below and
+    // reported as Transport so the caller restarts it transparently.
+    let request_id = format!("req-{}-{}", std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos());
+    let mut payload = request.clone();
+    if let Some(object) = payload.as_object_mut() {
+        object.insert("id".into(), json!(request_id));
+        object.entry("profile_path".to_owned())
+            .or_insert_with(|| json!(profile.display().to_string()));
+    }
+    let line = serde_json::to_string(&payload)
+        .map_err(|error| PersistentFailure::Application(anyhow!(error)))?;
+    if worker.stdin.write_all(format!("{line}\n").as_bytes()).is_err()
+        || worker.stdin.flush().is_err()
+    {
+        let mut dead = guard.take().expect("worker present");
+        stop_worker(&mut dead, false);
+        return Err(PersistentFailure::Transport(format!(
+            "O executor persistente {label} encerrou antes de receber o pedido (reused={reused})."
+        )));
+    }
+    let timeout = Duration::from_secs(env_secs("NOVA_TTS_REQUEST_TIMEOUT_SECS", 1800).max(30));
+    let deadline = Instant::now() + timeout;
+    loop {
+        if super::dependency_queue::cancel_requested() {
+            let mut cancelled = guard.take().expect("worker present");
+            stop_worker(&mut cancelled, false);
+            return Err(PersistentFailure::Application(anyhow!("Operação cancelada pelo usuário.")));
+        }
+        if Instant::now() >= deadline {
+            let mut timed_out = guard.take().expect("worker present");
+            stop_worker(&mut timed_out, false);
+            return Err(PersistentFailure::Application(anyhow!(
+                "O executor {label} excedeu o tempo limite de {}s e foi encerrado. \
+                 Ajuste NOVA_TTS_REQUEST_TIMEOUT_SECS se textos longos em CPU precisarem de mais tempo.",
+                timeout.as_secs()
+            )));
+        }
+        match worker.stdout_lines.recv_timeout(Duration::from_millis(250)) {
+            Ok(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() { continue; }
+                let Ok(response) = serde_json::from_str::<Value>(trimmed) else {
+                    // Library warnings printed to stdout are not protocol.
+                    eprintln!("Aviso do executor {label}: {}", diagnostic_excerpt(trimmed, 500));
+                    continue;
+                };
+                if !response.is_object() { continue; }
+                // Startup failures are printed before the request loop and
+                // carry operation=startup: treat as transport so the caller
+                // falls back to one-shot for the full legacy diagnostics.
+                if response.get("operation").and_then(Value::as_str) == Some("startup") {
+                    let stderr_tail = worker.stderr_tail.lock().map(|tail| tail.clone()).unwrap_or_default();
+                    let error = format_worker_error(label, &response, &stderr_tail);
+                    let mut dead = guard.take().expect("worker present");
+                    stop_worker(&mut dead, false);
+                    return Err(PersistentFailure::Transport(format!("{error:#}")));
+                }
+                if let Some(id) = response.get("id").and_then(Value::as_str) {
+                    if id != request_id { continue; } // stale line, keep waiting
+                }
+                worker.last_used = Instant::now();
+                if response.get("status").and_then(Value::as_str) == Some("completed") {
+                    return Ok(response);
+                }
+                let stderr_tail = worker.stderr_tail.lock().map(|tail| tail.clone()).unwrap_or_default();
+                return Err(PersistentFailure::Application(format_worker_error(label, &response, &stderr_tail)));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let stderr_tail = worker.stderr_tail.lock().map(|tail| tail.clone()).unwrap_or_default();
+                let mut dead = guard.take().expect("worker present");
+                let status = dead.child.try_wait().ok().flatten();
+                stop_worker(&mut dead, false);
+                return Err(PersistentFailure::Transport(format!(
+                    "O executor persistente {label} encerrou sem responder (código: {}). Diagnóstico:\n{}",
+                    status.map(|status| status.to_string()).unwrap_or_else(|| "desconhecido".into()),
+                    diagnostic_excerpt(&stderr_tail, 4000)
+                )));
+            }
+        }
+    }
+}
+
+/// Persistent-first execution with one transparent restart and a final
+/// fallback to the legacy spawn-per-generation path.
+fn run_via_persistent_or_fallback<F>(
+    python: &Path, runner: &Path, model: &Path, profile: &Path,
+    request: Value, label: &str, oneshot: F,
+) -> Result<Value>
+where
+    F: FnOnce(Value) -> Result<Value>,
+{
+    if !persistent_enabled() {
+        return oneshot(request);
+    }
+    match run_persistent_once(python, runner, model, profile, &request, label) {
+        Ok(response) => Ok(response),
+        Err(PersistentFailure::Application(error)) => Err(error),
+        Err(PersistentFailure::Transport(first)) => {
+            eprintln!("Executor persistente {label} falhou ({first}); reiniciando uma vez.");
+            match run_persistent_once(python, runner, model, profile, &request, label) {
+                Ok(response) => Ok(response),
+                Err(PersistentFailure::Application(error)) => Err(error),
+                Err(PersistentFailure::Transport(second)) => {
+                    eprintln!(
+                        "Executor persistente {label} falhou novamente ({second}); \
+                         usando o modo legado (um processo por geração) nesta chamada."
+                    );
+                    oneshot(request)
+                }
+            }
+        }
+    }
+}
+
 fn run_worker(python: &Path, runner: &Path, model: &Path, profile: &Path, request: Value) -> Result<Value> {
+    run_via_persistent_or_fallback(python, runner, model, profile, request, "Qwen3-TTS Base", |request| {
+        run_worker_oneshot(python, runner, model, profile, request)
+    })
+}
+
+fn run_worker_oneshot(python: &Path, runner: &Path, model: &Path, profile: &Path, request: Value) -> Result<Value> {
     let mut child = silent_command(python)
         .arg(runner).arg(model).arg(profile)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
@@ -480,7 +837,7 @@ fn sync_text_normalization(runner: &Path) -> Result<()> {
 
 /// Generic JSON-lines worker used by the optional Kokoro/Chatterbox engines:
 /// `python voice_runner.py <model-dir> <profile-dir>` with one request on stdin.
-fn run_simple_worker(python: &Path, runner: &Path, model: &Path, profile: &Path, request: Value, label: &str) -> Result<Value> {
+fn run_simple_worker_oneshot(python: &Path, runner: &Path, model: &Path, profile: &Path, request: Value, label: &str) -> Result<Value> {
     let mut child = silent_command(python)
         .arg(runner).arg(model).arg(profile)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
@@ -527,6 +884,12 @@ fn run_simple_worker(python: &Path, runner: &Path, model: &Path, profile: &Path,
         bail!("{detail}");
     }
     Ok(response)
+}
+
+fn run_simple_worker(python: &Path, runner: &Path, model: &Path, profile: &Path, request: Value, label: &str) -> Result<Value> {
+    run_via_persistent_or_fallback(python, runner, model, profile, request, label, |request| {
+        run_simple_worker_oneshot(python, runner, model, profile, request, label)
+    })
 }
 
 pub fn list() -> Result<Value> {
@@ -1172,13 +1535,20 @@ pub(crate) fn ensure_runtime(root: &Path) -> Result<PathBuf> {
     fs::create_dir_all(&runtime)?; fs::create_dir_all(&model)?; fs::create_dir_all(&cache)?;
     let python = super::dependency_manager::ensure_runtime_venv(&runtime)
         .context("Não foi possível preparar o ambiente Python 3.12 do Qwen3-TTS Base")?;
-    let cpu_check = "import torch; assert torch.version.cuda is None and not torch.cuda.is_available()";
+    let gpu_requested = gpu_install_requested();
+    let torch_index = if gpu_requested { "https://download.pytorch.org/whl/cu128" } else { "https://download.pytorch.org/whl/cpu" };
+    let torch_label = if gpu_requested { "PyTorch CUDA (GPU)" } else { "PyTorch CPU" };
+    let cpu_check = if gpu_requested {
+        "import torch; assert torch.cuda.is_available()"
+    } else {
+        "import torch; assert torch.version.cuda is None and not torch.cuda.is_available()"
+    };
     let check = silent_command(&python).args(["-c", cpu_check]).status().map(|s| s.success()).unwrap_or(false);
     if !check {
         run_cancellable(silent_command(&python).args(["-m", "pip", "install", "--upgrade", "pip"]), "preparação do pip")
             .context("Falha ao preparar pip para Qwen3-TTS Base.")?;
-        run_cancellable(silent_command(&python).args(["-m", "pip", "install", "--force-reinstall", "torch==2.8.0", "torchaudio==2.8.0", "--index-url", "https://download.pytorch.org/whl/cpu"]), "instalação do PyTorch CPU")
-            .context("Falha ao instalar PyTorch CPU para Qwen3-TTS Base.")?;
+        run_cancellable(silent_command(&python).args(["-m", "pip", "install", "--force-reinstall", "torch==2.8.0", "torchaudio==2.8.0", "--index-url", torch_index]), &format!("instalação do {torch_label}"))
+            .with_context(|| format!("Falha ao instalar {torch_label} para Qwen3-TTS Base."))?;
     }
     let package_check = silent_command(&python).args([
         "-c",
@@ -1204,9 +1574,9 @@ pub(crate) fn ensure_runtime(root: &Path) -> Result<PathBuf> {
     }
     let cpu_still_valid = silent_command(&python).args(["-c", cpu_check]).status().map(|s| s.success()).unwrap_or(false);
     if !cpu_still_valid {
-        super::dependency_queue::report_install_progress(58, "Restaurando PyTorch CPU após instalar o Qwen3-TTS")?;
-        run_cancellable(silent_command(&python).args(["-m", "pip", "install", "--force-reinstall", "torch==2.8.0", "torchaudio==2.8.0", "--index-url", "https://download.pytorch.org/whl/cpu"]), "restauração do PyTorch CPU")
-            .context("Falha ao restaurar PyTorch CPU.")?;
+        super::dependency_queue::report_install_progress(58, &format!("Restaurando {torch_label} após instalar o Qwen3-TTS"))?;
+        run_cancellable(silent_command(&python).args(["-m", "pip", "install", "--force-reinstall", "torch==2.8.0", "torchaudio==2.8.0", "--index-url", torch_index]), &format!("restauração do {torch_label}"))
+            .with_context(|| format!("Falha ao restaurar {torch_label}."))?;
     }
     let model_config = model.join("config.json");
     let model_weights = model.join("model.safetensors");
@@ -1252,7 +1622,7 @@ pub(crate) fn ensure_runtime(root: &Path) -> Result<PathBuf> {
     let runner = runtime.join("voice_runner.py");
     let source = include_str!("assets/qwen3_tts/voice_runner.py");
     fs::write(&runner, source)?;
-    let manifest = json!({"schemaVersion":"1.0","runtime":"qwen3-tts-clone","python":python,"runner":runner,"device":"cpu","dtype":"float32","modelId":MODEL_ID,"model":model,"supportsVoiceCloning":true});
+    let manifest = json!({"schemaVersion":"1.0","runtime":"qwen3-tts-clone","python":python,"runner":runner,"device":if gpu_requested { "cuda" } else { "cpu" },"dtype":if gpu_requested { "bfloat16" } else { "float32" },"modelId":MODEL_ID,"model":model,"supportsVoiceCloning":true});
     fs::write(runtime.join("runtime.json"), serde_json::to_vec_pretty(&manifest)?)?;
     super::dependency_queue::report_install_progress(100, "Qwen3-TTS Base pronto para criar perfis de voz")?;
     Ok(runtime)

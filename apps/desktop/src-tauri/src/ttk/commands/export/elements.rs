@@ -399,6 +399,24 @@ impl<'a> Builder<'a> {
         next
     }
 
+    /// Element sources are static (drawtext/geq masks never change between
+    /// frames), so they are rendered as a single frame and looped to the
+    /// element duration. Without this, `geq` re-evaluates its per-pixel
+    /// expression at 30 fps for the whole window — measured ~35 s vs ~9 s
+    /// for a 10 s lower-third-sized mask. Entrance/glow animation happens
+    /// afterwards in `composite`, on the looped stream, unchanged.
+    fn freeze_static(&mut self, source_label: &str, element: &ExportMotionElement) -> String {
+        let duration = (element.end_ms - element.start_ms) as f64 / 1000.0;
+        let frozen = self.label("mgfrozen");
+        self.require("loop");
+        self.require("trim");
+        self.require("setpts");
+        self.parts.push(format!(
+            "[{source_label}]loop=loop=-1:size=1:start=0,trim=duration={duration:.3},setpts=N/(30*TB)[{frozen}]"
+        ));
+        frozen
+    }
+
     fn glow_padding(&self, element: &ExportMotionElement) -> u32 {
         if element.glow_enabled && element.glow_radius > 0 {
             ((element.glow_radius as f64 * 1.6).ceil() as u32 + 8).min(160)
@@ -428,14 +446,15 @@ impl<'a> Builder<'a> {
         let center_y = element.y.clamp(0.0, 100.0) / 100.0 * 1920.0;
         let source = self.label("mgtitle");
         self.parts.push(format!(
-            "color=c=0x00000000:s={box_width}x{box_height}:r=30:d={:.3},format=rgba[{source}]",
-            (element.end_ms - element.start_ms) as f64 / 1000.0,
+            // Single static frame; freeze_static loops it to full duration.
+            "color=c=0x00000000:s={box_width}x{box_height}:r=30:d=0.033,format=rgba[{source}]"
         ));
         let drawn = self.drawtext_lines(&source, &lines, element, center_x, box_height as f64 / 2.0, 1.12);
         let faded = self.label("mgtitleop");
         let opacity = self.opacity_filter(element);
         self.parts.push(format!("[{drawn}]format=rgba{opacity}[{faded}]"));
-        self.composite(previous, &faded, element, box_width, box_height, center_x / 1080.0, center_x, center_y)
+        let frozen = self.freeze_static(&faded, element);
+        self.composite(previous, &frozen, element, box_width, box_height, center_x / 1080.0, center_x, center_y)
     }
 
     fn lower_third(&mut self, previous: &str, element: &ExportMotionElement) -> String {
@@ -452,8 +471,7 @@ impl<'a> Builder<'a> {
         let source = self.label("mglower");
         self.require("geq");
         self.parts.push(format!(
-            "color=c=0x00000000:s={box_width}x{box_height}:r=30:d={duration:.3},format=rgba,geq=r={red}:g={green}:b={blue}:a='if({inside}\\,255\\,0)'[{source}]",
-            duration = (element.end_ms - element.start_ms) as f64 / 1000.0,
+            "color=c=0x00000000:s={box_width}x{box_height}:r=30:d=0.033,format=rgba,geq=r={red}:g={green}:b={blue}:a='if({inside}\\,255\\,0)'[{source}]",
         ));
         // Accent stripe, then text, then re-clip to the rounded bar.
         let striped = self.label("mgstripe");
@@ -472,7 +490,8 @@ impl<'a> Builder<'a> {
         self.parts.push(format!(
             "[{drawn}]geq=r='r(X\\,Y)':g='g(X\\,Y)':b='b(X\\,Y)':a='if({inside}\\,alpha(X\\,Y)\\,0)'{opacity}[{clipped}]"
         ));
-        self.composite(previous, &clipped, element, box_width, box_height, 0.5, center_x, center_y)
+        let frozen = self.freeze_static(&clipped, element);
+        self.composite(previous, &frozen, element, box_width, box_height, 0.5, center_x, center_y)
     }
 
     fn shape(&mut self, previous: &str, element: &ExportMotionElement) -> String {
@@ -512,10 +531,10 @@ impl<'a> Builder<'a> {
         self.require("geq");
         let opacity = self.opacity_filter(element);
         self.parts.push(format!(
-            "color=c=0x00000000:s={box_width}x{box_height}:r=30:d={duration:.3},format=rgba,geq=r={red}:g={green}:b={blue}:a='if({inside}\\,255\\,0)'{opacity}[{source}]",
-            duration = (element.end_ms - element.start_ms) as f64 / 1000.0,
+            "color=c=0x00000000:s={box_width}x{box_height}:r=30:d=0.033,format=rgba,geq=r={red}:g={green}:b={blue}:a='if({inside}\\,255\\,0)'{opacity}[{source}]",
         ));
-        self.composite(previous, &source, element, box_width, box_height, 0.5, center_x, center_y)
+        let frozen = self.freeze_static(&source, element);
+        self.composite(previous, &frozen, element, box_width, box_height, 0.5, center_x, center_y)
     }
 
     fn progress_bar(&mut self, previous: &str, element: &ExportMotionElement, total_ms: u64) -> String {
@@ -640,6 +659,7 @@ mod tests {
         let graph = output.parts.join(";\n");
         assert!(graph.contains("expansion=none"), "literal text rendering");
         assert!(graph.contains("gblur=sigma=18.0"), "glow blur from radius/2");
+        assert!(graph.contains("loop=loop=-1:size=1:start=0"), "static sources rendered once and looped");
         assert!(graph.contains("alphamerge"), "glow tint");
         assert!(graph.contains("sin(2*PI*T/1.6)"), "glow pulse");
         assert!(graph.contains("geq="), "shape/lower masks");

@@ -447,7 +447,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
   useEffect(() => {
     if (!timelineLoaded) return;
     const now = Date.now();
-    if (playing && now - lastSessionSaveAt.current < 1000) return;
+    if (playing && now - lastSessionSaveAt.current < 5000) return;
     const session = { playheadMs, timelineZoom, activeTool, selectedId, selectedMotionId, selectedElementId, savedAt: now };
     safeStore(sessionKey, JSON.stringify(session));
     lastSessionSaveAt.current = now;
@@ -457,7 +457,10 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
   // written immediately, so a failing backend never loses the edit; warn
   // discreetly only after repeated failures.
   useEffect(() => {
-    if (!timelineLoaded || !isDesktopRuntime) return;
+    // Durante o playback o playhead muda 25x/s e só resetava o debounce
+    // (o autosave nunca disparava tocando). Ao pausar, o efeito roda de novo
+    // e salva com a posição final.
+    if (!timelineLoaded || !isDesktopRuntime || playing) return;
     const timer = window.setTimeout(() => {
       if (storageBrokenRef.current || backendBrokenRef.current) return;
       const payload = serializeTtkTimeline({
@@ -478,7 +481,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
       });
     }, 800);
     return () => window.clearTimeout(timer);
-  }, [timelineLoaded, projectId, clips, groups, textLayers, captions, motionOrder, imageOverlays, motionElements, captionGlobalStyle, playheadMs, timelineZoom, activeTool, selectedId, selectedMotionId, selectedElementId]);
+  }, [timelineLoaded, projectId, playing, clips, groups, textLayers, captions, motionOrder, imageOverlays, motionElements, captionGlobalStyle, playheadMs, timelineZoom, activeTool, selectedId, selectedMotionId, selectedElementId]);
 
   // ---- Undo/redo ------------------------------------------------------------
   // Snapshots of the editable timeline state (clips, groups, text layers,
@@ -782,6 +785,9 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
     return Math.max(max, asset ? (clip.sourceDurationMs ?? mediaDurations[asset.id] ?? defaultDuration(asset)) : clip.sourceEndMs);
   }, 0);
   const scale = Math.max(totalDuration, sourceTimelineDuration, 10000);
+  // Régua memoizada: 1 span por segundo (601 num vídeo de 10min) não precisa
+  // ser recriada a cada tick de playback.
+  const rulerTicks = useMemo(() => Array.from({length:Math.ceil(scale/1000)+1},(_,second)=>second).map(second=><span key={second} className={second%5===0?"major":""} style={{left:(second*1000/scale*100)+"%"}}>{second%5===0?timeLabel(second*1000):""}</span>), [scale]);
 
   const stopPlayback = useCallback(() => {
     setPlaying(false);
@@ -1541,7 +1547,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
       {activeTool === "media" && <>
         <div className="editor-panel-head"><div><b>Biblioteca</b><small>{assets.length} arquivo(s) disponíveis</small></div><button className="secondary-action" onClick={onAddMedia}><Plus size={14}/> Importar</button></div>
         {assets.length ? <div className="editor-media-grid">{assets.map(asset => <article key={asset.id} className="editor-media-card" draggable onDragStart={event => event.dataTransfer.setData("text/asset-id", asset.id)}>
-          <div className={"editor-media-thumb " + asset.kind}>{asset.kind === "image" && mediaUrls[asset.id] ? <img src={mediaUrls[asset.id]} alt={asset.name}/> : asset.kind === "video" && mediaUrls[asset.id] ? <video src={mediaUrls[asset.id]} muted preload="auto" playsInline/> : asset.kind === "video" ? <Film size={22}/> : <AudioLines size={22}/>}<small>{timeLabel(defaultDuration(asset))}</small></div>
+          <div className={"editor-media-thumb " + asset.kind}>{asset.kind === "image" && mediaUrls[asset.id] ? <img src={mediaUrls[asset.id]} alt={asset.name}/> : asset.kind === "video" && mediaUrls[asset.id] ? <video src={mediaUrls[asset.id]} muted preload="metadata" playsInline/> : asset.kind === "video" ? <Film size={22}/> : <AudioLines size={22}/>}<small>{timeLabel(defaultDuration(asset))}</small></div>
           <b title={asset.name}>{asset.name}</b><button className="icon-action" title="Adicionar à timeline" onClick={() => addToTimeline(asset)}><Plus size={15}/></button>
         </article>)}</div> : <div className="editor-empty"><Film size={24}/><b>Nenhuma mídia importada</b><p>Adicione vídeos, áudios ou imagens para começar.</p><button className="primary" onClick={onAddMedia}><Plus size={14}/> Importar mídia</button></div>}
       </>}
@@ -1825,7 +1831,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
         <label className="timeline-zoom">Zoom <input type="range" min="50" max="200" step="10" value={timelineZoom} onChange={event => setTimelineZoom(Number(event.target.value))}/></label>
       </div>
       
-      <div className="timeline-lanes"><div className="timeline-ruler timeline-grid-ruler"><div className="timeline-track-label-spacer"/><div className="timeline-ruler-canvas" style={{width:Math.max(100,timelineZoom)+"%"}} onClick={event=>{const rect=event.currentTarget.getBoundingClientRect();if(!rect.width)return;const atMs=Math.max(0,Math.min(scale,((event.clientX-rect.left)/rect.width)*scale));setTimelineInsertAtMs(atMs);setPlayheadMs(atMs);setPreviewTick(value=>value+1);stopPlayback();}}>{Array.from({length:Math.ceil(scale/1000)+1},(_,second)=>second).map(second=><span key={second} className={second%5===0?"major":""} style={{left:(second*1000/scale*100)+"%"}}>{second%5===0?timeLabel(second*1000):""}</span>)}</div></div>
+      <div className="timeline-lanes"><div className="timeline-ruler timeline-grid-ruler"><div className="timeline-track-label-spacer"/><div className="timeline-ruler-canvas" style={{width:Math.max(100,timelineZoom)+"%"}} onClick={event=>{const rect=event.currentTarget.getBoundingClientRect();if(!rect.width)return;const atMs=Math.max(0,Math.min(scale,((event.clientX-rect.left)/rect.width)*scale));setTimelineInsertAtMs(atMs);setPlayheadMs(atMs);setPreviewTick(value=>value+1);stopPlayback();}}>{rulerTicks}</div></div>
         <div className="timeline-track timeline-positioned-track"><div className="track-label">VÍDEO / IMAGEM</div><div className="track-clips timeline-canvas" style={{width:Math.max(100,timelineZoom)+"%"}} onClick={event=>{if((event.target as HTMLElement).closest(".clip-controls,.clip-trim-edge"))return;const rect=event.currentTarget.getBoundingClientRect();if(!rect.width)return;const atMs=Math.max(0,Math.min(scale,((event.clientX-rect.left)/rect.width)*scale));setTimelineInsertAtMs(atMs);setPlayheadMs(atMs);setPreviewTick(value=>value+1);stopPlayback();}} onDragOver={handleTimelineDragOver} onDragEnter={handleTimelineDragOver} onDrop={handleAssetDrop}>
           {visualClips.map(clip => {
             const asset = assets.find(item => item.id === clip.assetId);

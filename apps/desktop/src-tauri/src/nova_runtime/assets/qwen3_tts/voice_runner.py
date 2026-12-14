@@ -18,6 +18,83 @@ except ImportError:  # Older installed runtimes may not have the shared module y
         return text
 
 
+def select_device_dtype():
+    """Pick (device, dtype) honoring NOVA_TTS_DEVICE / NOVA_TTS_DTYPE.
+
+    NOVA_TTS_DEVICE: auto (default) | cpu | cuda. Forcing cpu always wins,
+    even on machines with a GPU. NOVA_TTS_DTYPE: auto (default) | float32 |
+    float16 | bfloat16. Auto means bfloat16 on CUDA when supported (else
+    float16) and float32 on CPU (float16 CPU inference is slow/unsupported
+    for this model). Note: GPU only activates when the installed PyTorch
+    build actually ships CUDA; the CPU wheel reports cuda unavailable.
+    """
+    forced = os.environ.get("NOVA_TTS_DEVICE", "auto").strip().lower()
+    if forced in ("cpu",):
+        device = "cpu"
+    elif forced in ("cuda", "gpu"):
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        if device == "cpu":
+            print("nova_tts_device=cuda requested but unavailable; using cpu",
+                  file=sys.stderr, flush=True)
+    else:
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    dtype_name = os.environ.get("NOVA_TTS_DTYPE", "auto").strip().lower()
+    dtypes = {"float32": torch.float32, "float16": torch.float16,
+              "bfloat16": torch.bfloat16}
+    if dtype_name in dtypes:
+        dtype = dtypes[dtype_name]
+        if device == "cpu" and dtype != torch.float32:
+            print(f"nova_tts_dtype={dtype_name} ignored on cpu; using float32",
+                  file=sys.stderr, flush=True)
+            dtype = torch.float32
+    elif device == "cuda":
+        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    else:
+        dtype = torch.float32
+    return device, dtype
+
+
+# Voice-clone prompts are small but torch.load + device transfer ran on
+# every synthesis; cache by (path, mtime, device) for the worker lifetime.
+_PROMPT_CACHE = {}
+
+
+def _move_tensors_to_device(obj, device):
+    """Best-effort recursive tensor transfer for prompt structures."""
+    if torch.is_tensor(obj):
+        return obj.to(device)
+    if isinstance(obj, dict):
+        return {key: _move_tensors_to_device(value, device) for key, value in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        moved = [_move_tensors_to_device(value, device) for value in obj]
+        return type(obj)(moved) if isinstance(obj, tuple) else moved
+    if hasattr(obj, "__dict__"):
+        for key, value in list(vars(obj).items()):
+            try:
+                setattr(obj, key, _move_tensors_to_device(value, device))
+            except Exception:
+                pass
+    return obj
+
+
+def load_voice_prompt(prompt_path: Path, device: str):
+    stat = prompt_path.stat()
+    key = (str(prompt_path), stat.st_mtime_ns, stat.st_size, device)
+    cached = _PROMPT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    prompt = torch.load(prompt_path, map_location="cpu", weights_only=False)
+    if device != "cpu":
+        try:
+            prompt = _move_tensors_to_device(prompt, device)
+        except Exception as error:  # qwen_tts may move tensors itself
+            print(f"nova_tts_prompt_device_move_failed={error}",
+                  file=sys.stderr, flush=True)
+    _PROMPT_CACHE.clear()
+    _PROMPT_CACHE[key] = prompt
+    return prompt
+
+
 import logging
 import re
 from typing import List, Tuple
@@ -303,7 +380,11 @@ def automatic_accent_instruction(language_name: str) -> str:
     return accents.get(language_name, "Use natural native pronunciation for the selected language.")
 
 
-def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
+def handle_request(model, profile_path: Path, request: dict, set_stage, device: str = "cpu") -> dict:
+    # Persistent workers serve many voices: the profile travels with each
+    # request; the argv profile is only a fallback for one-shot callers.
+    if request.get("profile_path"):
+        profile_path = Path(str(request["profile_path"])).resolve()
     operation = request.get("operation")
     if operation == "prepare_voice":
         set_stage("reference_audio_encoding")
@@ -361,7 +442,7 @@ def handle_request(model, profile_path: Path, request: dict, set_stage) -> dict:
             if prompt_variant == "speaker_only":
                 raise ValueError("Este perfil ainda não possui o prompt Speaker-only. Recrie o perfil para gerar as duas variantes.")
             raise ValueError("O perfil de voz não contém o prompt Qwen.")
-        prompt = torch.load(prompt_path, map_location="cpu", weights_only=False) if voice_mode == "voice_clone" else None
+        prompt = load_voice_prompt(prompt_path, device) if voice_mode == "voice_clone" else None
         # Rebuild profiles created with speaker-only conditioning using the
         # full reference prompt, preserving the original reference WAV.
         mode_path = profile_path / "voice_clone_mode.txt"
@@ -520,19 +601,34 @@ def main() -> int:
         torch.set_num_threads(max(1, min(cpu_count, 8)))
         torch.set_num_interop_threads(1)
         stage = "model_loading"
+        device, dtype = select_device_dtype()
+        print(f"nova_tts_device={device} nova_tts_dtype={str(dtype).removeprefix('torch.')}",
+              file=sys.stderr, flush=True)
         with contextlib.redirect_stdout(sys.stderr):
             try:
                 model = Qwen3TTSModel.from_pretrained(
-                    str(model_path), device_map="cpu", dtype=torch.float32,
+                    str(model_path), device_map=device, dtype=dtype,
                     low_cpu_mem_usage=True,
                 )
                 print("voice_loader=optimized", file=sys.stderr, flush=True)
             except Exception as optimized_error:
                 print(f"voice_loader=legacy_fallback reason={type(optimized_error).__name__}: {optimized_error}", file=sys.stderr, flush=True)
-                model = Qwen3TTSModel.from_pretrained(
-                    str(model_path), device_map={"": "cpu"}, dtype=torch.float32,
-                    attn_implementation="sdpa",
-                )
+                try:
+                    model = Qwen3TTSModel.from_pretrained(
+                        str(model_path), device_map={"": device}, dtype=dtype,
+                        attn_implementation="sdpa",
+                    )
+                except Exception:
+                    if device == "cpu":
+                        raise
+                    # A GPU load failure (VRAM, driver, dtype) must not brick
+                    # synthesis: retry once on CPU FP32.
+                    print("voice_loader=cuda_failed_cpu_fallback", file=sys.stderr, flush=True)
+                    device, dtype = "cpu", torch.float32
+                    model = Qwen3TTSModel.from_pretrained(
+                        str(model_path), device_map={"": "cpu"}, dtype=torch.float32,
+                        attn_implementation="sdpa",
+                    )
     except Exception as error:
         print(json.dumps({
             "status": "error",
@@ -546,6 +642,8 @@ def main() -> int:
         return 1
 
     for line_number, raw in enumerate(sys.stdin, start=1):
+        if not raw.strip():
+            continue
         request = {}
         operation = "request_parsing"
         stage = "request_parsing"
@@ -555,11 +653,16 @@ def main() -> int:
             if not isinstance(request, dict):
                 raise TypeError("A solicitação recebida precisa ser um objeto JSON.")
             operation = str(request.get("operation") or "unknown")
+            if operation == "shutdown":
+                print(json.dumps({"status": "completed", "id": request.get("id"),
+                                  "operation": "shutdown", "stage": "completed"},
+                                 ensure_ascii=False), flush=True)
+                return 0
             stage = "voice_prompt_loading" if operation == "synthesize" else "voice_prompt_preparation"
             def set_stage(value):
                 nonlocal stage
                 stage = value
-            response = handle_request(model, profile_path, request, set_stage)
+            response = handle_request(model, profile_path, request, set_stage, device)
             response.update({
                 "id": request.get("id"),
                 "operation": operation,

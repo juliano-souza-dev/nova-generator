@@ -65,6 +65,50 @@ fn valid_executable(path: &Path) -> Option<String> {
     if version.is_empty() { None } else { Some(version) }
 }
 
+
+/// Validated tools cached per process. `read_manifest` spawns
+/// `ffmpeg -version` and `ffprobe -version` to validate the install, and
+/// `ensure_media_tools` is called repeatedly (twice per export, once per
+/// video clip for the audio probe, on every media operation). The cache is
+/// keyed by the manifest file stamp, so a reinstall/repair (which rewrites
+/// `registry/ffmpeg.json`) invalidates it automatically.
+struct CachedTools {
+    manifest_modified: Option<SystemTime>,
+    manifest_len: u64,
+    tools: MediaTools,
+}
+
+static TOOLS_CACHE: std::sync::Mutex<Option<CachedTools>> = std::sync::Mutex::new(None);
+
+fn manifest_stamp(root: &Path) -> Option<(Option<SystemTime>, u64)> {
+    let metadata = fs::metadata(root.join("registry").join("ffmpeg.json")).ok()?;
+    Some((metadata.modified().ok(), metadata.len()))
+}
+
+fn cached_tools(root: &Path) -> Option<MediaTools> {
+    let (modified, len) = manifest_stamp(root)?;
+    let cache = TOOLS_CACHE.lock().ok()?;
+    let cached = cache.as_ref()?;
+    if cached.manifest_modified == modified && cached.manifest_len == len
+        && cached.tools.ffmpeg.is_file() && cached.tools.ffprobe.is_file() {
+        Some(cached.tools.clone())
+    } else {
+        None
+    }
+}
+
+fn store_cached_tools(root: &Path, tools: &MediaTools) {
+    if let Some((modified, len)) = manifest_stamp(root) {
+        if let Ok(mut cache) = TOOLS_CACHE.lock() {
+            *cache = Some(CachedTools {
+                manifest_modified: modified,
+                manifest_len: len,
+                tools: tools.clone(),
+            });
+        }
+    }
+}
+
 fn read_manifest(root: &Path) -> Option<ResourceManifest> {
     let path = root.join("registry").join("ffmpeg.json");
     let manifest: ResourceManifest = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
@@ -281,24 +325,31 @@ pub(crate) fn ensure_media_tools(app: &AppHandle) -> Result<MediaTools, String> 
 
 fn ensure_media_tools_inner(app: &AppHandle) -> Result<MediaTools, String> {
     let root = resource_root()?;
+    if let Some(tools) = cached_tools(&root) {
+        return Ok(tools);
+    }
     for directory in ["registry", "cache", "tools"] {
         fs::create_dir_all(root.join(directory)).map_err(|e| format!("Não foi possível preparar o armazenamento de recursos do Nova: {e}"))?;
     }
     if let Some(manifest) = read_manifest(&root) {
-        return Ok(MediaTools {
+        let tools = MediaTools {
             ffmpeg: PathBuf::from(manifest.ffmpeg_path),
             ffprobe: PathBuf::from(manifest.ffprobe_path),
             version: manifest.version,
-        });
+        };
+        store_cached_tools(&root, &tools);
+        return Ok(tools);
     }
 
     let _lock = acquire_lock(&root)?;
     if let Some(manifest) = read_manifest(&root) {
-        return Ok(MediaTools {
+        let tools = MediaTools {
             ffmpeg: PathBuf::from(manifest.ffmpeg_path),
             ffprobe: PathBuf::from(manifest.ffprobe_path),
             version: manifest.version,
-        });
+        };
+        store_cached_tools(&root, &tools);
+        return Ok(tools);
     }
 
     #[cfg(not(windows))]
@@ -372,7 +423,9 @@ fn ensure_media_tools_inner(app: &AppHandle) -> Result<MediaTools, String> {
         };
         write_manifest(&root, &manifest)?;
         emit_progress(app, 100.0, "FFmpeg e FFprobe instalados e validados");
-        Ok(MediaTools { ffmpeg: final_ffmpeg, ffprobe: final_ffprobe, version: manifest.version })
+        let tools = MediaTools { ffmpeg: final_ffmpeg, ffprobe: final_ffprobe, version: manifest.version };
+        store_cached_tools(&root, &tools);
+        Ok(tools)
     }
 }
 

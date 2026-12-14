@@ -34,12 +34,14 @@ export default function TaskCenter() {
  const [clockNow,setClockNow]=useState(Date.now());
  const activeEventKinds=useRef(new Set<TaskKind>());
  const activeCount=useMemo(()=>tasks.filter(t=>t.status==="running").length,[tasks]);
- useEffect(()=>{const timer=window.setInterval(()=>setClockNow(Date.now()),1000);return()=>window.clearInterval(timer);},[]);
+ // Relógio de 1s só quando o painel está aberto e há tarefa ativa (antes
+ // re-renderizava o TaskCenter inteiro a cada segundo, mesmo fechado/ocioso).
+ useEffect(()=>{if(!open||activeCount===0)return;setClockNow(Date.now());const timer=window.setInterval(()=>setClockNow(Date.now()),1000);return()=>window.clearInterval(timer);},[open,activeCount]);
  useEffect(()=>{
   const handle=(raw:Event)=>{const event=(raw as CustomEvent<TaskEvent>).detail;if(!event)return;
    setTasks(current=>{
     if(event.type==="started"){const started:TaskRecord={id:event.id,kind:event.kind,title:event.title,status:"running",progress:null,message:event.message,logs:[clock()+"  "+event.message],updatedAt:event.timestamp};return [started,...current].slice(0,15);}
-    if(event.type==="progress")return current.map(task=>task.id!==event.id?task:{...task,progress:event.progress==null?task.progress:Math.max(0,Math.min(100,event.progress)),message:event.message,updatedAt:event.timestamp,logs:event.log?[...task.logs,clock()+"  "+event.log].slice(-80):task.logs});
+    if(event.type==="progress"){const prev=current.find(task=>task.id===event.id);const nextProgress=event.progress==null?prev?.progress:Math.max(0,Math.min(100,event.progress));if(prev&&!event.log&&prev.message===event.message&&prev.progress===nextProgress)return current;return current.map(task=>task.id!==event.id?task:{...task,progress:nextProgress??task.progress,message:event.message,updatedAt:event.timestamp,logs:event.log?[...task.logs,clock()+"  "+event.log].slice(-80):task.logs});}
     const status:TaskStatus=event.type==="completed"?"completed":"failed";
     return current.map(task=>task.id!==event.id?task:{...task,status,progress:status==="completed"?100:task.progress,message:event.message,updatedAt:event.timestamp,logs:[...task.logs,clock()+"  "+event.message].slice(-80)});
    });
@@ -63,7 +65,9 @@ export default function TaskCenter() {
      const created:TaskRecord={id:crypto.randomUUID(),kind,title:title[kind],status:failed?"failed":terminal?"completed":"running",progress:progress==null?(terminal?100:null):Math.max(0,Math.min(100,progress)),message,logs:[clock()+"  "+message],updatedAt:now};
      return [created,...current].slice(0,15);
     }
-    return current.map((t,i)=>i!==index?t:{...t,status:failed?"failed":terminal?"completed":t.status,progress:terminal?100:progress==null?t.progress:Math.max(0,Math.min(100,progress)),message,updatedAt:now,logs:t.logs[t.logs.length-1]?.endsWith(message)?t.logs:[...t.logs,clock()+"  "+message].slice(-80)});
+    const prev=current[index];const nextProgress=terminal?100:progress==null?prev.progress:Math.max(0,Math.min(100,progress));const nextStatus=failed?"failed":terminal?"completed":prev.status;
+    if(prev.message===message&&prev.progress===nextProgress&&prev.status===nextStatus)return current;
+    return current.map((t,i)=>i!==index?t:{...t,status:nextStatus,progress:nextProgress,message,updatedAt:now,logs:t.logs[t.logs.length-1]?.endsWith(message)?t.logs:[...t.logs,clock()+"  "+message].slice(-80)});
    });
   };
   Promise.all([
@@ -82,15 +86,19 @@ export default function TaskCenter() {
   let inFlight=false;
   let terminalHandled=false;
   let wasActive=false;
+  let nextDelay=4000;
   const poll=async()=>{
    if(inFlight||disposed)return;
-   inFlight=true;
+   // Janela oculta: não invoca o backend; retoma em até 5s ao voltar.
+   if(document.hidden){timeout=window.setTimeout(poll,5000);return;}
+   inFlight=true;nextDelay=4000;
    try{
     const payload=await invoke<DependencyQueuePayload>("nova_dependency_queue_status");
     if(disposed)return;
     if(payload.taskKind==="audio")return;
     const rawStatus=payload.status??"idle";
     const active=["queued","installing","cancelling"].includes(rawStatus);
+    nextDelay=active?1000:4000;
     if(rawStatus==="idle"){wasActive=false;return;}
     if(active&&!wasActive)setOpen(true);
     wasActive=active;
@@ -118,6 +126,9 @@ export default function TaskCenter() {
       .map(result=>{const dependencyId=result.id??"dependência desconhecida";const detail=result.message??"O instalador não forneceu detalhes do erro.";return "FALHA ["+dependencyId+"]\n"+detail;});
      const failureLog=payload.error?.trim()?[`DIAGNÓSTICO COMPLETO\n${payload.error.trim()}`]:[];
      const additions=[...progressLog,...liveLogs,...resultLogs,...failureLog].filter(line=>!logs.includes(line));
+     // Sem mudança visível, mantém a referência: nada de re-render a cada poll.
+     const inactiveChanged=typeof payload.inactiveSeconds==="number"&&Math.abs((previous?.inactiveSeconds??-999)-payload.inactiveSeconds)>=5;
+     if(previous&&!additions.length&&!inactiveChanged&&previous.status===status&&previous.progress===progress&&previous.message===message&&previous.activityState===payload.activityState&&previous.processAlive===payload.processAlive)return current;
      const nextLogs=[...logs,...additions].slice(-80);
      const task:TaskRecord={id,kind:"dependencies",title:"Biblioteca de dependências",status,progress,message,logs:nextLogs,updatedAt:now,activityState:payload.activityState,activitySource:payload.activitySource,inactiveSeconds:payload.inactiveSeconds,processAlive:payload.processAlive};
      return [task,...current.filter(item=>item.id!==id)].slice(0,15);
@@ -126,7 +137,7 @@ export default function TaskCenter() {
     console.error("Falha ao consultar a fila de dependências:",error);
    }finally{
     inFlight=false;
-    if(!disposed)timeout=window.setTimeout(poll,1000);
+    if(!disposed)timeout=window.setTimeout(poll,nextDelay);
    }
   };
   void poll();

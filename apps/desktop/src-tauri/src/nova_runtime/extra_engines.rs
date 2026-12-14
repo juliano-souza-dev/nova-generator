@@ -290,15 +290,27 @@ for name in ("kokoro-v1.0.onnx", "voices-v1.0.bin"):
                 )?;
             }
         } else {
-            if !python_script_succeeds(&interpreter, "import torch; assert torch.version.cuda is None") {
-                report("Instalando PyTorch para CPU no ambiente exclusivo do Chatterbox")?;
+            // Default stays CPU; NOVA_TTS_GPU=1 at install time opts in to
+            // the CUDA wheel so the runner's CUDA detection can activate.
+            let gpu_requested = super::voices::gpu_install_requested();
+            let torch_check = if gpu_requested {
+                "import torch; assert torch.cuda.is_available()"
+            } else {
+                "import torch; assert torch.version.cuda is None"
+            };
+            if !python_script_succeeds(&interpreter, torch_check) {
+                report(if gpu_requested {
+                    "Instalando PyTorch CUDA (GPU) no ambiente exclusivo do Chatterbox"
+                } else {
+                    "Instalando PyTorch para CPU no ambiente exclusivo do Chatterbox"
+                })?;
                 run_checked(
                     Command::new(&interpreter).args([
                         "-m", "pip", "install", "--index-url",
-                        "https://download.pytorch.org/whl/cpu",
+                        if gpu_requested { "https://download.pytorch.org/whl/cu128" } else { "https://download.pytorch.org/whl/cpu" },
                         "torch==2.8.0", "torchaudio==2.8.0",
                     ]),
-                    "instalação PyTorch CPU Chatterbox",
+                    if gpu_requested { "instalação PyTorch CUDA Chatterbox" } else { "instalação PyTorch CPU Chatterbox" },
                 )?;
             }
             if !python_script_succeeds(&interpreter, "import chatterbox.mtl_tts, soundfile") {
@@ -343,7 +355,7 @@ snapshot_download(repo_id="ResembleAI/Chatterbox-Multilingual-pt-br", local_dir=
             "python": interpreter.to_string_lossy(),
             "runner": runtime.join("voice_runner.py"),
             "model": model,
-            "device": "cpu",
+            "device": if engine_id == CHATTERBOX_ENGINE_ID && super::voices::gpu_install_requested() { "cuda" } else { "cpu" },
             "license": if engine_id == KOKORO_ENGINE_ID { "Apache-2.0" } else { "MIT" },
         }))?)?;
         Ok(())
@@ -368,6 +380,9 @@ pub fn uninstall(engine_id: &str) -> Result<()> {
     let _guard = OPERATION_LOCK.lock().map_err(|_| anyhow!("Uma operação de motor de voz já está em andamento."))?;
     let label = if engine_id == KOKORO_ENGINE_ID { "Kokoro-82M" } else { "Chatterbox pt-BR" };
     let (runtime, model) = paths(engine_id)?;
+    // A persistent worker holds the runtime's Python/model files open;
+    // stop it first or removal fails on Windows with locked files.
+    super::voices::shutdown_persistent_workers_matching(&runtime.to_string_lossy());
     report(&format!("Removendo somente os recursos exclusivos do {label}"))?;
     for path in [&runtime, &model] {
         if path.exists() {

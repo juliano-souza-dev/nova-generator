@@ -1,4 +1,4 @@
-.subtitle-timing-backdrop{position:fixed;inset:0;z-index:1200;display:grid;place-items:center;padding:18px;background:rgba(3,8,14,.82);backdrop-filter:blur(10px)}
+.subtitle-timing-backdrop{position:fixed;inset:0;z-index:1200;display:grid;place-items:center;padding:18px;background:rgba(3,8,14,.82)}
 .subtitle-timing-dialog{width:min(1480px,96vw);height:min(920px,94vh);display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--border-subtle,#344252);border-radius:18px;background:var(--panel,#101923);color:var(--text-primary,#eef3f8);box-shadow:0 28px 100px rgba(0,0,0,.48)}
 .subtitle-timing-header{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;padding:20px 24px;border-bottom:1px solid var(--border-subtle,#344252)}
 .subtitle-timing-kicker{font-size:10px;letter-spacing:.16em;font-weight:800;color:#6fceb0}

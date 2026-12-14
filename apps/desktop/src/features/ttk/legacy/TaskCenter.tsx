@@ -66,6 +66,8 @@ export default function TaskCenter() {
         }
         const task=current[index];
         const logs=message && (logKey ? !task.logs.some(line=>line.endsWith("  "+logKey)) : task.message!==message) ? [...task.logs,clock()+"  "+(logKey||message)].slice(-80) : task.logs;
+        const nextProgress=done?100:progress==null?task.progress:Math.max(0,Math.min(100,progress));
+        if(logs===task.logs&&task.progress===nextProgress&&(done?task.status==="completed":true)&&(!message||task.message===message))return current;
         return current.map((item,itemIndex)=>itemIndex!==index?item:{...item,status:done?"completed":item.status,progress:done?100:progress==null?item.progress:Math.max(0,Math.min(100,progress)),message:message||item.message,logs,updatedAt:now});
       });
       if (!openRef.current) setOpen(true);

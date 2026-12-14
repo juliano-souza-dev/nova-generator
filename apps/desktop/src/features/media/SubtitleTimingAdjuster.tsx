@@ -144,7 +144,7 @@ export default function SubtitleTimingAdjuster({
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    const update = () => setPlayhead(clamp(video.currentTime * 1000 - videoOffsetMs, 0, durationMs));
+    const update = () => { const next = clamp(video.currentTime * 1000 - videoOffsetMs, 0, durationMs); setPlayhead(prev => Math.abs(next - prev) < 40 ? prev : next); };
     video.addEventListener("timeupdate", update);
     video.addEventListener("seeked", update);
     video.addEventListener("loadedmetadata", update);

@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import { memo, type CSSProperties } from "react";
 import { captionBackgroundRgba } from "./caption-style";
 import { motionElementEntranceState, parseHighlightedText } from "./elements";
 import type { MotionElement } from "./elements";
@@ -27,7 +27,7 @@ function highlightedText(element: MotionElement) {
  * drop-shadow for shapes/bars, optional CSS pulse). The progress bar always
  * renders on top and tracks playhead/total.
  */
-export default function ElementPreview({ elements, playheadMs, previewScale, totalDurationMs, selectedElementId, playing }: Props) {
+function ElementPreview({ elements, playheadMs, previewScale, totalDurationMs, selectedElementId, playing }: Props) {
   const active = elements.filter(element => {
     if (element.visible === false) return false;
     if (element.kind === "progress-bar") return totalDurationMs > 0;
@@ -79,10 +79,10 @@ export default function ElementPreview({ elements, playheadMs, previewScale, tot
       if (element.kind === "title") {
         const textShadow = [
           "0 4px 24px rgba(0,0,0,.55)",
+          // 2 camadas (antes 3): mesmo halo, menos pintura por frame.
           ...(glow ? [
             `0 0 ${glowRadiusPx}px ${glowColor}`,
-            `0 0 ${glowRadiusPx * 2}px ${glowColor}`,
-            `0 0 ${glowRadiusPx * 3}px ${captionBackgroundRgba(element.glowColor, element.glowIntensity * 0.6)}`,
+            `0 0 ${glowRadiusPx * 2.2}px ${captionBackgroundRgba(element.glowColor, element.glowIntensity * 0.6)}`,
           ] : []),
         ].join(", ");
         return <div
@@ -102,7 +102,7 @@ export default function ElementPreview({ elements, playheadMs, previewScale, tot
       }
 
       const dropShadow = glow
-        ? `drop-shadow(0 0 ${glowRadiusPx}px ${glowColor}) drop-shadow(0 0 ${glowRadiusPx * 2}px ${glowColor})`
+        ? `drop-shadow(0 0 ${glowRadiusPx * 1.6}px ${glowColor})`
         : undefined;
 
       if (element.kind === "lower-third") {
@@ -145,3 +145,5 @@ export default function ElementPreview({ elements, playheadMs, previewScale, tot
     })}
   </>;
 }
+
+export default memo(ElementPreview);

@@ -116,18 +116,8 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
   const [installingAsr, setInstallingAsr] = useState(false);
   const [transcriptionInfo, setTranscriptionInfo] = useState("");
 
-  useEffect(() => {
-    if (!isPlaying) return;
-    let frame = 0;
-    const syncPreviewClock = () => {
-      const element = video.current;
-      if (!element) return;
-      setCurrent(element.currentTime * 1000);
-      if (!element.paused && !element.ended) frame = requestAnimationFrame(syncPreviewClock);
-    };
-    frame = requestAnimationFrame(syncPreviewClock);
-    return () => cancelAnimationFrame(frame);
-  }, [isPlaying]);
+  // (Havia um segundo loop rAF idêntico aqui; o loop único fica junto do
+  // estado de reprodução, mais abaixo.)
 
   const activeCue = useMemo(() => cues.find(c => current >= c.startMs && current <= c.endMs), [cues, current]);
   useEffect(() => {
@@ -823,7 +813,9 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
       const timeMs = element.currentTime * 1000;
       // Keep word highlighting synchronized to rendered video frames.
       // The native timeupdate event is too sparse for short spoken words.
-      if (Math.abs(timeMs - lastPublished) >= 8) {
+      // 33ms (~30fps): metade dos re-renders do editor inteiro vs. 60fps,
+      // sem perda perceptível no destaque palavra por palavra.
+      if (Math.abs(timeMs - lastPublished) >= 33) {
         lastPublished = timeMs;
         setCurrent(timeMs);
       }
@@ -834,6 +826,8 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
   }, [isPlaying]);
 
   const chosen = cues.find(c => c.id === selected) ?? null;
+  const currentRef = useRef(0);
+  currentRef.current = current;
 
   useEffect(() => {
     function handleBlockNavigation(event: KeyboardEvent) {
@@ -851,23 +845,23 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
       const selectedIndex = cues.findIndex(cue => cue.id === selected);
       const activeIndex = selectedIndex >= 0
         ? selectedIndex
-        : cues.findIndex(cue => current >= cue.startMs && current <= cue.endMs);
+        : cues.findIndex(cue => currentRef.current >= cue.startMs && currentRef.current <= cue.endMs);
 
       let nextIndex: number;
       if (activeIndex >= 0) {
         nextIndex = activeIndex + direction;
       } else if (direction > 0) {
-        nextIndex = cues.findIndex(cue => cue.startMs > current);
+        nextIndex = cues.findIndex(cue => cue.startMs > currentRef.current);
         if (nextIndex < 0 && current <= cues[0].startMs) nextIndex = 0;
       } else {
         nextIndex = -1;
         for (let index = cues.length - 1; index >= 0; index--) {
-          if (cues[index].endMs < current) {
+          if (cues[index].endMs < currentRef.current) {
             nextIndex = index;
             break;
           }
         }
-        if (nextIndex < 0 && current >= cues[cues.length - 1].endMs) nextIndex = cues.length - 1;
+        if (nextIndex < 0 && currentRef.current >= cues[cues.length - 1].endMs) nextIndex = cues.length - 1;
       }
 
       if (nextIndex < 0 || nextIndex >= cues.length) return;
@@ -880,7 +874,7 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
 
     window.addEventListener("keydown", handleBlockNavigation);
     return () => window.removeEventListener("keydown", handleBlockNavigation);
-  }, [cues, selected, current, loading, saving, aligning, timingAdjusterOpen]);
+  }, [cues, selected, duration, loading, saving, aligning, timingAdjusterOpen]);
 
   const selectedEditorialSuggestion = useMemo(() => {
     if (!chosen || !Array.isArray(editorialResult?.suggestions)) return null;
@@ -897,6 +891,13 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
     { id: "wordbyword" as const, label: "WordByWord", icon: Clock3 }
   ];
   const pct = (ms: number) => duration > 0 ? Math.max(0, Math.min(100, ms / duration * 100)) : 0;
+
+  // Faixas pesadas memoizadas: sem isto, centenas de botões de cues/palavras
+  // eram reconciliados a cada tick de playback (~30x/s).
+  const activeTranslationText = useMemo(() => activeCue ? translations.find(t => t.id === activeCue.id)?.text : undefined, [translations, activeCue]);
+  const transcriptLane = useMemo(() => (cues.map(c => <button key={c.id} type="button" className={`media-editor-track-clip transcript-clip ${selected === c.id ? "selected" : ""} media-editor-draggable-clip`} style={{ left: `${pct(c.startMs)}%`, width: `${Math.max(.7, pct(c.endMs - c.startMs))}%`, touchAction: "none", cursor: "grab" }} onClick={() => { if (timelineDragMoved.current) { timelineDragMoved.current = false; return; } setActiveTrack("transcript"); setSelected(c.id); seek(c.startMs); }} onPointerDown={e => beginCueDrag(e, c, "move")} title={c.text || "Trecho sem texto"}><span>{c.text || "Trecho"}</span><span role="presentation" title="Ajustar início" onPointerDown={e => { e.stopPropagation(); beginCueDrag(e as unknown as ReactPointerEvent<HTMLButtonElement>, c, "start"); }} style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 8, cursor: "ew-resize", zIndex: 2, background: "rgba(255,255,255,.22)", borderRadius: "inherit" }}/><span role="presentation" title="Ajustar fim" onPointerDown={e => { e.stopPropagation(); beginCueDrag(e as unknown as ReactPointerEvent<HTMLButtonElement>, c, "end"); }} style={{ position: "absolute", right: 0, top: 0, bottom: 0, width: 8, cursor: "ew-resize", zIndex: 2, background: "rgba(255,255,255,.22)", borderRadius: "inherit" }}/></button>)), [cues, selected, duration, saving, aligning]);
+  const translationLane = useMemo(() => ((translations.length ? translations.map(t => <button key={t.id} className={"media-editor-track-clip translation-clip " + (selected === t.id ? "selected" : "")} style={{ left: pct(t.startMs) + "%", width: Math.max(.7, pct(t.endMs - t.startMs)) + "%" }} onClick={() => { setActiveTrack("translation"); setSelected(t.id); seek(t.startMs); }} title={t.text}><span>{t.text}</span></button>) : <span className="media-editor-track-empty">Traduções aparecerão aqui</span>)), [translations, selected, duration]);
+  const wordByWordLane = useMemo(() => ((cues.some(c => c.wordAlignment === "whisperx" && c.words?.length) ? cues.filter(c => c.wordAlignment === "whisperx").flatMap(c => (c.words ?? []).map((word, index) => ({ cue: c, word, index }))).map(({ cue, word, index }) => <button key={cue.id + "-word-" + index} className="media-editor-track-clip wordbyword-clip" style={{ left: pct(word.startMs) + "%", width: Math.max(.35, pct(word.endMs - word.startMs)) + "%" }} onClick={() => { setActiveTrack("wordbyword"); setSelected(cue.id); seek(word.startMs); }} title={word.text}><span>{word.text}</span></button>) : <span className="media-editor-track-empty">Alinhe os blocos para exibir as palavras</span>)), [cues, duration]);
 
   return <><div className="media-editor-backdrop">
     <section className="media-editor media-editor-v2" role="dialog" aria-modal="true" aria-label="Editor de mídia">
@@ -920,11 +921,11 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
                   onPlay={() => setIsPlaying(true)}
                   onPause={() => setIsPlaying(false)}
                   onEnded={() => setIsPlaying(false)}
-                  onTimeUpdate={e => setCurrent(e.currentTarget.currentTime * 1000)} />
+                  onTimeUpdate={e => { if (e.currentTarget.paused) setCurrent(e.currentTarget.currentTime * 1000); }} />
                 {activeCue?.text && <div className="media-editor-caption">
                   <div className="video-subtitle-en">{renderEditorialEnglish(activeEditorialSuggestion, activeCue.text, current, activeCue)}</div>
-                  {(activeEditorialSuggestion?.approved_pt || translations.find(t => t.id === activeCue.id)?.text) && <div className="video-subtitle-pt">
-                    {activeEditorialSuggestion?.approved_pt || translations.find(t => t.id === activeCue.id)?.text}
+                  {(activeEditorialSuggestion?.approved_pt || activeTranslationText) && <div className="video-subtitle-pt">
+                    {activeEditorialSuggestion?.approved_pt || activeTranslationText}
                   </div>}
                 </div>}
               </div>
@@ -956,9 +957,9 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
                 </button>
                 <div className="media-editor-track-lane" onClick={() => setActiveTrack(id)}>
                   {id === "video" && <button className={`media-editor-track-clip video-clip ${activeTrack === "video" ? "selected" : ""}`} style={{ left: "0%", width: "100%" }} onClick={() => { setActiveTrack("video"); setSelected(null); seek(0); }} title={asset.name}><Film size={12}/><span>{asset.name}</span></button>}
-                  {id === "transcript" && cues.map(c => <button key={c.id} type="button" className={`media-editor-track-clip transcript-clip ${selected === c.id ? "selected" : ""} media-editor-draggable-clip`} style={{ left: `${pct(c.startMs)}%`, width: `${Math.max(.7, pct(c.endMs - c.startMs))}%`, touchAction: "none", cursor: "grab" }} onClick={() => { if (timelineDragMoved.current) { timelineDragMoved.current = false; return; } setActiveTrack("transcript"); setSelected(c.id); seek(c.startMs); }} onPointerDown={e => beginCueDrag(e, c, "move")} title={c.text || "Trecho sem texto"}><span>{c.text || "Trecho"}</span><span role="presentation" title="Ajustar início" onPointerDown={e => { e.stopPropagation(); beginCueDrag(e as unknown as ReactPointerEvent<HTMLButtonElement>, c, "start"); }} style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 8, cursor: "ew-resize", zIndex: 2, background: "rgba(255,255,255,.22)", borderRadius: "inherit" }}/><span role="presentation" title="Ajustar fim" onPointerDown={e => { e.stopPropagation(); beginCueDrag(e as unknown as ReactPointerEvent<HTMLButtonElement>, c, "end"); }} style={{ position: "absolute", right: 0, top: 0, bottom: 0, width: 8, cursor: "ew-resize", zIndex: 2, background: "rgba(255,255,255,.22)", borderRadius: "inherit" }}/></button>)}
-                  {id === "translation" && (translations.length ? translations.map(t => <button key={t.id} className={"media-editor-track-clip translation-clip " + (selected === t.id ? "selected" : "")} style={{ left: pct(t.startMs) + "%", width: Math.max(.7, pct(t.endMs - t.startMs)) + "%" }} onClick={() => { setActiveTrack("translation"); setSelected(t.id); seek(t.startMs); }} title={t.text}><span>{t.text}</span></button>) : <span className="media-editor-track-empty">Traduções aparecerão aqui</span>)}
-                  {id === "wordbyword" && (cues.some(c => c.wordAlignment === "whisperx" && c.words?.length) ? cues.filter(c => c.wordAlignment === "whisperx").flatMap(c => (c.words ?? []).map((word, index) => ({ cue: c, word, index }))).map(({ cue, word, index }) => <button key={cue.id + "-word-" + index} className="media-editor-track-clip wordbyword-clip" style={{ left: pct(word.startMs) + "%", width: Math.max(.35, pct(word.endMs - word.startMs)) + "%" }} onClick={() => { setActiveTrack("wordbyword"); setSelected(cue.id); seek(word.startMs); }} title={word.text}><span>{word.text}</span></button>) : <span className="media-editor-track-empty">Alinhe os blocos para exibir as palavras</span>)}
+                  {id === "transcript" && transcriptLane}
+                  {id === "translation" && translationLane}
+                  {id === "wordbyword" && wordByWordLane}
                   <div className="media-editor-lane-playhead" style={{ left: `${pct(current)}%` }}/>
                 </div>
               </div>)}

@@ -22,12 +22,16 @@ pub fn list_project_assets(state: State<'_, AppState>, project_id: String) -> Re
 }
 
 #[tauri::command]
-pub fn import_media_files(
+pub async fn import_media_files(
     state: State<'_, AppState>,
     project_id: String,
     paths: Vec<String>,
 ) -> Result<Vec<MediaAsset>, String> {
-    state.media.import_local(&project_id, &paths)
+    // File copies must not block the main thread (synchronous commands do).
+    let media = state.media.clone();
+    tauri::async_runtime::spawn_blocking(move || media.import_local(&project_id, &paths))
+        .await
+        .map_err(|error| format!("A importação foi interrompida: {error}"))?
 }
 
 #[tauri::command]
