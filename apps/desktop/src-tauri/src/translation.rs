@@ -47,10 +47,7 @@ fn translation_job_file(app: &AppHandle, project_id: &str, asset_id: &str) -> Re
     project_asset_file(app, project_id, asset_id, "translation-jobs")
 }
 fn atomic_write(path: &PathBuf, bytes: &[u8]) -> Result<(), String> {
-    let temp = path.with_extension("json.tmp");
-    fs::write(&temp, bytes).map_err(|e| e.to_string())?;
-    if path.exists() { fs::remove_file(path).map_err(|e| e.to_string())?; }
-    fs::rename(temp, path).map_err(|e| e.to_string())
+    crate::fsutil::atomic_write(path, bytes)
 }
 fn source_hash(input: &Value) -> Result<String, String> { crate::translation_contract::input_hash(input) }
 fn now_ms() -> u128 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() }

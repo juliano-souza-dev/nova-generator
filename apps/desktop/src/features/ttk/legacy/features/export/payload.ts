@@ -24,13 +24,14 @@ export async function buildExportTimelinePayload(input: ExportTimelineInput) {
       id: clip.id,
       assetId: clip.assetId,
       kind: asset.kind,
-      sourceStartMs: clip.sourceStartMs,
-      sourceEndMs: clip.sourceEndMs,
-      timelineStartMs: clip.timelineStartMs,
+      sourceStartMs: Math.round(clip.sourceStartMs),
+      sourceEndMs: Math.round(clip.sourceEndMs),
+      timelineStartMs: Math.round(clip.timelineStartMs),
       volume: clip.volume,
       muted: clip.muted,
-      transitionType: clip.transitionType ?? "fade-black",
-      transitionMs: clip.transitionMs ?? 500,
+      // Sem transição escolhida = sem fade (igual ao preview).
+      transitionType: clip.transitionType,
+      transitionMs: clip.transitionType ? (clip.transitionMs ?? 0) : 0,
     }] : [];
   });
 
@@ -41,8 +42,8 @@ export async function buildExportTimelinePayload(input: ExportTimelineInput) {
       const iconName = item.lucideIconName as LucideIconName | undefined;
       const animationTiming = motionAnimationTiming(item);
       return {
-        startMs: item.startMs,
-        endMs: item.endMs,
+        startMs: Math.round(item.startMs),
+        endMs: Math.round(item.endMs),
         entranceDurationMs: animationTiming.entranceDurationMs,
         typewriterDurationMs: animationTiming.typewriterDurationMs,
         preset: item.preset,

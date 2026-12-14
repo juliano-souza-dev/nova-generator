@@ -41,6 +41,7 @@ export default function App() {
   const [search, setSearch] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [projectName, setProjectName] = useState("");
+  const [projectType, setProjectType] = useState<"original" | "ttk_media">("ttk_media");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -65,7 +66,7 @@ export default function App() {
     if (!name || busy) return;
     setBusy(true); setError("");
     try {
-      const project = await invoke<Project>("create_project", { name, projectType: "original" });
+      const project = await invoke<Project>("create_project", { name, projectType });
       await refreshProjects();
       setProjectName(""); setCreateOpen(false);
       setActiveProject(project); setView("project");
@@ -73,11 +74,20 @@ export default function App() {
     finally { setBusy(false); }
   }
   async function duplicateProject(project: Project) {
+    if (busy) return;
+    if (project.project_type === "ttk_media") {
+      // A cópia nasceria vazia (timeline/assets não são copiados): avisar em
+      // vez de fingir que duplicou.
+      setError("Duplicar projeto de vídeo ainda não copia a timeline e as mídias. Crie um projeto novo e importe os arquivos.");
+      return;
+    }
+    setBusy(true);
     try {
       const copy = await invoke<Project>("duplicate_project", { id: project.id });
       await refreshProjects();
       setActiveProject(copy); setView("project");
     } catch (e) { setError(String(e)); }
+    finally { setBusy(false); }
   }
   async function deleteProject(project: Project) {
     if (!window.confirm("Excluir “" + project.name + "”? Essa ação não poderá ser desfeita.")) return;
@@ -108,18 +118,22 @@ export default function App() {
   }
 
   if (view === "project" && activeProject?.project_type === "ttk_media" && activeProject.ttk_project_id) {
-    return <TtkMediaModule
+    return <><TaskCenter /><TtkMediaModule
       key={activeProject.id}
       projectId={activeProject.ttk_project_id}
       onBack={() => { setActiveProject(null); setView("home"); void refreshProjects(); }}
-    />;
+    /></>;
+  }
+
+  if (view === "project" && activeProject?.project_type === "ttk_media" && !activeProject.ttk_project_id) {
+    return <div className="home-shell"><main className="home-content"><div className="empty-projects"><h3>Projeto de vídeo incompleto</h3><p>Este projeto não tem o editor de vídeo vinculado e não pode ser aberto. Exclua-o e crie um novo.</p><button className="primary-button" onClick={() => { setActiveProject(null); setView("home"); }}><ArrowLeft size={16}/> Voltar</button></div></main></div>;
   }
 
   if (view === "project" && activeProject) {
     return <div className="workspace-shell">
       <TaskCenter />
       <header className="workspace-topbar">
-        <button className="back-button" onClick={() => { setView("home"); setActiveProject(null); }}><ArrowLeft size={17}/> <span>Projetos</span></button>
+        <button className="back-button" onClick={() => { setView("home"); setActiveProject(null); void refreshProjects(); }}><ArrowLeft size={17}/> <span>Projetos</span></button>
         <div className="workspace-crumb"><span className="crumb-dot"/>{activeProject.name}</div>
         <div className="workspace-top-actions">
           <span className={activeProject.status === "completed" ? "status-pill completed" : "status-pill"}>{activeProject.status === "completed" ? "Concluído" : "Em andamento"}</span>
@@ -127,6 +141,7 @@ export default function App() {
         </div>
       </header>
       <main className="project-workspace">
+        {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError("")}><X size={15}/></button></div>}
         <div className="project-heading">
           <div><div className="eyebrow">ESPAÇO DO PROJETO</div><h1>{activeProject.name}</h1><p>Criado em {dateLabel(activeProject.created_at)} · Última alteração {timeLabel(activeProject.updated_at)}</p></div>
           <div className="project-heading-actions"><button className="complete-button" onClick={() => void toggleStatus(activeProject)}>{activeProject.status === "completed" ? <Clock3 size={16}/> : <Check size={16}/>} {activeProject.status === "completed" ? "Reabrir projeto" : "Marcar como concluído"}</button></div>
@@ -173,6 +188,6 @@ export default function App() {
         </article>)}</div> : <div className="empty-projects"><div className="empty-icon"><LayoutGrid size={22}/></div><h3>{search ? "Nenhum projeto encontrado" : filter === "completed" ? "Nenhum projeto concluído" : filter === "in_progress" ? "Nenhum projeto em andamento" : "Seu estúdio está pronto"}</h3><p>{search ? "Tente buscar por outro nome." : "Crie seu primeiro projeto para começar a organizar suas produções."}</p>{!search && filter !== "completed" && <button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={16}/> Criar projeto</button>}</div>}
       </section>
     </main>
-    {createOpen && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setCreateOpen(false); }}><form className="create-modal" onSubmit={e => { e.preventDefault(); void createProject(); }}><div className="modal-top"><div className="modal-icon"><Plus size={19}/></div><button type="button" className="icon-button" onClick={() => setCreateOpen(false)}><X size={17}/></button></div><h2>Novo projeto</h2><p>Dê um nome para sua próxima criação. Você poderá organizar as etapas dentro do projeto.</p><label htmlFor="project-name">Nome do projeto</label><input id="project-name" autoFocus value={projectName} onChange={e => setProjectName(e.target.value)} placeholder="Ex.: Microaula sobre phrasal verbs" maxLength={80}/><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setCreateOpen(false)}>Cancelar</button><button type="submit" className="primary-button" disabled={!projectName.trim() || busy}>{busy ? "Criando..." : "Criar projeto"} <ArrowRight size={16}/></button></div></form></div>}
+    {createOpen && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setCreateOpen(false); }}><form className="create-modal" onSubmit={e => { e.preventDefault(); void createProject(); }}><div className="modal-top"><div className="modal-icon"><Plus size={19}/></div><button type="button" className="icon-button" onClick={() => setCreateOpen(false)}><X size={17}/></button></div><h2>Novo projeto</h2><p>Dê um nome para sua próxima criação. Você poderá organizar as etapas dentro do projeto.</p><label htmlFor="project-name">Nome do projeto</label><input id="project-name" autoFocus value={projectName} onChange={e => setProjectName(e.target.value)} placeholder="Ex.: Microaula sobre phrasal verbs" maxLength={80}/><label style={{ marginTop: 16 }}>Tipo de projeto</label><div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 9 }}>{([["ttk_media", "Vídeo vertical (TikTok)", "Timeline 9:16, legendas e exportação de vídeo"], ["original", "Mídia e legendas", "Importar mídia, transcrever e gerar pacote pro iHub"]] as const).map(([value, title, hint]) => <button key={value} type="button" onClick={() => setProjectType(value)} style={{ textAlign: "left", padding: "11px 12px", borderRadius: 8, cursor: "pointer", border: projectType === value ? "1px solid #a98bed" : "1px solid #403a49", background: projectType === value ? "#2c2439" : "#17161b", color: "#e8e2f2" }}><strong style={{ display: "block", fontSize: 12, marginBottom: 4 }}>{title}</strong><span style={{ fontSize: 10, color: "#9792a0", lineHeight: 1.5 }}>{hint}</span></button>)}</div>{error && <div className="error-banner" style={{ margin: "14px 0 0" }}><span>{error}</span></div>}<div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setCreateOpen(false)}>Cancelar</button><button type="submit" className="primary-button" disabled={!projectName.trim() || busy}>{busy ? "Criando..." : "Criar projeto"} <ArrowRight size={16}/></button></div></form></div>}
   </div>;
 }

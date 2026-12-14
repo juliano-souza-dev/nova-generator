@@ -1,3 +1,4 @@
+mod fsutil;
 mod media;
 mod media_tools;
 mod alignment;
@@ -48,7 +49,8 @@ fn read_projects(app: &tauri::AppHandle) -> Result<Vec<Project>, String> {
 fn write_projects(app: &tauri::AppHandle, projects: &[Project]) -> Result<(), String> {
     let path = projects_file(app)?;
     let content = serde_json::to_string_pretty(projects).map_err(|e| e.to_string())?;
-    fs::write(path, content).map_err(|e| format!("Não foi possível salvar os projetos: {e}"))
+    fsutil::atomic_write(&path, content.as_bytes())
+        .map_err(|e| format!("Não foi possível salvar os projetos: {e}"))
 }
 
 fn now() -> String {
@@ -74,8 +76,9 @@ fn now() -> String {
 }
 
 fn new_id() -> String {
-    let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    format!("{:032x}", n)
+    // UUID: o relógio em nanossegundos colide se dois projetos nascerem no
+    // mesmo tick (ou o relógio do sistema for ajustado para trás).
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 #[tauri::command]
@@ -155,7 +158,8 @@ fn save_external_translation_package(path: String, bytes: Vec<u8>) -> Result<(),
     if bytes.is_empty() || bytes.len() > 20 * 1024 * 1024 {
         return Err("O arquivo TXT está vazio ou excede o limite de 20 MB.".into());
     }
-    fs::write(&path, bytes).map_err(|e| format!("Não foi possível gravar o arquivo TXT: {e}"))
+    fsutil::atomic_write(std::path::Path::new(&path), &bytes)
+        .map_err(|e| format!("Não foi possível gravar o arquivo TXT: {e}"))
 }
 
 #[tauri::command]
@@ -166,7 +170,11 @@ fn save_generated_json(path: String, bytes: Vec<u8>) -> Result<(), String> {
     if bytes.is_empty() || bytes.len() > 50 * 1024 * 1024 {
         return Err("O JSON está vazio ou excede o limite de 50 MB.".into());
     }
-    fs::write(&path, bytes).map_err(|e| format!("Não foi possível gravar o JSON: {e}"))
+    // Não grava pacote corrompido em silêncio: valida o JSON antes.
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .map_err(|e| format!("O conteúdo gerado não é um JSON válido: {e}"))?;
+    fsutil::atomic_write(std::path::Path::new(&path), &bytes)
+        .map_err(|e| format!("Não foi possível gravar o JSON: {e}"))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

@@ -293,6 +293,10 @@ export default function SubtitleTimingAdjuster({
         words: cue.words?.map(word => ({ ...word, startMs: word.startMs + shift, endMs: word.endMs + shift })),
       };
     }));
+    // Atualiza a baseline: sem isso, cada clique reaplicava o mesmo delta.
+    baselineCuesRef.current = baseline.map(cue => followingIds.has(cue.id)
+      ? { ...cue, startMs: cue.startMs + delta, endMs: cue.endMs + delta }
+      : cue.id === active.id ? { ...cue, endMs: active.endMs } : cue);
     setMessage(`${followingIds.size} cue(s) seguinte(s) realinhada(s) em ${delta > 0 ? "+" : ""}${delta} ms.`);
   };
 

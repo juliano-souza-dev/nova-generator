@@ -106,7 +106,6 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
   const [saved, setSaved] = useState(false);
   const [timingAdjusterOpen, setTimingAdjusterOpen] = useState(false);
   const [dirty, setDirty] = useState(false);
-  const [transcriptionMode, setTranscriptionMode] = useState<"auto" | "cloud" | "local">("auto");
   const [transcriptionLanguage, setTranscriptionLanguage] = useState("");
   const [transcriptionModel, setTranscriptionModel] = useState("small");
   const [transcribing, setTranscribing] = useState(false);
@@ -456,13 +455,15 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
 
   async function transcribe() {
     if (transcribing || loading) return;
+    if (cues.length > 0 && !window.confirm("Transcrever de novo apaga as legendas, traduções e edições atuais deste vídeo. Continuar?")) return;
     setTranscribing(true); setError(""); setTranscriptionInfo("");
     try {
       const result = await runTrackedTask("transcription", "Transcrever vídeo", () =>
         invoke<TranscriptResult>("nova_transcribe_media", {
-          projectId, assetId: asset.id, mode: transcriptionMode,
+          projectId, assetId: asset.id,
           language: transcriptionLanguage || null, localModel: transcriptionModel
         }));
+      if (!result.cues.length) { setError("A transcrição não encontrou fala neste vídeo. Nada foi alterado."); return; }
       const next = result.cues.map(c => ({ ...c, language: result.language ?? (transcriptionLanguage || null), wordAlignment: null, wordAlignmentHash: null, words: c.words ?? [] }));
       setCues(next);
       setTranslations([]);
@@ -844,7 +845,7 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
         target.isContentEditable
         || ["INPUT", "TEXTAREA", "SELECT", "VIDEO"].includes(target.tagName)
       )) return;
-      if (!cues.length || loading || saving || aligning) return;
+      if (!cues.length || loading || saving || aligning || timingAdjusterOpen) return;
 
       const direction = event.key === "ArrowRight" ? 1 : -1;
       const selectedIndex = cues.findIndex(cue => cue.id === selected);
@@ -879,7 +880,7 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
 
     window.addEventListener("keydown", handleBlockNavigation);
     return () => window.removeEventListener("keydown", handleBlockNavigation);
-  }, [cues, selected, current, loading, saving, aligning]);
+  }, [cues, selected, current, loading, saving, aligning, timingAdjusterOpen]);
 
   const selectedEditorialSuggestion = useMemo(() => {
     if (!chosen || !Array.isArray(editorialResult?.suggestions)) return null;
@@ -1004,12 +1005,12 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
             <div className="media-editor-inspector-section">
               <div className="media-editor-section-title"><strong>Gerar transcrição</strong></div>
               <div className="media-editor-transcription-options">
-                <label>Modo<select value={transcriptionMode} onChange={e => setTranscriptionMode(e.target.value as "auto" | "cloud" | "local")}><option value="auto">Automático (Groq + fallback)</option><option value="cloud">Nuvem (Groq Whisper)</option><option value="local">Local (Faster-Whisper)</option></select></label>
+                <label>Modo<span className="media-editor-inspector-note">Local (Faster-Whisper)</span></label>
                 <label>Idioma<select value={transcriptionLanguage} onChange={e => setTranscriptionLanguage(e.target.value)}><option value="">Detectar automaticamente</option><option value="pt">Português</option><option value="en">Inglês</option><option value="es">Espanhol</option><option value="fr">Francês</option><option value="de">Alemão</option><option value="it">Italiano</option></select></label>
-                {(transcriptionMode === "local" || transcriptionMode === "auto") && <label>Modelo local<select value={transcriptionModel} onChange={e => setTranscriptionModel(e.target.value)}><option value="tiny">Tiny · mais rápido</option><option value="base">Base</option><option value="small">Small · equilibrado</option><option value="medium">Medium</option><option value="large-v3">Large v3 · mais preciso</option></select></label>}
+                <label>Modelo local<select value={transcriptionModel} onChange={e => setTranscriptionModel(e.target.value)}><option value="tiny">Tiny · mais rápido</option><option value="base">Base</option><option value="small">Small · equilibrado</option><option value="medium">Medium</option><option value="large-v3">Large v3 · mais preciso</option></select></label>
               </div>
-              {(transcriptionMode === "local" || transcriptionMode === "auto") && <div className="media-editor-asr-status"><span>{localAsrChecking ? "Verificando mecanismo local..." : localAsrReady ? "Faster-Whisper instalado" : "Faster-Whisper não instalado"}</span>{!localAsrChecking && !localAsrReady && <button onClick={() => void installLocalAsr()} disabled={installingAsr}>{installingAsr ? "Instalando..." : "Instalar suporte local"}</button>}</div>}
-              <button className="primary-button media-editor-transcribe-button" onClick={() => void transcribe()} disabled={loading || transcribing || (transcriptionMode === "local" && !localAsrReady)}><Captions size={15}/>{transcribing ? "Transcrevendo..." : "Iniciar transcrição"}</button>
+              <div className="media-editor-asr-status"><span>{localAsrChecking ? "Verificando mecanismo local..." : localAsrReady ? "Faster-Whisper instalado" : "Faster-Whisper não instalado"}</span>{!localAsrChecking && !localAsrReady && <button onClick={() => void installLocalAsr()} disabled={installingAsr}>{installingAsr ? "Instalando..." : "Instalar suporte local"}</button>}</div>
+              <button className="primary-button media-editor-transcribe-button" onClick={() => void transcribe()} disabled={loading || transcribing || !localAsrReady}><Captions size={15}/>{transcribing ? "Transcrevendo..." : "Iniciar transcrição"}</button>
               {transcriptionInfo && <p className="media-editor-transcription-info">{transcriptionInfo}</p>}
             </div>
           </div>}
@@ -1021,7 +1022,6 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
               <div className="media-editor-inspector-note" style={{ marginTop: 6 }}>
                 <strong>Modelos por etapa</strong><br/>
                 Tradução + marcações de palavras e expressões: <code>{groqChatModel}</code><br/>
-                Transcrição na nuvem: <code>whisper-large-v3-turbo</code> (Groq Whisper)<br/>
                 Transcrição local: <code>Faster-Whisper {transcriptionModel}</code><br/>
                 Alinhamento palavra por palavra: <code>WhisperX</code> (runtime local do Nova Generator)<br/>
               </div>

@@ -158,6 +158,7 @@ impl YoutubeCache {
                 "--output",
             ])
             .arg(output_template.to_string_lossy().to_string())
+            .arg("--")
             .arg(&info.url)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

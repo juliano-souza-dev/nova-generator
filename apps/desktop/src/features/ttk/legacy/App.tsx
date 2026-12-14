@@ -21,6 +21,7 @@ export default function App({ embeddedProjectId, onBack }: { embeddedProjectId: 
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
   const [activeProject,setActiveProject] = useState<Project|null>(null);
+  const [opening,setOpening] = useState(true);
   const [view,setView] = useState<"workspace"|"project">("project");
   const [assets,setAssets] = useState<MediaAsset[]>([]);
   const [mediaModal,setMediaModal] = useState(false);
@@ -60,6 +61,7 @@ export default function App({ embeddedProjectId, onBack }: { embeddedProjectId: 
         setAssets(projectAssets);
         setView("project");
       } catch(e){ if(!cancelled) setError(String(e)); }
+      finally { if(!cancelled) setOpening(false); }
     }
     void openEmbeddedProject();
     return ()=>{cancelled=true;};
@@ -181,11 +183,11 @@ export default function App({ embeddedProjectId, onBack }: { embeddedProjectId: 
       <button className={"nav "+(view==="workspace"?"":"active")} onClick={returnToWorkspace}><Film size={17}/> Meus projetos</button></>}
       <div className="side-rule"/>
       <label className="side-label">COMECE POR AQUI</label>
-      <div className="tip-card"><div className="tip-icon"><GraduationCap size={19}/></div><b>Conteúdo que ensina</b><p>Crie vídeos com cenas, narração e legendas sincronizadas.</p><button onClick={()=>setCreating(true)}>Criar projeto <ArrowUpRight size={14}/></button></div>
+      <div className="tip-card"><div className="tip-icon"><GraduationCap size={19}/></div><b>Conteúdo que ensina</b><p>Crie vídeos com cenas, narração e legendas sincronizadas.</p><span style={{fontSize:11,opacity:.75}}>Crie projetos novos pela tela inicial do Nova.</span></div>
       <div className="profile"><div className="avatar">J</div><div><b>Seu estúdio</b><small>Ambiente local</small></div><Settings2 size={17}/></div>
     </aside>
     <section className="main">
-      <header className="topbar"><div className="topbar-location">{embeddedProjectId ? <button className="secondary-action back-to-projects ttk-home-back" onClick={onBack} title="Voltar para a página inicial do Nova Generator" aria-label="Voltar para a página inicial do Nova Generator"><ArrowLeft size={17}/></button> : <>{view==="project"&&<button className="secondary-action back-to-projects" onClick={returnToWorkspace} title="Voltar para a página de projetos"><ArrowLeft size={15}/> Projetos</button>}<span>Workspace</span> <span>/</span> <b>{view==="project"&&activeProject?activeProject.name:"Visão geral"}</b></>}</div><div className="top-right"><button className="secondary-action" disabled={busy} onClick={()=>sceneSpecProjectInput.current?.click()} title="Criar um projeto novo a partir de um Scene Spec JSON"><FileJson size={14}/> Criar via JSON</button><input ref={sceneSpecProjectInput} type="file" accept=".json,application/json" style={{display:"none"}} onChange={event=>void importSceneSpecProject(event)}/><small><i/> Salvamento automático ativo</small>{view==="project"&&<><button className="secondary-action" disabled title="Histórico de desfazer ainda não disponível"><Undo2 size={15}/> Desfazer</button><button className="secondary-action" disabled title="Histórico de refazer ainda não disponível"><Redo2 size={15}/> Refazer</button></>}</div></header>
+      <header className="topbar"><div className="topbar-location">{embeddedProjectId ? <button className="secondary-action back-to-projects ttk-home-back" onClick={onBack} title="Voltar para a página inicial do Nova Generator" aria-label="Voltar para a página inicial do Nova Generator"><ArrowLeft size={17}/></button> : <>{view==="project"&&<button className="secondary-action back-to-projects" onClick={returnToWorkspace} title="Voltar para a página de projetos"><ArrowLeft size={15}/> Projetos</button>}<span>Workspace</span> <span>/</span> <b>{view==="project"&&activeProject?activeProject.name:"Visão geral"}</b></>}</div><div className="top-right"><input ref={sceneSpecProjectInput} type="file" accept=".json,application/json" style={{display:"none"}} onChange={event=>void importSceneSpecProject(event)}/><small><i/> Salvamento automático ativo</small>{view==="project"&&<><button className="secondary-action" disabled title="Histórico de desfazer ainda não disponível"><Undo2 size={15}/> Desfazer</button><button className="secondary-action" disabled title="Histórico de refazer ainda não disponível"><Redo2 size={15}/> Refazer</button></>}</div></header>
       <div className={"content " + (view === "project" ? "project-content" : "")}>
         {view==="workspace" ? <>
         <section className="hero"><div><label className="eyebrow"><Sparkles size={13}/> SEU PRÓXIMO VÍDEO COMEÇA AQUI</label><h1>Boas ideias merecem<br/><em>uma boa edição.</em></h1><p>Seu espaço para transformar ideias em vídeos que prendem a atenção.</p></div><div className="hero-visual"><div className="preview-art"><div className="rec">REC <i/></div><div className="play"><Play size={22} fill="currentColor"/></div><strong>IDEIA <span>EM MOVIMENTO.</span></strong><div className="scrub">00:18 <div><i/><i/><i/><i/><i/></div> 00:55</div></div><div className="float-tag"><Sparkles size={13}/> MAKE IT MATTER</div></div></section>
@@ -200,7 +202,7 @@ export default function App({ embeddedProjectId, onBack }: { embeddedProjectId: 
         {error&&!mediaModal&&<div className="error editor-error">{error}</div>}
         {notice&&<div className="notice"><CheckCircle2 size={15}/>{notice}</div>}
         <EditorWorkspace projectId={activeProject.id} assets={assets} onAddMedia={()=>{setMediaTab("local");setMediaModal(true);}} onStartTranscription={openTranscriptionForClip} transcription={{transcriptionAssetId,setTranscriptionAssetId,transcriptionContext,setTranscriptionContext,transcriptionMessage,setTranscriptionMessage,transcriptionLanguage,setTranscriptionLanguage,transcriptionModel,setTranscriptionModel,transcriptionBusy,transcriptionProgress,setTranscriptionProgress,transcribeSelectedMedia,transcriptionResult,transcriptionTranslations,alignmentBusy,externalPackageBusy,externalSourceHash,transcriptionInserted,openTranscriptionForClip,loadExistingTranscript,alignTranscriptionWords,downloadExternalPackage,importExternalTranslation,insertTranscription,updateTranscriptionCue}}/>
-        </> : null}
+        </> : <div className="empty"><b>{opening ? "Abrindo projeto..." : "Não foi possível abrir este projeto"}</b>{!opening && <><p>{error || "O projeto pode ter sido removido ou estar corrompido."}</p><button className="primary" onClick={onBack}><ArrowLeft size={15}/> Voltar aos projetos</button></>}</div>}
         <footer>FRAME LAB · FEITO PARA IDEIAS EM MOVIMENTO <span>EARLY ACCESS · 0.2.0</span></footer>
       </div>
     </section>

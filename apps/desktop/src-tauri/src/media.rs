@@ -40,10 +40,8 @@ fn read_assets(dir: &Path) -> Result<Vec<MediaAsset>, String> {
     serde_json::from_str(&raw).map_err(|e| format!("Biblioteca de mídia inválida: {e}"))
 }
 fn save_assets(dir: &Path, items: &[MediaAsset]) -> Result<(), String> {
-    let target = dir.join("media.json"); let temp = dir.join("media.json.tmp");
-    fs::write(&temp, serde_json::to_vec_pretty(items).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    if target.exists() { fs::remove_file(&target).map_err(|e| e.to_string())?; }
-    fs::rename(temp, target).map_err(|e| e.to_string())
+    crate::fsutil::atomic_write(&dir.join("media.json"),
+        &serde_json::to_vec_pretty(items).map_err(|e| e.to_string())?)
 }
 fn append_assets(dir: &Path, added: &[MediaAsset]) -> Result<(), String> {
     let mut all = read_assets(dir)?;
@@ -98,9 +96,31 @@ fn run_ytdlp(s: &NovaMediaResources, args: &[String]) -> Result<std::process::Ou
     }
     cmd.output().map_err(|e| format!("Não foi possível iniciar o yt-dlp: {e}"))
 }
+/// Aceita só URLs http(s) de hosts do YouTube. Sem isso, um texto colado
+/// começando com "-" seria interpretado pelo yt-dlp como opção de linha de
+/// comando (ex.: --exec, --batch-file, --cookies-from-browser).
+fn validate_youtube_url(raw: &str) -> Result<String, String> {
+    let url = raw.trim();
+    if url.is_empty() { return Err("Cole um link do YouTube.".into()); }
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))
+        .ok_or("Cole um link válido do YouTube (começando com https://).")?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("")
+        .rsplit('@').next().unwrap_or("")
+        .split(':').next().unwrap_or("")
+        .to_ascii_lowercase();
+    const HOSTS: [&str; 8] = [
+        "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
+        "youtube-nocookie.com", "www.youtube-nocookie.com", "youtu.be", "www.youtu.be",
+    ];
+    if !HOSTS.contains(&host.as_str()) {
+        return Err("Esse link não é do YouTube. Cole um link de youtube.com ou youtu.be.".into());
+    }
+    Ok(url.to_string())
+}
+
 fn inspect(s: &NovaMediaResources, raw: &str) -> Result<YoutubeInspection, String> {
-    if raw.trim().is_empty() { return Err("Cole um link do YouTube.".into()); }
-    let out = run_ytdlp(s, &vec!["--dump-single-json".into(), "--skip-download".into(), "--no-playlist".into(), "--no-warnings".into(), "--socket-timeout".into(), "20".into(), raw.trim().into()])?;
+    let url = validate_youtube_url(raw)?;
+    let out = run_ytdlp(s, &vec!["--dump-single-json".into(), "--skip-download".into(), "--no-playlist".into(), "--no-warnings".into(), "--socket-timeout".into(), "20".into(), "--".into(), url])?;
     if !out.status.success() { return Err(format!("Não foi possível consultar o vídeo: {}", String::from_utf8_lossy(&out.stderr).trim())); }
     let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("Metadados do YouTube inválidos: {e}"))?;
     let id = v.get("id").and_then(Value::as_str).ok_or("O YouTube não informou o ID do vídeo.")?.to_string();
@@ -148,11 +168,12 @@ pub async fn nova_prepare_youtube_cache(app: AppHandle, project_id: String, url:
             send("running", 8.0, "Baixando o vídeo original...");
             let height = max_height.unwrap_or(1080);
             if height != 0 && !(144..=2160).contains(&height) { return Err("Qualidade selecionada inválida.".into()); }
-            let selector = if height == 0 { "bv*+ba/b".to_string() } else { format!("bv*[height<={height}]+ba/b[height<={height}]") };
+            // Prefere H.264: VP9/AV1 remuxado em MP4 não reproduz no preview (WebView2) nem no TikTok.
+            let selector = if height == 0 { "bv*[vcodec^=avc1]+ba/bv*+ba/b".to_string() } else { format!("bv*[vcodec^=avc1][height<={height}]+ba/bv*[height<={height}]+ba/b[height<={height}]") };
             let template = s.media.join(format!(".{}.download.%(ext)s", info.video_id));
             let out = run_ytdlp(&s, &vec!["--no-warnings".into(), "--no-playlist".into(), "--format".into(), selector,
                 "--merge-output-format".into(), "mp4".into(), "--remux-video".into(), "mp4".into(),
-                "--output".into(), template.to_string_lossy().into_owned(), info.url.clone()])?;
+                "--output".into(), template.to_string_lossy().into_owned(), "--".into(), info.url.clone()])?;
             if !out.status.success() { return Err(format!("Falha no download: {}", String::from_utf8_lossy(&out.stderr).trim())); }
             let downloaded = fs::read_dir(&s.media).map_err(|e| e.to_string())?.filter_map(Result::ok).map(|e| e.path()).find(|p| {
                 p.file_name().and_then(|v| v.to_str()).is_some_and(|n| n.starts_with(&format!(".{}.download.", info.video_id))) &&
@@ -164,10 +185,8 @@ pub async fn nova_prepare_youtube_cache(app: AppHandle, project_id: String, url:
         let now = now_ms();
         let entry = YoutubeCacheEntry { video_id: info.video_id, title: info.title, duration_ms: info.duration_ms,
             file_path: video.to_string_lossy().into_owned(), updated_at: now, expires_at: now.saturating_add(TTL_MS), reused };
-        let temp = manifest.with_extension("json.tmp");
-        fs::write(&temp, serde_json::to_vec_pretty(&entry).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        if manifest.exists() { fs::remove_file(&manifest).map_err(|e| e.to_string())?; }
-        fs::rename(temp, manifest).map_err(|e| e.to_string())?;
+        crate::fsutil::atomic_write(&manifest,
+            &serde_json::to_vec_pretty(&entry).map_err(|e| e.to_string())?)?;
         send("completed", 100.0, if reused { "Vídeo original reutilizado na biblioteca local." } else { "Download concluído. Selecione o trecho." });
         Ok(entry)
     }).await.map_err(|e| format!("O download foi interrompido: {e}"))?
@@ -179,7 +198,10 @@ pub fn list_project_media(app: AppHandle, project_id: String) -> Result<Vec<Medi
 #[tauri::command]
 pub fn nova_import_media_files(app: AppHandle, project_id: String, paths: Vec<String>) -> Result<Vec<MediaAsset>, String> {
     if paths.len() > 100 { return Err("Importe até 100 arquivos por vez.".into()); }
-    let root = project_dir(&app, &project_id)?; let mut created = Vec::new(); let mut assets = Vec::new();
+    let root = project_dir(&app, &project_id)?; let mut created: Vec<PathBuf> = Vec::new(); let mut assets = Vec::new();
+    // Qualquer falha no meio da importação remove os arquivos já copiados:
+    // sem isso, cada erro deixava órfãos invisíveis ocupando disco.
+    let import_result = (|| -> Result<(), String> {
     for raw in paths {
         let src = PathBuf::from(&raw).canonicalize().map_err(|e| format!("Não foi possível acessar {raw}: {e}"))?;
         if !src.is_file() { return Err("Um item selecionado não é arquivo.".into()); }
@@ -198,7 +220,9 @@ pub fn nova_import_media_files(app: AppHandle, project_id: String, paths: Vec<St
             source: "local".into(), source_url: None, source_video_id: None, source_start_ms: None, source_end_ms: None,
             duration_ms: None, created_at: now_ms() });
     }
-    if let Err(e) = append_assets(&root, &assets) { for p in created { let _ = fs::remove_file(p); } return Err(e); }
+    append_assets(&root, &assets)
+    })();
+    if let Err(e) = import_result { for p in created { let _ = fs::remove_file(p); } return Err(e); }
     Ok(assets)
 }
 
@@ -223,7 +247,7 @@ pub async fn nova_trim_youtube_cache(app: AppHandle, project_id: String, video_i
         let result = crate::process::hidden_command(&ffmpeg).args(["-y","-hide_banner","-loglevel","error","-ss"])
             .arg(format!("{:.3}", start_ms as f64 / 1000.0)).arg("-i").arg(&canonical_source)
             .arg("-t").arg(format!("{:.3}", (end_ms-start_ms) as f64 / 1000.0))
-            .args(["-map","0:v:0","-map","0:a?","-c:v","libx264","-preset","veryfast","-crf","20","-c:a","aac","-b:a","192k","-movflags","+faststart"])
+            .args(["-map","0:v:0","-map","0:a?","-c:v","libx264","-preset","veryfast","-crf","20","-pix_fmt","yuv420p","-c:a","aac","-b:a","192k","-movflags","+faststart"])
             .arg(&output).output().map_err(|e| format!("Não foi possível iniciar FFmpeg: {e}"))?;
         if !result.status.success() { let _ = fs::remove_file(&output); return Err(format!("Falha ao criar trecho: {}", String::from_utf8_lossy(&result.stderr).trim())); }
         let size = fs::metadata(&output).map_err(|e| e.to_string())?.len();
@@ -306,11 +330,8 @@ pub fn save_project_subtitles(app: AppHandle, project_id: String, asset_id: Stri
         if cue.start_ms < previous_start { return Err("As legendas precisam estar ordenadas pelo início.".into()); }
         previous_start = cue.start_ms;
     }
-    let temp = path.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(&cues).map_err(|e| e.to_string())?;
-    fs::write(&temp, bytes).map_err(|e| e.to_string())?;
-    if path.exists() { fs::remove_file(&path).map_err(|e| e.to_string())?; }
-    fs::rename(temp, path).map_err(|e| e.to_string())
+    crate::fsutil::atomic_write(&path, &bytes)
 }
 
 

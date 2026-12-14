@@ -156,8 +156,8 @@ pub async fn export_timeline(
     tauri::async_runtime::spawn_blocking(move || {
         use std::{io::{BufRead, BufReader, Read}, path::PathBuf, process::Stdio, thread};
 
-        if request.clips.is_empty() {
-            return Err("Adicione pelo menos uma mídia à timeline antes de exportar.".to_string());
+        if request.clips.is_empty() && request.motion.is_empty() {
+            return Err("Adicione narração, mídia ou textos à timeline antes de exportar.".to_string());
         }
         let destination = PathBuf::from(&request.destination);
         if destination.extension().and_then(|value| value.to_str()).map(|value| !value.eq_ignore_ascii_case("mp4")).unwrap_or(true) {
@@ -206,9 +206,8 @@ pub async fn export_timeline(
             }
         }
 
-        if visual_inputs.is_empty() {
-            return Err("A timeline precisa conter pelo menos um vídeo ou uma imagem.".into());
-        }
+        // Sem vídeo/imagem (micro-aula só com narração + textos/legendas):
+        // o fundo sólido 1080x1920 já é a base do grafo, então exporta igual.
         let (ffmpeg_path, _) = resolve_ffmpeg_executable(&runtime_app)?;
         let mut video_audio_inputs: Vec<(usize, &ExportClip)> = Vec::new();
         for (input_index, clip) in &visual_inputs {

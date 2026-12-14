@@ -23,7 +23,7 @@ export default function MediaWorkspace({projectId,projectName,onProjectUpdated}:
  const durationSeconds=(cache?.durationMs??info?.durationMs??0)/1000;
  const refresh=useCallback(async()=>{try{setAssets(await invoke<Asset[]>("list_project_media",{projectId}));}catch(e){setError(String(e));}},[projectId]);
  useEffect(()=>{void refresh();},[refresh]);
- useEffect(()=>{let stop:(()=>void)|undefined;listen<Progress>("media-task-progress",e=>{if(e.payload.projectId===projectId)setProgress(e.payload);}).then(fn=>stop=fn);return()=>stop?.();},[projectId]);
+ useEffect(()=>{let stop:(()=>void)|undefined;let disposed=false;listen<Progress>("media-task-progress",e=>{if(e.payload.projectId===projectId)setProgress(e.payload);}).then(fn=>{if(disposed)fn();else stop=fn;}).catch(()=>{});return()=>{disposed=true;stop?.();};},[projectId]);
  async function exportMediaPackage(){
   if(exporting||busy)return;
   setExporting(true);setError("");
@@ -89,8 +89,10 @@ export default function MediaWorkspace({projectId,projectName,onProjectUpdated}:
   finally{setExporting(false);}
  }
  async function importLocal(){
-  setError(""); const selected=await open({multiple:true,directory:false,title:"Importar mídias",filters:[{name:"Mídias",extensions:["mp4","mov","mkv","webm","mp3","wav","m4a","aac","ogg","flac","jpg","jpeg","png","webp","gif"]}]});
-  if(!selected)return;setBusy(true);try{const paths=Array.isArray(selected)?selected:[selected];const result=await runTrackedTask("import","Importar mídias",()=>invoke<Asset[]>("nova_import_media_files",{projectId,paths}));setAssets(v=>[...result,...v]);setNotice(result.length+" mídia(s) importada(s).");}catch(e){setError(String(e));}finally{setBusy(false);}
+  if(busy)return; setBusy(true); setError("");
+  try{
+  const selected=await open({multiple:true,directory:false,title:"Importar mídias",filters:[{name:"Mídias",extensions:["mp4","mov","mkv","webm","mp3","wav","m4a","aac","ogg","flac","jpg","jpeg","png","webp","gif"]}]});
+  if(!selected)return;const paths=Array.isArray(selected)?selected:[selected];const result=await runTrackedTask("import","Importar mídias",()=>invoke<Asset[]>("nova_import_media_files",{projectId,paths}));setAssets(v=>[...result,...v]);setNotice(result.length+" mídia(s) importada(s).");}catch(e){setError(String(e));}finally{setBusy(false);}
  }
  async function inspectYoutube(){if(!url.trim()||busy)return;setBusy(true);setError("");setInfo(null);setCache(null);setPreviewUrl("");try{const v=await runTrackedTask("download","Consultar vídeo do YouTube",()=>invoke<Inspection>("nova_inspect_youtube",{url}));setInfo(v);setQuality(v.qualities.find(h=>h<=1080)??v.qualities[0]??0);}catch(e){setError(String(e));}finally{setBusy(false);}}
  async function download(){
@@ -119,7 +121,7 @@ export default function MediaWorkspace({projectId,projectName,onProjectUpdated}:
   {notice&&<div className="media-feedback success"><CheckCircle2 size={15}/>{notice}<button onClick={()=>setNotice("")}><X size={14}/></button></div>}
   <div className="media-youtube-panel">
    <div className="media-panel-title"><span className="media-icon"><Video size={17}/></span><div><strong>Importar do YouTube</strong><small>O vídeo original fica na biblioteca de mídia do Nova Generator.</small></div></div>
-   <div className="youtube-url-row"><input value={url} onChange={e=>setUrl(e.target.value)} onKeyDown={e=>{if(e.key==="Enter")void inspectYoutube();}} placeholder="Cole o link do YouTube"/><button className="secondary-button" disabled={!url.trim()||busy} onClick={()=>void inspectYoutube()}>Consultar vídeo</button></div>
+   <div className="youtube-url-row"><input value={url} onChange={e=>{setUrl(e.target.value);setInfo(null);setCache(null);}} onKeyDown={e=>{if(e.key==="Enter")void inspectYoutube();}} placeholder="Cole o link do YouTube"/><button className="secondary-button" disabled={!url.trim()||busy} onClick={()=>void inspectYoutube()}>Consultar vídeo</button></div>
    {info&&!cache&&<div className="youtube-inspection">{info.thumbnail&&<img src={info.thumbnail} alt=""/>}<div className="youtube-info"><strong>{info.title}</strong><span>{info.channel??"Canal"} · {time(info.durationMs)}</span></div><label>Qualidade <select value={quality} onChange={e=>setQuality(Number(e.target.value))}><option value={0}>Melhor disponível</option>{info.qualities.map(h=><option key={h} value={h}>{h}p</option>)}</select></label><button className="primary-button" disabled={busy} onClick={()=>void download()}><Video size={15}/> Baixar / reutilizar</button></div>}
    {cache&&!trimOpen&&<div className="trim-ready"><div><strong>{cache.title}</strong><small>Vídeo original disponível para recorte · {time(cache.durationMs)}</small></div><button className="primary-button" onClick={()=>setTrimOpen(true)}><Scissors size={15}/> Abrir recorte</button></div>}
    {progress?.status==="running"&&<div className="media-progress"><div><LoaderCircle className="spin" size={14}/><span>{progress.message}</span><b>Em andamento</b></div><i><span style={{width:progress.percent+"%"}}/></i></div>}

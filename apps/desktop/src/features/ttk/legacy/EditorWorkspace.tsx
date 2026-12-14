@@ -230,6 +230,12 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
   const [exportMessage, setExportMessage] = useState("");
+  const storageBrokenRef = useRef(false);
+  function safeStore(key: string, value: string) {
+    if (storageBrokenRef.current) return;
+    try { window.localStorage.setItem(key, value); }
+    catch { setExportMessage("Não foi possível salvar automaticamente (armazenamento local cheio). Exporte o vídeo/JSON para não perder o trabalho."); }
+  }
   const [playing, setPlaying] = useState(false);
   const [playheadMs, setPlayheadMs] = useState(0);
   const [timelineInsertAtMs, setTimelineInsertAtMs] = useState<number | null>(null);
@@ -301,14 +307,20 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
         if (typeof session.selectedId === "string") setSelectedId(session.selectedId);
         if (typeof session.selectedMotionId === "string") setSelectedMotionId(session.selectedMotionId);
       }
-    } catch { setClips([]); }
+    } catch {
+      // Dado salvo corrompido: não sobrescrever com vazio — preservar o
+      // original no storage para recuperação manual e avisar.
+      storageBrokenRef.current = true;
+      setClips([]);
+      setExportMessage("Os dados salvos deste projeto estão corrompidos e não foram carregados. O salvamento automático foi pausado para não apagar o original.");
+    }
     finally { setLoadedStorageKey(storageKey); }
   }, [storageKey, groupKey]);
 
   useEffect(() => {
     if (loadedStorageKey === storageKey) {
-      window.localStorage.setItem(storageKey, JSON.stringify(clips));
-      window.localStorage.setItem(groupKey, JSON.stringify(groups));
+      safeStore(storageKey, JSON.stringify(clips));
+      safeStore(groupKey, JSON.stringify(groups));
     }
   }, [storageKey, groupKey, clips, groups, loadedStorageKey]);
   useEffect(() => {
@@ -346,28 +358,30 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
       setMotionOrder(Array.isArray(savedOrder) ? savedOrder.filter((id: unknown) => typeof id === "string") : normalized.map(item => item.id));
       if (migrateLegacy) window.localStorage.removeItem(motionKey);
     } catch {
+      storageBrokenRef.current = true;
       setTextLayers([]);
       setCaptions([]);
       setMotionOrder([]);
+      setExportMessage("As legendas/textos salvos estão corrompidos e não foram carregados. O salvamento automático foi pausado para não apagar o original.");
     } finally {
       setLoadedMotionKey(motionKey);
     }
   }, [motionKey, textLayersKey, captionsKey, motionOrderKey]);
   useEffect(() => {
     if (loadedMotionKey !== motionKey || loadedStorageKey !== storageKey) return;
-    window.localStorage.setItem(textLayersKey, JSON.stringify(textLayers));
-    window.localStorage.setItem(captionsKey, JSON.stringify(captions));
-    window.localStorage.setItem(motionOrderKey, JSON.stringify(motionOrder));
+    safeStore(textLayersKey, JSON.stringify(textLayers));
+    safeStore(captionsKey, JSON.stringify(captions));
+    safeStore(motionOrderKey, JSON.stringify(motionOrder));
   }, [motionKey, textLayersKey, captionsKey, motionOrderKey, textLayers, captions, motionOrder, loadedMotionKey, loadedStorageKey, storageKey]);
   useEffect(()=>{try{const raw=localStorage.getItem(overlayKey);const parsed=raw?JSON.parse(raw):[];setImageOverlays(Array.isArray(parsed)?parsed:[]);}catch{setImageOverlays([]);}},[overlayKey]);
-  useEffect(()=>{if(loadedStorageKey===storageKey)localStorage.setItem(overlayKey,JSON.stringify(imageOverlays));},[overlayKey,imageOverlays,loadedStorageKey,storageKey]);
+  useEffect(()=>{if(loadedStorageKey===storageKey)safeStore(overlayKey,JSON.stringify(imageOverlays));},[overlayKey,imageOverlays,loadedStorageKey,storageKey]);
   const lastSessionSaveAt = useRef(0);
   useEffect(() => {
     if (loadedStorageKey !== storageKey) return;
     const now = Date.now();
     if (playing && now - lastSessionSaveAt.current < 1000) return;
     const session = { playheadMs, timelineZoom, activeTool, selectedId, selectedMotionId, savedAt: now };
-    window.localStorage.setItem(sessionKey, JSON.stringify(session));
+    safeStore(sessionKey, JSON.stringify(session));
     lastSessionSaveAt.current = now;
   }, [sessionKey, storageKey, loadedStorageKey, playheadMs, timelineZoom, activeTool, selectedId, selectedMotionId, playing]);
 
@@ -379,7 +393,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
   useEffect(() => {
     let cancelled = false;
     async function loadUrls() {
-      const missing = assets.filter(asset => !mediaUrls[asset.id]);
+      const missing = assets.filter(asset => mediaUrls[asset.id] === undefined);
       if (!missing.length) return;
       const entries = await Promise.all(missing.map(async asset => {
         try { return [asset.id, convertFileSrc(await desktopApi.getAssetPath(projectId, asset.id))] as const; }
@@ -389,7 +403,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
     }
     void loadUrls();
     return () => { cancelled = true; };
-  }, [assets, projectId, mediaUrls]);
+  }, [assets, projectId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const timelineContentEndMs = Math.max(clips.reduce((max, clip) => Math.max(max, clipEnd(clip)), 0), motion.reduce((max, item) => Math.max(max, item.endMs), 0), imageOverlays.filter(item=>item.id!==selectedOverlayId).reduce((max,item)=>Math.max(max,item.endMs),0));
   const totalDuration = Math.max(timelineContentEndMs, imageOverlays.reduce((max,item)=>Math.max(max,item.endMs),0));
@@ -674,6 +688,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
       });
       await desktopApi.exportTimeline(payload);
       setExportProgress(100);
+      setExportMessage("Vídeo exportado: " + destination);
     } catch (error) {
       setExportMessage("Não foi possível exportar: " + String(error));
     } finally {
@@ -1311,7 +1326,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
       <div className="preview-stage"><div className="preview-media-frame" ref={previewFrameRef}>
         {!previewAsset ? <div className="preview-placeholder"><Play size={27}/><span>Seu vídeo aparecerá aqui</span><small>Adicione uma mídia à timeline para visualizar</small></div> :
           !previewUrl ? <div className="preview-placeholder"><span>Não foi possível carregar esta mídia.</span><small>{loadError || "Verifique se o arquivo continua na pasta do projeto."}</small></div> :
-          previewAsset.kind === "video" ? <video key={previewAsset.id} ref={videoRef} src={previewUrl} muted={!!previewClip?.muted} controls={!playing} style={{ opacity: previewOpacity, transition: "opacity 40ms linear" }} onLoadedMetadata={event => { const clip = activeVisualClip?.assetId === previewAsset.id ? activeVisualClip : visualClips.find(item => item.assetId === previewAsset.id && playheadMs >= item.timelineStartMs && playheadMs < clipEnd(item)); if (clip) { const target = Math.max(0, (clip.sourceStartMs + playheadMs - clip.timelineStartMs) / 1000); if (Math.abs(event.currentTarget.currentTime - target) > 0.04) event.currentTarget.currentTime = target; } }} onError={() => setLoadError("Formato não suportado pelo preview do sistema.")}/> :
+          previewAsset.kind === "video" ? <video key={previewAsset.id} ref={videoRef} src={previewUrl} muted={!!previewClip?.muted} controls={!playing} style={{ opacity: previewOpacity, transition: "opacity 40ms linear" }} onLoadedMetadata={event => { const measuredMs = Math.round(event.currentTarget.duration * 1000); if (Number.isFinite(measuredMs) && measuredMs > 0) { setMediaDurations(current => current[previewAsset.id] === measuredMs ? current : { ...current, [previewAsset.id]: measuredMs }); setClips(current => current.map(item => { if (item.assetId !== previewAsset.id) return item; const expand = item.sourceDurationMs == null && item.sourceEndMs === 30000; return { ...item, sourceDurationMs: measuredMs, sourceEndMs: expand ? measuredMs : Math.min(item.sourceEndMs, measuredMs) }; })); } const clip = activeVisualClip?.assetId === previewAsset.id ? activeVisualClip : visualClips.find(item => item.assetId === previewAsset.id && playheadMs >= item.timelineStartMs && playheadMs < clipEnd(item)); if (clip) { const target = Math.max(0, (clip.sourceStartMs + playheadMs - clip.timelineStartMs) / 1000); if (Math.abs(event.currentTarget.currentTime - target) > 0.04) event.currentTarget.currentTime = target; } }} onError={() => setLoadError("Formato não suportado pelo preview do sistema.")}/> :
           previewAsset.kind === "audio" ? <div className="audio-preview"><AudioLines size={48}/><b>{previewAsset.name}</b><span>Áudio na timeline</span></div> :
           <img src={previewUrl} alt={previewAsset.name} style={{ opacity: previewOpacity, transform: cameraTransform, transition: "opacity 40ms linear" }}/>} {transitionWhiteOpacity > 0 && <div className="transition-preview-white" style={{opacity:transitionWhiteOpacity}}/>}
         {activeOverlays.map(item=>{const url=mediaUrls[item.assetId];if(!url)return null;const entrance=imageOverlayEntranceState(item,playheadMs);return <div key={item.id} className={"image-overlay-preview"+(selectedOverlayId===item.id?" selected":"")} style={{left:item.x+"%",top:item.y+"%",width:item.width*previewScale,height:item.height*previewScale,transform:entrance.transform,opacity:entrance.opacity}} onPointerDown={event=>overlayPointerDown(event,item,(event.target as HTMLElement).closest(".image-overlay-handle")?"resize":"move")} onPointerMove={overlayPointerMove} onPointerUp={overlayPointerUp} onPointerCancel={overlayPointerUp} onClick={event=>{event.stopPropagation();setSelectedOverlayId(item.id);setSelectedMotionId(null);setSelectedId(null);}}><img src={url} alt="Imagem sobreposta" draggable={false}/>{selectedOverlayId===item.id&&<span className="image-overlay-handle"/>}</div>;})}
@@ -1340,7 +1355,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
         <button className="transport-button" title="Voltar ao início" onClick={() => { stopPlayback(); seekTo(0); }}><SkipBack size={15}/></button>
         <button className="transport-play" onClick={togglePlayback} disabled={!clips.length}>{playing ? <Pause size={17}/> : <Play size={17} fill="currentColor"/>}{playing ? "Pausar" : "Reproduzir"}</button>
         <button className="transport-button" title="Avançar 5 segundos" onClick={() => seekTo(playheadMs + 5000)}><SkipForward size={15}/></button>
-        <span className="transport-time">{timeLabel(playheadMs)} / {timeLabel(totalDuration)}</span><button className="secondary-action" onClick={exportIHubSuperJson} disabled={!captions.length} title="Exportar legendas, tempos e grupos semânticos para o iHubEnglish"><FileJson size={14}/> Super JSON</button><button className="primary export-inline" onClick={() => void exportVideo()} disabled={exporting || !visualClips.length}>{exporting ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {exporting ? "Exportando..." : "Exportar MP4"}</button>
+        <span className="transport-time">{timeLabel(playheadMs)} / {timeLabel(totalDuration)}</span><button className="secondary-action" onClick={exportIHubSuperJson} disabled={!captions.length} title="Exportar legendas, tempos e grupos semânticos para o iHubEnglish"><FileJson size={14}/> Super JSON</button><button className="primary export-inline" onClick={() => void exportVideo()} disabled={exporting || (!clips.length && !motion.length)} title={!visualClips.length ? "Sem vídeo/imagem: exporta com fundo escuro, narração e textos" : undefined}>{exporting ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {exporting ? "Exportando..." : "Exportar MP4"}</button>
       </div>
       {exporting && <div className="export-progress" role="status" aria-label={`Exportando vídeo: ${Math.floor(exportProgress)}%`}><div className="export-progress-track"><div className="export-progress-fill" style={{ width: `${exportProgress}%` }}/></div><span>{Math.floor(exportProgress)}%</span></div>}{exportMessage && <div className="export-status export-error" role="alert">{exportMessage}</div>}
     </section>

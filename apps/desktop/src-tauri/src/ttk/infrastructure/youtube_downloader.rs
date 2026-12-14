@@ -53,6 +53,7 @@ impl YoutubeDownloader {
                 "--remux-video", "mp4", "--output",
             ])
             .arg(template.to_string_lossy().to_string())
+            .arg("--")
             .arg(&info.url)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -239,6 +240,7 @@ fn inspect_source(raw_url: &str) -> Result<YoutubeInspection, String> {
             "--dump-single-json", "--skip-download", "--no-playlist",
             "--no-warnings", "--socket-timeout", "20",
         ])
+        .arg("--")
         .arg(&canonical_url)
         .output()
         .map_err(|error| format!("Não foi possível consultar o YouTube: {error}"))?;
