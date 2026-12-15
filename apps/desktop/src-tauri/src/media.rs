@@ -85,15 +85,18 @@ pub fn nova_authorize_youtube_preview(app: AppHandle, video_id: String) -> Resul
 
 fn run_ytdlp(s: &NovaMediaResources, args: &[String], timeout: std::time::Duration) -> Result<std::process::Output, String> {
     let mut cmd = crate::process::hidden_command(&s.ytdlp);
-    cmd.args(args);
     // Metadata inspection does not require FFmpeg. Download and media-processing
     // operations provision the complete pair before yt-dlp starts.
+    // --ffmpeg-location must come BEFORE args: callers end args with
+    // "--" + URL, and anything appended after "--" is treated by yt-dlp as
+    // another URL to download (the Windows path then fails as scheme "c").
     if !args.iter().any(|argument| argument == "--skip-download") {
         let tools = crate::media_tools::ensure_media_tools(&s.app)?;
         if let Some(parent) = tools.ffmpeg.parent() {
             cmd.arg("--ffmpeg-location").arg(parent);
         }
     }
+    cmd.args(args);
     // Sem teto, um download pendurado segurava a tarefa para sempre.
     crate::process::output_with_timeout(&mut cmd, timeout, "O yt-dlp", false)
 }
