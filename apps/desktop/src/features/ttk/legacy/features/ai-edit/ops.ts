@@ -4,6 +4,17 @@ import { validateSceneSpec } from "../../shared/scene-spec";
 import type { MediaAsset } from "../../shared/types";
 import type { TimelineClip } from "../timeline/model";
 import { clipEnd, defaultDuration } from "../timeline/model";
+import {
+  createMotionElement,
+  normalizeStoredMotionElements,
+} from "../motion-graphics/elements";
+import type {
+  MotionElement,
+  MotionElementEntrance,
+  MotionElementKind,
+  MotionElementProgressPosition,
+  MotionElementShape,
+} from "../motion-graphics/elements";
 
 /**
  * Modo "Editar como IA": operações de texto que a IA escreve em
@@ -12,8 +23,10 @@ import { clipEnd, defaultDuration } from "../timeline/model";
  * as próximas, sem tocar em React/Tauri — erros viram mensagens, nunca
  * exceção que derrube o editor.
  *
- * Escopo: camadas de texto (textLayers) e clipes de mídia da timeline
- * (move/trim/remove/add). Legendas (isCaption) nunca são criadas/alteradas/
+ * Escopo: camadas de texto (textLayers), clipes de mídia da timeline
+ * (move/trim/remove/add) e elementos animados (motionElements:
+ * add_element/update_element/remove_element/clear_elements). Legendas
+ * (isCaption) nunca são criadas/alteradas/
  * removidas diretamente por aqui — o editor realinha as legendas de um clipe
  * movido/aparado usando `clipChanges`, como faz no arrastar manual.
  * `add_media` com `path` depende de importação assíncrona no backend: o
@@ -24,6 +37,8 @@ import { clipEnd, defaultDuration } from "../timeline/model";
 export type AiEditClipContext = {
   clips: TimelineClip[];
   assets: MediaAsset[];
+  /** Elementos animados atuais (título/faixa/forma/barra); opcional p/ compat. */
+  elements?: MotionElement[];
 };
 
 export type AiEditResult = {
@@ -40,6 +55,12 @@ export type AiEditResult = {
   clipChanges: Array<{ before: TimelineClip; after: TimelineClip }>;
   /** Clipe removidos (limpar legendas órfãs/seleção no editor). */
   removedClipIds: string[];
+  /** Elementos animados após as ops (igual ao contexto se nenhuma aplicou). */
+  nextElements: MotionElement[];
+  /** Último elemento criado/alterado, para seleção no editor. */
+  lastTouchedElementId: string | null;
+  /** Elementos removidos (limpar seleção no editor). */
+  removedElementIds: string[];
 };
 
 const PRESETS = ["pop", "slide", "zoom", "typewriter", "impact", "composition"] as const;
@@ -209,6 +230,81 @@ function readClipPatch(raw: Record<string, unknown>, clip: TimelineClip): Partia
   return patch;
 }
 
+const ELEMENT_KINDS: MotionElementKind[] = ["title", "lower-third", "shape", "progress-bar"];
+const ELEMENT_SHAPES: MotionElementShape[] = ["rounded-rect", "circle", "line", "arrow"];
+const ELEMENT_ENTRANCES: MotionElementEntrance[] = ["none", "fade", "slide-left", "slide-up", "pop"];
+const ELEMENT_PROGRESS_POSITIONS: MotionElementProgressPosition[] = ["top", "bottom"];
+
+/**
+ * Patch parcial válido de um MotionElement a partir de campos crus da IA.
+ * `fallbackStartMs` ancora `durationMs` quando a op não traz `startMs`
+ * (start atual no update; 0 na criação). Valores fora da faixa são
+ * clampados depois por normalizeStoredMotionElements, como na persistência.
+ */
+function readElementPatch(
+  raw: Record<string, unknown>,
+  fallbackStartMs: number,
+): Partial<MotionElement> {
+  const patch: Partial<MotionElement> = {};
+  if (ELEMENT_KINDS.includes(raw.kind as MotionElementKind)) {
+    patch.kind = raw.kind as MotionElementKind;
+  }
+  if (typeof raw.text === "string") patch.text = raw.text;
+  const startMs = asNumber(raw.startMs);
+  if (startMs !== undefined) patch.startMs = Math.max(0, Math.round(startMs));
+  const endMs = asNumber(raw.endMs);
+  if (endMs !== undefined) patch.endMs = Math.max(0, Math.round(endMs));
+  const durationMs = asNumber(raw.durationMs);
+  if (durationMs !== undefined && patch.endMs === undefined) {
+    patch.endMs = (patch.startMs ?? fallbackStartMs) + Math.max(300, Math.round(durationMs));
+  }
+  const numeric = [
+    "x", "y", "width", "height", "fontSize", "opacity",
+    "entranceDurationMs", "glowRadius", "glowIntensity",
+  ] as const;
+  for (const field of numeric) {
+    const value = asNumber(raw[field]);
+    if (value !== undefined) patch[field] = value;
+  }
+  const color = asString(raw.color);
+  if (color) patch.color = color;
+  // `accent` é o nome usado nas camadas de texto; aceito como alias.
+  const accentColor = asString(raw.accentColor) ?? asString(raw.accent);
+  if (accentColor) patch.accentColor = accentColor;
+  const backgroundColor = asString(raw.backgroundColor);
+  if (backgroundColor) patch.backgroundColor = backgroundColor;
+  const glowColor = asString(raw.glowColor);
+  if (glowColor) patch.glowColor = glowColor;
+  if (ELEMENT_SHAPES.includes(raw.shape as MotionElementShape)) {
+    patch.shape = raw.shape as MotionElementShape;
+  }
+  if (ELEMENT_ENTRANCES.includes(raw.entrance as MotionElementEntrance)) {
+    patch.entrance = raw.entrance as MotionElementEntrance;
+  }
+  if (ELEMENT_PROGRESS_POSITIONS.includes(raw.progressPosition as MotionElementProgressPosition)) {
+    patch.progressPosition = raw.progressPosition as MotionElementProgressPosition;
+  }
+  if (typeof raw.visible === "boolean") patch.visible = raw.visible;
+  if (typeof raw.glowEnabled === "boolean") patch.glowEnabled = raw.glowEnabled;
+  if (typeof raw.glowPulse === "boolean") patch.glowPulse = raw.glowPulse;
+  return patch;
+}
+
+/** Clampa um elemento candidato com as mesmas regras da persistência. */
+function normalizeElement(candidate: MotionElement): MotionElement {
+  return normalizeStoredMotionElements([candidate])[0] ?? candidate;
+}
+
+/** Texto comparável: sem `*` de destaque, minúsculas e sem acentos. */
+function normalizeElementText(text: string): string {
+  return text
+    .replace(/\*/g, "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim()
+    .toLowerCase();
+}
+
 export function applyAiEditOps(
   current: MotionGraphic[],
   content: string,
@@ -220,6 +316,9 @@ export function applyAiEditOps(
     lastTouchedClipId: null,
     clipChanges: [] as AiEditResult["clipChanges"],
     removedClipIds: [] as string[],
+    nextElements: clipContext?.elements ?? [],
+    lastTouchedElementId: null,
+    removedElementIds: [] as string[],
   };
   let parsed: unknown;
   try {
@@ -248,6 +347,16 @@ export function applyAiEditOps(
   let lastTouchedClipId: string | null = null;
   const clipChanges: AiEditResult["clipChanges"] = [];
   const removedClipIds: string[] = [];
+  let nextElements = [...(clipContext?.elements ?? [])];
+  let lastTouchedElementId: string | null = null;
+  const removedElementIds: string[] = [];
+
+  const upsertElement = (item: MotionElement) => {
+    const index = nextElements.findIndex(existing => existing.id === item.id);
+    if (index >= 0) nextElements[index] = item;
+    else nextElements = [...nextElements, item];
+    lastTouchedElementId = item.id;
+  };
 
   const assetOf = (clip: TimelineClip) => assets.find(asset => asset.id === clip.assetId);
 
@@ -420,10 +529,92 @@ export function applyAiEditOps(
         applied += 1;
         break;
       }
+      case "add_element": {
+        const id = asString(rawOp.id) ?? crypto.randomUUID();
+        const existing = nextElements.find(item => item.id === id);
+        if (existing) {
+          // add com id existente = update (idempotente para reenvios da IA).
+          const patch = readElementPatch(rawOp, existing.startMs);
+          upsertElement(normalizeElement({ ...existing, ...patch, id }));
+          applied += 1;
+          break;
+        }
+        if (!ELEMENT_KINDS.includes(rawOp.kind as MotionElementKind)) {
+          errors.push(`${label} (add_element): "kind" inválido ou ausente (use ${ELEMENT_KINDS.join("|")}).`);
+          break;
+        }
+        const kind = rawOp.kind as MotionElementKind;
+        const patch = readElementPatch(rawOp, 0);
+        // Defaults do editor por kind (texto/posição/entrada); a op sobrescreve.
+        const base = createMotionElement(kind, patch.startMs ?? 0, patch.endMs ?? 10000);
+        upsertElement(normalizeElement({ ...base, ...patch, id, kind }));
+        applied += 1;
+        break;
+      }
+      case "update_element": {
+        const id = asString(rawOp.id);
+        if (!id) {
+          errors.push(`${label} (update_element): falta o "id".`);
+          break;
+        }
+        const existing = nextElements.find(item => item.id === id);
+        if (!existing) {
+          errors.push(`${label} (update_element): nenhum elemento com id "${id}".`);
+          break;
+        }
+        const rawPatch = isRecord(rawOp.patch) ? rawOp.patch : rawOp;
+        const patch = readElementPatch(rawPatch, existing.startMs);
+        upsertElement(normalizeElement({ ...existing, ...patch, id }));
+        applied += 1;
+        break;
+      }
+      case "remove_element": {
+        const id = asString(rawOp.id);
+        const textContains = asString(rawOp.textContains);
+        if (rawOp.kind !== undefined && !ELEMENT_KINDS.includes(rawOp.kind as MotionElementKind)) {
+          errors.push(`${label} (remove_element): "kind" inválido (use ${ELEMENT_KINDS.join("|")}).`);
+          break;
+        }
+        const kind = rawOp.kind as MotionElementKind | undefined;
+        if (!id && !textContains) {
+          errors.push(`${label} (remove_element): informe "id" ou "textContains".`);
+          break;
+        }
+        const needle = textContains ? normalizeElementText(textContains) : "";
+        const matches = nextElements.filter(item =>
+          (!id || item.id === id)
+          && (!kind || item.kind === kind)
+          && (!needle || normalizeElementText(item.text).includes(needle)));
+        if (!matches.length) {
+          errors.push(id
+            ? `${label} (remove_element): nenhum elemento com id "${id}".`
+            : `${label} (remove_element): nenhum elemento com texto contendo "${textContains}".`);
+          break;
+        }
+        const matchIds = new Set(matches.map(item => item.id));
+        nextElements = nextElements.filter(item => !matchIds.has(item.id));
+        removedElementIds.push(...matchIds);
+        if (lastTouchedElementId && matchIds.has(lastTouchedElementId)) {
+          lastTouchedElementId = null;
+        }
+        applied += 1;
+        break;
+      }
+      case "clear_elements": {
+        removedElementIds.push(...nextElements.map(item => item.id));
+        nextElements = [];
+        lastTouchedElementId = null;
+        applied += 1;
+        break;
+      }
       default:
         errors.push(`${label}: operação desconhecida "${rawOp.op}".`);
     }
   });
 
-  return { next, applied, errors, lastTouchedId, nextClips, lastTouchedClipId, clipChanges, removedClipIds };
+  return {
+    next, applied, errors, lastTouchedId,
+    nextClips, lastTouchedClipId, clipChanges, removedClipIds,
+    nextElements, lastTouchedElementId, removedElementIds,
+  };
 }

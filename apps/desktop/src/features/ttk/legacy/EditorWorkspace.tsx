@@ -244,6 +244,8 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
   clipsRef.current = clips;
   const assetsRef = useRef<MediaAsset[]>(assets);
   assetsRef.current = assets;
+  const motionElementsRef = useRef<MotionElement[]>(motionElements);
+  motionElementsRef.current = motionElements;
   const onAssetsImportedRef = useRef(onAssetsImported);
   onAssetsImportedRef.current = onAssetsImported;
   const [timingAdjusterOpen, setTimingAdjusterOpen] = useState(false);
@@ -1212,6 +1214,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
             const result = applyAiEditOps(motionRef.current, payload.content, {
               clips: clipsRef.current,
               assets: knownAssets,
+              elements: motionElementsRef.current,
             });
             const time = new Date().toLocaleTimeString("pt-BR");
             if (result.applied > 0) {
@@ -1231,7 +1234,14 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
               setMotion(nextMotion);
               setClips(result.nextClips);
               clipsRef.current = result.nextClips;
-              if (result.lastTouchedClipId) {
+              setMotionElements(result.nextElements);
+              motionElementsRef.current = result.nextElements;
+              if (result.lastTouchedElementId) {
+                setSelectedElementId(result.lastTouchedElementId);
+                setSelectedId(null);
+                setSelectedMotionId(null);
+                setSelectedOverlayId(null);
+              } else if (result.lastTouchedClipId) {
                 setSelectedId(result.lastTouchedClipId);
                 setSelectedMotionId(null);
               } else if (result.lastTouchedId) {
@@ -1239,6 +1249,9 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
               }
               if (result.removedClipIds.length) {
                 setSelectedId(current => current && result.removedClipIds.includes(current) ? null : current);
+              }
+              if (result.removedElementIds.length) {
+                setSelectedElementId(current => current && result.removedElementIds.includes(current) ? null : current);
               }
             }
             const parts = [
@@ -1297,12 +1310,18 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
           id: asset.id, name: asset.name, kind: asset.kind,
           durationMs: asset.durationMs ?? null,
         })),
+        elements: motionElements.map(item => ({
+          id: item.id, kind: item.kind,
+          text: item.text.slice(0, 80),
+          startMs: Math.round(item.startMs), endMs: Math.round(item.endMs),
+          x: item.x, y: item.y, visible: item.visible !== false,
+        })),
       };
       void desktopApi.aiEditWriteState(projectId, JSON.stringify(summary, null, 2))
         .catch(() => undefined);
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [aiEditOn, timelineLoaded, projectId, playheadMs, textLayers, captions, clips, assets]);
+  }, [aiEditOn, timelineLoaded, projectId, playheadMs, textLayers, captions, clips, assets, motionElements]);
 
   useEffect(() => {
     if (!playing) return;
@@ -1799,13 +1818,13 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
           <button type="button" className={aiEditOn ? "secondary-action" : "primary"} onClick={() => { setAiEditOn(current => !current); if (aiEditOn) setAiEditStatus("Desligado."); }}>
             <Bot size={14}/> {aiEditOn ? "Desligar modo IA" : "Ligar modo IA"}
           </button>
-          <p>Com o modo ligado, a IA escreve operações em <b>ai-edit.json</b> na pasta deste projeto e elas são aplicadas na hora nos textos e clipes de mídia. O resumo atual da timeline fica em <b>ai-edit-state.json</b> para ela ler.</p>
+          <p>Com o modo ligado, a IA escreve operações em <b>ai-edit.json</b> na pasta deste projeto e elas são aplicadas na hora nos textos, clipes de mídia e elementos animados. O resumo atual da timeline fica em <b>ai-edit-state.json</b> para ela ler.</p>
           {aiEditPaths && <div className="ai-edit-paths">
             <label>Operações (a IA escreve)<code>{aiEditPaths.editPath}</code></label>
             <label>Estado (a IA lê)<code>{aiEditPaths.statePath}</code></label>
           </div>}
           <div className="sound-library-message" role="status">{aiEditStatus}</div>
-          <small>Operações: add_text, update, remove, clear_texts, import_scene_spec, move_clip, trim_clip, set_clip, remove_clip e add_media. Formato completo em docs/ai-edit.md. Legendas acompanham o clipe movido/aparado, como no arrastar manual.</small>
+          <small>Operações: add_text, update, remove, clear_texts, import_scene_spec, move_clip, trim_clip, set_clip, remove_clip, add_media, add_element, update_element, remove_element e clear_elements. Formato completo em docs/ai-edit.md. Legendas acompanham o clipe movido/aparado, como no arrastar manual.</small>
         </div>
       </>}
       {activeTool === "effects" && <>

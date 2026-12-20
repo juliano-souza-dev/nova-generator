@@ -13,7 +13,7 @@ Na pasta do projeto (`app_data/ttk/projects/<projectId>/`; no Windows,
 | Arquivo | Quem escreve | Quem lê | Para quê |
 |---|---|---|---|
 | `ai-edit.json` | IA | Nova | Operações a aplicar |
-| `ai-edit-state.json` | Nova | IA | Resumo atual da timeline (textos, clipes, playhead) |
+| `ai-edit-state.json` | Nova | IA | Resumo atual da timeline (textos, clipes, elementos, playhead) |
 
 O painel do modo IA mostra os dois caminhos exatos. Ao ligar, o conteúdo que
 já estiver no `ai-edit.json` **não** é reaplicado (baseline); só mudanças
@@ -27,11 +27,13 @@ leitura completa é aplicada. Limite: 5 MB por arquivo.
 { "version": "1.0", "ops": [ /* operações em ordem */ ] }
 ```
 
-Escopo: **camadas de texto e clipes de mídia** da timeline. Legendas nunca
+Escopo: **camadas de texto, clipes de mídia e elementos animados** da
+timeline. Legendas nunca
 são criadas/removidas diretamente por este modo; as legendas de um clipe
 movido/aparado acompanham o clipe, como no arrastar manual, e remover um
 clipe remove as legendas dele. IDs são estáveis: se a IA manda `id`, ele é
-respeitado; `add_text` com id existente vira update e `add_media` de um asset
+respeitado; `add_text`/`add_element` com id existente viram update e
+`add_media` de um asset
 que já tem clipe reposiciona/apara esse clipe (reenvio idempotente). Erros
 (JSON inválido, id/asset inexistente, op desconhecida) aparecem no painel do
 modo e não derrubam o editor; as ops válidas do mesmo arquivo são aplicadas.
@@ -140,10 +142,53 @@ visuais; 0 para áudio), `sourceStartMs`, `sourceEndMs`/`durationMs`
 Exemplo pronto (alinhamento das cenas do Projeto Take à narração):
 [`docs/examples/ai-edit-take-clips.json`](examples/ai-edit-take-clips.json).
 
+### `add_element` / `update_element`
+
+Elementos animados são a coleção própria do editor (título animado, faixa
+de destaque, forma, barra de progresso) — não são camadas de texto, então
+`clear_texts` não os alcança. `add_element` cria com os defaults do editor
+para o `kind` (texto, posição e entrada padrão) e a op sobrescreve o que
+mandar; com `id` já existente, vira update.
+
+```json
+{ "op": "add_element", "id": "titulo-take", "kind": "title", "text": "TAKE: uma palavra, *muitos* significados", "startMs": 0, "durationMs": 3000, "x": 50, "y": 30, "fontSize": 96, "color": "#111111", "accentColor": "#65a30d", "entrance": "pop" }
+{ "op": "update_element", "id": "titulo-take", "patch": { "y": 24, "visible": false } }
+```
+
+`kind`: `title|lower-third|shape|progress-bar`. Campos opcionais: `id`
+(gerado se ausente), `text` (`*palavra*` = destaque em `accentColor`),
+`startMs`, `endMs`/`durationMs`, `x`/`y` (% do canvas 1080×1920, centro do
+elemento), `width`/`height`/`fontSize` (px do canvas), `color`,
+`accentColor` (alias `accent`), `backgroundColor` (faixa/barra), `opacity`
+(0–1), `shape` (`rounded-rect|circle|line|arrow`, p/ `shape`), `entrance`
+(`none|fade|slide-left|slide-up|pop`), `entranceDurationMs`,
+`progressPosition` (`top|bottom`, p/ `progress-bar`), `glowEnabled`,
+`glowColor`, `glowRadius`, `glowIntensity`, `glowPulse`, `visible`.
+Valores fora da faixa são clampados como na persistência (ex.: `fontSize`
+18–180, cores `#rrggbb`).
+
+### `remove_element` / `clear_elements`
+
+Remove por `id` **ou** por `textContains` (trecho do texto, sem distinguir
+maiúsculas, acentos nem os `*` de destaque; remove **todos** os que casam).
+`kind` opcional restringe o tipo. Se `id` e `textContains` vierem juntos,
+os dois precisam casar.
+
+```json
+{ "op": "remove_element", "kind": "title", "textContains": "Aprenda" }
+{ "op": "remove_element", "id": "titulo-take" }
+{ "op": "clear_elements" }
+```
+
+Exemplo pronto (tirar o título padrão "Aprenda inglês de verdade"):
+[`docs/examples/ai-edit-remove-title.json`](examples/ai-edit-remove-title.json).
+`clear_elements` remove todos os elementos animados (textos, legendas e
+clipes ficam).
+
 ## Estado publicado (`ai-edit-state.json`)
 
-Atualizado (debounce de 600 ms) sempre que textos/clipes/playhead mudam, só
-com o modo ligado:
+Atualizado (debounce de 600 ms) sempre que textos/clipes/elementos/playhead
+mudam, só com o modo ligado:
 
 ```json
 {
@@ -154,7 +199,8 @@ com o modo ligado:
   "texts": [{ "id": "b03", "text": "TAKE A *PICTURE*", "startMs": 8100, "endMs": 9700, "x": 50, "y": 72, "fontSize": 84, "color": "#ffffff", "accent": "#B8F34A", "preset": "pop", "visible": true }],
   "captionsCount": 0,
   "clips": [{ "id": "…", "assetId": "…", "assetName": "cena-01-camera.jpg", "kind": "image", "timelineStartMs": 0, "sourceStartMs": 0, "sourceEndMs": 9800, "durationMs": 9800, "timelineEndMs": 9800 }],
-  "assets": [{ "id": "…", "name": "cena-01-camera.jpg", "kind": "image", "durationMs": null }]
+  "assets": [{ "id": "…", "name": "cena-01-camera.jpg", "kind": "image", "durationMs": null }],
+  "elements": [{ "id": "…", "kind": "title", "text": "Aprenda *inglês* de verdade", "startMs": 800, "endMs": 3800, "x": 50, "y": 30, "visible": true }]
 }
 ```
 
@@ -166,8 +212,9 @@ com o modo ligado:
   `ai-edit:ops`. `projectId` validado como UUID (sem path traversal), como
   nos demais comandos de projeto.
 - Frontend: `features/ai-edit/ops.ts` (parser/aplicador puro, textos +
-  clipes) + painel/toggle em `EditorWorkspace.tsx`. Aplicar usa os setters
-  existentes (`setMotion`/`setClips`), então o autosave persiste
+  clipes + elementos) + painel/toggle em `EditorWorkspace.tsx`. Aplicar usa
+  os setters existentes (`setMotion`/`setClips`/`setMotionElements`), então
+  o autosave persiste
   normalmente; o playhead não se move e o último elemento tocado fica
   selecionado. `add_media` com `path` pré-importa via `import_media_files`
   e atualiza a biblioteca (`onAssetsImported`) antes de aplicar as ops.
