@@ -27,10 +27,13 @@ leitura completa é aplicada. Limite: 5 MB por arquivo.
 { "version": "1.0", "ops": [ /* operações em ordem */ ] }
 ```
 
-Escopo v1: **camadas de texto**. Legendas nunca são criadas, alteradas ou
-removidas por este modo. IDs são estáveis: se a IA manda `id`, ele é
-respeitado; `add_text` com id existente vira update (reenvio idempotente).
-Erros (JSON inválido, id inexistente, op desconhecida) aparecem no painel do
+Escopo: **camadas de texto e clipes de mídia** da timeline. Legendas nunca
+são criadas/removidas diretamente por este modo; as legendas de um clipe
+movido/aparado acompanham o clipe, como no arrastar manual, e remover um
+clipe remove as legendas dele. IDs são estáveis: se a IA manda `id`, ele é
+respeitado; `add_text` com id existente vira update e `add_media` de um asset
+que já tem clipe reposiciona/apara esse clipe (reenvio idempotente). Erros
+(JSON inválido, id/asset inexistente, op desconhecida) aparecem no painel do
 modo e não derrubam o editor; as ops válidas do mesmo arquivo são aplicadas.
 
 ### `add_text`
@@ -91,6 +94,52 @@ Exemplo completo e pronto (Projeto Take, 21 blocos):
 [`docs/examples/ai-edit-take.json`](examples/ai-edit-take.json) — basta
 copiar o conteúdo para o `ai-edit.json` do projeto com o modo ligado.
 
+### `move_clip` / `trim_clip` / `set_clip`
+
+Movem/ajustam um clipe existente, identificado por `id` (de
+`ai-edit-state.json`) ou por `assetName` (nome do arquivo na biblioteca,
+com ou sem extensão, maiúsculas ignoradas; se o asset tiver mais de um
+clipe, o `id` é obrigatório). `set_clip` combina os dois num op só.
+
+```json
+{ "op": "move_clip", "assetName": "cena-02-banho.jpg", "timelineStartMs": 11400 }
+{ "op": "trim_clip", "assetName": "cena-02-banho", "sourceStartMs": 0, "durationMs": 2600 }
+{ "op": "set_clip", "id": "…", "timelineStartMs": 0, "sourceStartMs": 0, "durationMs": 9800 }
+```
+
+Campos: `timelineStartMs` (posição na timeline), `sourceStartMs` /
+`sourceEndMs` (trecho da fonte) ou `durationMs` (alternativa a
+`sourceEndMs`: `sourceStartMs + durationMs`), `volume` (0–100), `muted`.
+Para **imagem**, a duração exibida é `sourceEndMs - sourceStartMs` e pode
+passar dos 5 s padrão (teto de 10 min, como no trim manual). Para
+vídeo/áudio, o fim é limitado à duração conhecida da fonte.
+
+### `remove_clip`
+
+```json
+{ "op": "remove_clip", "assetName": "cena-02-banho.jpg" }
+```
+
+### `add_media`
+
+Adiciona um clipe à timeline. Com `path` (caminho absoluto no PC do
+usuário), o arquivo é importado para a biblioteca pelo backend existente
+antes de aplicar as ops; com `assetName`/`assetId`, usa um asset que já
+está na biblioteca. Se o asset já tiver um clipe, ele é reposicionado/
+aparado em vez de duplicado.
+
+```json
+{ "op": "add_media", "path": "C:\\Users\\jsouz\\Desktop\\projeto-take\\cena-05-sentar.jpg", "timelineStartMs": 9800, "durationMs": 1600 }
+{ "op": "add_media", "assetName": "narracao-completa.mp3", "timelineStartMs": 0 }
+```
+
+Campos opcionais: `id` do clipe, `timelineStartMs` (padrão: fim dos clipes
+visuais; 0 para áudio), `sourceStartMs`, `sourceEndMs`/`durationMs`
+(padrão: duração do asset; 5 s para imagem), `volume`, `muted`.
+
+Exemplo pronto (alinhamento das cenas do Projeto Take à narração):
+[`docs/examples/ai-edit-take-clips.json`](examples/ai-edit-take-clips.json).
+
 ## Estado publicado (`ai-edit-state.json`)
 
 Atualizado (debounce de 600 ms) sempre que textos/clipes/playhead mudam, só
@@ -104,7 +153,8 @@ com o modo ligado:
   "playheadMs": 0,
   "texts": [{ "id": "b03", "text": "TAKE A *PICTURE*", "startMs": 8100, "endMs": 9700, "x": 50, "y": 72, "fontSize": 84, "color": "#ffffff", "accent": "#B8F34A", "preset": "pop", "visible": true }],
   "captionsCount": 0,
-  "clips": [{ "id": "…", "assetId": "…", "timelineStartMs": 0, "sourceStartMs": 0, "sourceEndMs": 5000 }]
+  "clips": [{ "id": "…", "assetId": "…", "assetName": "cena-01-camera.jpg", "kind": "image", "timelineStartMs": 0, "sourceStartMs": 0, "sourceEndMs": 9800, "durationMs": 9800, "timelineEndMs": 9800 }],
+  "assets": [{ "id": "…", "name": "cena-01-camera.jpg", "kind": "image", "durationMs": null }]
 }
 ```
 
@@ -115,8 +165,10 @@ com o modo ligado:
   watcher por polling (400 ms, sem dependência nova) emitindo o evento
   `ai-edit:ops`. `projectId` validado como UUID (sem path traversal), como
   nos demais comandos de projeto.
-- Frontend: `features/ai-edit/ops.ts` (parser/aplicador puro) +
-  painel/toggle em `EditorWorkspace.tsx`. Aplicar usa os setters existentes
-  (`setMotion`), então o autosave persiste normalmente; o playhead não se
-  move e o último elemento tocado fica selecionado.
+- Frontend: `features/ai-edit/ops.ts` (parser/aplicador puro, textos +
+  clipes) + painel/toggle em `EditorWorkspace.tsx`. Aplicar usa os setters
+  existentes (`setMotion`/`setClips`), então o autosave persiste
+  normalmente; o playhead não se move e o último elemento tocado fica
+  selecionado. `add_media` com `path` pré-importa via `import_media_files`
+  e atualiza a biblioteca (`onAssetsImported`) antes de aplicar as ops.
 - Desligado = nenhum watcher rodando.

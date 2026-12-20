@@ -29,7 +29,7 @@ import type { MotionElement, MotionElementKind } from "./features/motion-graphic
 import ElementPreview from "./features/motion-graphics/ElementPreview";
 import ElementProperties from "./features/motion-graphics/ElementProperties";
 import { buildExportTimelinePayload } from "./features/export/payload";
-import { applyAiEditOps } from "./features/ai-edit/ops";
+import { applyAiEditOps, extractAiEditImportPaths } from "./features/ai-edit/ops";
 import { transcriptToCaptions } from "./features/motion-graphics/transcript-import";
 import { useGlobalSounds } from "./features/sounds/useGlobalSounds";
 import SubtitleTimingAdjuster, { type SubtitleTimingCue } from "../../media/SubtitleTimingAdjuster";
@@ -41,7 +41,7 @@ import { SCENE_TEMPLATES, buildTemplateScene, createSceneSpecFromMotion, validat
 type CaptionGlobalStyle = Required<Pick<MotionGraphic, "fontFamily" | "fontSize" | "fontWeight" | "textAlign" | "x" | "y" | "captionWidth" | "captionBackgroundColor" | "captionBackgroundOpacity" | "captionPaddingEm" | "color" | "accent" | "captionMode">>;
 const DEFAULT_CAPTION_GLOBAL_STYLE: CaptionGlobalStyle = { fontFamily: "Arial", fontSize: 48, fontWeight: 900, textAlign: "center", x: 50, y: 82, captionWidth: 90, captionBackgroundColor: "#000000", captionBackgroundOpacity: 0.76, captionPaddingEm: 0.32, color: "#ffffff", accent: "#65d6c0", captionMode: "karaoke" };
 
-type Props = { projectId: string; assets: MediaAsset[]; onAddMedia: () => void; onStartTranscription?: (assetId: string | undefined, context: { clipId: string; timelineStartMs: number; sourceStartMs: number; sourceEndMs: number }) => void; transcription: ReturnType<typeof useTranscription> };
+type Props = { projectId: string; assets: MediaAsset[]; onAddMedia: () => void; onAssetsImported?: (imported: MediaAsset[]) => void; onStartTranscription?: (assetId: string | undefined, context: { clipId: string; timelineStartMs: number; sourceStartMs: number; sourceEndMs: number }) => void; transcription: ReturnType<typeof useTranscription> };
 const motionPresets = [{id:"pop",label:"Pop Impact",sound:"pop"},{id:"slide",label:"Slide + Whoosh",sound:"whoosh"},{id:"zoom",label:"Zoom + Impact",sound:"impact"},{id:"typewriter",label:"Typewriter",sound:"click"},{id:"impact",label:"Big Impact",sound:"impact"}] as const;
 
 
@@ -50,7 +50,7 @@ const motionPresets = [{id:"pop",label:"Pop Impact",sound:"pop"},{id:"slide",lab
 
 
 
-export default function EditorWorkspace({ projectId, assets, onAddMedia, onStartTranscription, transcription }: Props) {
+export default function EditorWorkspace({ projectId, assets, onAddMedia, onAssetsImported, onStartTranscription, transcription }: Props) {
   const transcriptionTranslationInput = useRef<HTMLInputElement | null>(null);
   const storageKey = `ttk-creator:timeline:${projectId}`;
   const sessionKey = `ttk-creator:session:${projectId}`;
@@ -238,6 +238,14 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
   const [aiEditOn, setAiEditOn] = useState(false);
   const [aiEditPaths, setAiEditPaths] = useState<{ editPath: string; statePath: string } | null>(null);
   const [aiEditStatus, setAiEditStatus] = useState("Desligado.");
+  // Snapshots síncronos para o handler assíncrono do modo IA (importação de
+  // mídia pode demorar; aplicar sobre o estado mais recente, não o do render).
+  const clipsRef = useRef<TimelineClip[]>(clips);
+  clipsRef.current = clips;
+  const assetsRef = useRef<MediaAsset[]>(assets);
+  assetsRef.current = assets;
+  const onAssetsImportedRef = useRef(onAssetsImported);
+  onAssetsImportedRef.current = onAssetsImported;
   const [timingAdjusterOpen, setTimingAdjusterOpen] = useState(false);
   const [iconSearch, setIconSearch] = useState("");
   const [selectedTransition, setSelectedTransition] = useState<TimelineClip["transitionType"] | null>(null);
@@ -1182,19 +1190,66 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
         setAiEditStatus("Aguardando operações da IA…");
         unlisten = await desktopApi.subscribeToAiEditOps(payload => {
           if (payload.projectId !== projectId) return;
-          const result = applyAiEditOps(motionRef.current, payload.content);
-          const time = new Date().toLocaleTimeString("pt-BR");
-          if (result.applied > 0) {
-            setMotion(result.next);
-            if (result.lastTouchedId) setSelectedMotionId(result.lastTouchedId);
-          }
-          const parts = [
-            result.applied > 0
-              ? `Aplicado às ${time}: ${result.applied} operação(ões).`
-              : `Nada aplicado às ${time}.`,
-            ...result.errors,
-          ];
-          setAiEditStatus(parts.join(" "));
+          void (async () => {
+            // add_media com path: importa primeiro (backend existente) e
+            // só então aplica tudo, na ordem escrita pela IA.
+            let knownAssets = assetsRef.current;
+            const importPaths = extractAiEditImportPaths(payload.content, knownAssets);
+            const importErrors: string[] = [];
+            if (importPaths.length) {
+              try {
+                const imported = await desktopApi.importMediaFiles(projectId, importPaths);
+                if (imported.length) {
+                  knownAssets = [...imported, ...knownAssets.filter(asset => !imported.some(item => item.id === asset.id))];
+                  assetsRef.current = knownAssets;
+                  onAssetsImportedRef.current?.(imported);
+                }
+              } catch (error) {
+                importErrors.push("Falha ao importar mídia: " + String(error));
+              }
+            }
+            if (cancelled) return;
+            const result = applyAiEditOps(motionRef.current, payload.content, {
+              clips: clipsRef.current,
+              assets: knownAssets,
+            });
+            const time = new Date().toLocaleTimeString("pt-BR");
+            if (result.applied > 0) {
+              // Legendas de clipes movidos/aparados acompanham, como no
+              // arrastar manual; clipe removido não deixa legenda órfã.
+              let nextMotion = result.next;
+              for (const change of result.clipChanges) {
+                const trimmed = change.after.sourceStartMs !== change.before.sourceStartMs
+                  || change.after.sourceEndMs !== change.before.sourceEndMs;
+                nextMotion = trimmed
+                  ? adjustCaptionsForClipTrim(nextMotion, change.before, change.after)
+                  : shiftCaptionsForClipMove(nextMotion, change.before.id, change.after.timelineStartMs - change.before.timelineStartMs);
+              }
+              if (result.removedClipIds.length) {
+                nextMotion = nextMotion.filter(item => !item.sourceClipId || !result.removedClipIds.includes(item.sourceClipId));
+              }
+              setMotion(nextMotion);
+              setClips(result.nextClips);
+              clipsRef.current = result.nextClips;
+              if (result.lastTouchedClipId) {
+                setSelectedId(result.lastTouchedClipId);
+                setSelectedMotionId(null);
+              } else if (result.lastTouchedId) {
+                setSelectedMotionId(result.lastTouchedId);
+              }
+              if (result.removedClipIds.length) {
+                setSelectedId(current => current && result.removedClipIds.includes(current) ? null : current);
+              }
+            }
+            const parts = [
+              result.applied > 0
+                ? `Aplicado às ${time}: ${result.applied} operação(ões).`
+                : `Nada aplicado às ${time}.`,
+              ...importErrors,
+              ...result.errors,
+            ];
+            setAiEditStatus(parts.join(" "));
+          })();
         });
         if (cancelled) unlisten();
       } catch (error) {
@@ -1225,18 +1280,29 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
           preset: item.preset, visible: item.visible !== false,
         })),
         captionsCount: captions.length,
-        clips: clips.map(clip => ({
-          id: clip.id, assetId: clip.assetId,
-          timelineStartMs: Math.round(clip.timelineStartMs),
-          sourceStartMs: Math.round(clip.sourceStartMs),
-          sourceEndMs: Math.round(clip.sourceEndMs),
+        clips: clips.map(clip => {
+          const asset = assets.find(item => item.id === clip.assetId);
+          return {
+            id: clip.id, assetId: clip.assetId,
+            assetName: asset?.name ?? null,
+            kind: asset?.kind ?? null,
+            timelineStartMs: Math.round(clip.timelineStartMs),
+            sourceStartMs: Math.round(clip.sourceStartMs),
+            sourceEndMs: Math.round(clip.sourceEndMs),
+            durationMs: Math.round(clipDuration(clip)),
+            timelineEndMs: Math.round(clipEnd(clip)),
+          };
+        }),
+        assets: assets.map(asset => ({
+          id: asset.id, name: asset.name, kind: asset.kind,
+          durationMs: asset.durationMs ?? null,
         })),
       };
       void desktopApi.aiEditWriteState(projectId, JSON.stringify(summary, null, 2))
         .catch(() => undefined);
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [aiEditOn, timelineLoaded, projectId, playheadMs, textLayers, captions, clips]);
+  }, [aiEditOn, timelineLoaded, projectId, playheadMs, textLayers, captions, clips, assets]);
 
   useEffect(() => {
     if (!playing) return;
@@ -1733,13 +1799,13 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
           <button type="button" className={aiEditOn ? "secondary-action" : "primary"} onClick={() => { setAiEditOn(current => !current); if (aiEditOn) setAiEditStatus("Desligado."); }}>
             <Bot size={14}/> {aiEditOn ? "Desligar modo IA" : "Ligar modo IA"}
           </button>
-          <p>Com o modo ligado, a IA escreve operações em <b>ai-edit.json</b> na pasta deste projeto e elas são aplicadas na hora nas camadas de texto. O resumo atual da timeline fica em <b>ai-edit-state.json</b> para ela ler.</p>
+          <p>Com o modo ligado, a IA escreve operações em <b>ai-edit.json</b> na pasta deste projeto e elas são aplicadas na hora nos textos e clipes de mídia. O resumo atual da timeline fica em <b>ai-edit-state.json</b> para ela ler.</p>
           {aiEditPaths && <div className="ai-edit-paths">
             <label>Operações (a IA escreve)<code>{aiEditPaths.editPath}</code></label>
             <label>Estado (a IA lê)<code>{aiEditPaths.statePath}</code></label>
           </div>}
           <div className="sound-library-message" role="status">{aiEditStatus}</div>
-          <small>Operações: add_text, update, remove, clear_texts e import_scene_spec. Formato completo em docs/ai-edit.md. Legendas não são alteradas por este modo.</small>
+          <small>Operações: add_text, update, remove, clear_texts, import_scene_spec, move_clip, trim_clip, set_clip, remove_clip e add_media. Formato completo em docs/ai-edit.md. Legendas acompanham o clipe movido/aparado, como no arrastar manual.</small>
         </div>
       </>}
       {activeTool === "effects" && <>
