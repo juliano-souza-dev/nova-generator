@@ -37,6 +37,24 @@ export type ExportTimelineInput = {
   audioEnvelopeFor?: ExportEnvelopeResolver;
 };
 
+/**
+ * O drawtext do FFmpeg usa uma única fonte (sem fallback de emoji), então
+ * emoji no texto/ícone vira caixa vazia (tofu) no MP4. No export o emoji é
+ * omitido de forma limpa — sem caixa e sem espaço sobrando — enquanto o
+ * preview continua mostrando. Divergência documentada em docs/ai-edit.md.
+ * Ícones Lucide não passam por aqui: viajam como PNG (lucideIconPng).
+ */
+export function stripEmojiForExport(value: string): string {
+  return value
+    .replace(/\p{Extended_Pictographic}[\uFE0F\u20E3\u{1F3FB}-\u{1F3FF}]*(?:\u200D\p{Extended_Pictographic}[\uFE0F\u20E3\u{1F3FB}-\u{1F3FF}]*)*/gu, "")
+    .replace(/[\u{1F1E6}-\u{1F1FF}]{2}/gu, "")
+    .replace(/[\uFE0F\u20E3\u200D]/g, "")
+    .split("\n")
+    .map(line => line.replace(/[ \t]{2,}/g, " ").replace(/ +([.,!?;:])/g, "$1").trim())
+    .join("\n")
+    .trim();
+}
+
 export async function buildExportTimelinePayload(input: ExportTimelineInput) {
   // Pré-composições renderizam pela expansão (precomp.ts): as camadas
   // achatadas entram nas mesmas listas de sempre, com o nulo virtual da
@@ -107,9 +125,10 @@ export async function buildExportTimelinePayload(input: ExportTimelineInput) {
         accent: item.accent,
         x: item.x,
         y: item.y,
-        text: item.isCaption
+        // Ícone emoji omitido no export (tofu no drawtext); ver stripEmojiForExport.
+        text: stripEmojiForExport(item.isCaption
           ? (item.captionMode === "source" ? (item.captionEnglish || item.text) : [item.captionEnglish || item.text, item.captionTranslation].filter(Boolean).join("\n"))
-          : (item.icon ? item.icon + " " : "") + item.text,
+          : item.text),
         color: item.color,
         fontSize: item.fontSize,
         fontFamily: item.fontFamily || "Arial",
@@ -166,7 +185,7 @@ export async function buildExportTimelinePayload(input: ExportTimelineInput) {
         ? undefined
         : parentChainForExport(item, input.motionElements, input.audioEnvelopeFor),
       kind: item.kind,
-      text: item.text,
+      text: stripEmojiForExport(item.text),
       startMs: Math.round(item.startMs),
       endMs: Math.round(item.endMs),
       x: item.x,

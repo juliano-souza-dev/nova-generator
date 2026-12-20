@@ -167,6 +167,15 @@ function readPatch(raw: Record<string, unknown>): Partial<MotionGraphic> {
   const patch: Partial<MotionGraphic> = {};
   if (typeof raw.text === "string") patch.text = raw.text;
   if (typeof raw.icon === "string") patch.icon = raw.icon;
+  // Ícone Lucide (aparece no preview E no export como PNG; emoji é só preview).
+  if (typeof raw.lucideIconName === "string") patch.lucideIconName = raw.lucideIconName.trim() || undefined;
+  if (["left","right","top","bottom"].includes(raw.lucideIconAnchor as string)) {
+    patch.lucideIconAnchor = raw.lucideIconAnchor as MotionGraphic["lucideIconAnchor"];
+  }
+  const lucideSize = asNumber(raw.lucideIconSize);
+  if (lucideSize !== undefined) patch.lucideIconSize = clamp(Math.round(lucideSize), 12, 512);
+  const lucideColor = asString(raw.lucideIconColor);
+  if (lucideColor) patch.lucideIconColor = lucideColor;
   const startMs = asNumber(raw.startMs);
   if (startMs !== undefined) patch.startMs = Math.max(0, Math.round(startMs));
   const endMs = asNumber(raw.endMs);
@@ -228,6 +237,10 @@ function newTextLayer(id: string, raw: Record<string, unknown>): MotionGraphic {
     id,
     text: patch.text ?? "TEXTO",
     icon: patch.icon ?? "",
+    lucideIconName: patch.lucideIconName,
+    lucideIconAnchor: patch.lucideIconAnchor,
+    lucideIconSize: patch.lucideIconSize,
+    lucideIconColor: patch.lucideIconColor,
     fontFamily: patch.fontFamily ?? "Arial",
     fontWeight: patch.fontWeight ?? 900,
     textAlign: patch.textAlign ?? "center",

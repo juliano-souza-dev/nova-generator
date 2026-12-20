@@ -1,0 +1,68 @@
+{
+  "version": "1.0",
+  "ops": [
+    {
+      "op": "update",
+      "id": "s0a",
+      "icon": "",
+      "lucideIconName": "camera",
+      "lucideIconAnchor": "left",
+      "lucideIconSize": 82,
+      "lucideIconColor": "#4d7c0f"
+    },
+    {
+      "op": "update",
+      "id": "s1a",
+      "icon": "",
+      "lucideIconName": "armchair",
+      "lucideIconAnchor": "left",
+      "lucideIconSize": 82,
+      "lucideIconColor": "#4d7c0f"
+    },
+    {
+      "op": "update",
+      "id": "s2a",
+      "icon": "",
+      "lucideIconName": "shower-head",
+      "lucideIconAnchor": "left",
+      "lucideIconSize": 82,
+      "lucideIconColor": "#4d7c0f"
+    },
+    {
+      "op": "update",
+      "id": "s3a",
+      "icon": "",
+      "lucideIconName": "car-taxi-front",
+      "lucideIconAnchor": "left",
+      "lucideIconSize": 82,
+      "lucideIconColor": "#4d7c0f"
+    },
+    {
+      "op": "update",
+      "id": "s4a",
+      "icon": "",
+      "lucideIconName": "pill",
+      "lucideIconAnchor": "left",
+      "lucideIconSize": 68,
+      "lucideIconColor": "#4d7c0f"
+    },
+    {
+      "op": "update",
+      "id": "s5a",
+      "icon": "",
+      "lucideIconName": "hourglass",
+      "lucideIconAnchor": "left",
+      "lucideIconSize": 68,
+      "lucideIconColor": "#4d7c0f"
+    },
+    {
+      "op": "update",
+      "id": "s6a",
+      "icon": "",
+      "lucideIconName": "coffee",
+      "lucideIconAnchor": "left",
+      "lucideIconSize": 82,
+      "lucideIconColor": "#4d7c0f"
+    }
+  ]
+}

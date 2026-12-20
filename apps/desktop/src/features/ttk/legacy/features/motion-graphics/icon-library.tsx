@@ -1,4 +1,4 @@
-import { Eye, Camera, BookOpen, Headphones, Lightbulb, Clock3, MessageCircle, CheckCircle2, Globe2, Heart, Star, Zap, Target, Image, Music, Mic, Video, PlayCircle, AlertCircle, ArrowRight, CircleHelp, Sparkles, Trophy, Rocket, Smile, ThumbsUp, Bookmark, MapPin, Coffee, Sun, Moon, Cloud, Flame, ShieldCheck, Languages, GraduationCap, Pencil, Bell, CalendarDays, Play, Pause, SkipBack, SkipForward, RotateCcw, Volume2, VolumeX, Maximize, Minimize, Captions, Clapperboard, Film, MicOff, Presentation, Monitor, Smartphone, Home, Menu, X, XCircle, Check, Award, Medal, Flag, Info, AlertTriangle, Timer, Brain, Puzzle, Calculator, Hash, BarChart3, PieChart, Type, MapIcon, Palette, Shapes, Download, Upload, Share2, Settings, User, Users, Plus, Minus, Layers, List, ChevronRight, Search } from "lucide-react";
+import { Eye, Camera, BookOpen, Headphones, Lightbulb, Clock3, MessageCircle, CheckCircle2, Globe2, Heart, Star, Zap, Target, Image, Music, Mic, Video, PlayCircle, AlertCircle, ArrowRight, CircleHelp, Sparkles, Trophy, Rocket, Smile, ThumbsUp, Bookmark, MapPin, Coffee, Sun, Moon, Cloud, Flame, ShieldCheck, Languages, GraduationCap, Pencil, Bell, CalendarDays, Play, Pause, SkipBack, SkipForward, RotateCcw, Volume2, VolumeX, Maximize, Minimize, Captions, Clapperboard, Film, MicOff, Presentation, Monitor, Smartphone, Home, Menu, X, XCircle, Check, Award, Medal, Flag, Info, AlertTriangle, Timer, Brain, Puzzle, Calculator, Hash, BarChart3, PieChart, Type, MapIcon, Palette, Shapes, Download, Upload, Share2, Settings, User, Users, Plus, Minus, Layers, List, ChevronRight, Search, Armchair, ShowerHead, CarTaxiFront, Pill, Hourglass } from "lucide-react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 export const lucideIconLibrary = {
@@ -27,6 +27,8 @@ export const lucideIconLibrary = {
   "palette": Palette, "shapes": Shapes, "heart": Heart, "download": Download,
   "upload": Upload, "share-2": Share2, "settings": Settings, "user": User, "users": Users,
   "eye": Eye, "search": Search, "plus": Plus, "minus": Minus,
+  "armchair": Armchair, "shower-head": ShowerHead, "car-taxi-front": CarTaxiFront,
+  "pill": Pill, "hourglass": Hourglass, "coffee": Coffee,
 };
 
 export type LucideIconName = keyof typeof lucideIconLibrary;
@@ -42,7 +44,8 @@ export const lucideIconPickerNames = [
   "circle-question-mark", "info", "triangle-alert", "timer", "clock", "brain", "target", "puzzle",
   "rocket", "sparkles", "calculator", "hash", "chart-column", "chart-pie", "pencil", "type",
   "languages", "globe", "map", "image", "palette", "shapes", "heart", "download", "upload",
-  "share-2", "settings", "user", "users", "eye", "search", "plus", "minus",
+  "share-2", "settings", "user", "users", "eye", "search", "plus", "minus", "armchair", "shower-head", "car-taxi-front",
+  "pill", "hourglass", "coffee",
 ] as LucideIconName[];
 
 

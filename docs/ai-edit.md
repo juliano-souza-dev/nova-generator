@@ -402,6 +402,13 @@ export desenha para fora; a caixa do texto é medida no preview e
 estimada no export (máscara em texto pode deslocar alguns px); o ícone
 Lucide ancorado recebe efeitos no preview, não no export.
 
+**Emoji × export:** o ícone emoji da camada de texto (e emoji dentro do
+texto/elemento) aparece no preview, mas é **omitido no MP4 exportado** —
+o `drawtext` do FFmpeg usa uma única fonte, sem fallback de emoji, e o
+emoji viraria caixa vazia (tofu). A omissão é limpa: sem caixa e sem
+espaço sobrando, o texto não desloca. Para um ícone que apareça no
+export, use ícone Lucide (viaja como PNG).
+
 Exemplo aplicado ao Take (glow verde + contorno no TAKE gigante, sombra
 suave na expressão, máscara circular com sombra numa imagem — troque o
 id da imagem pelo de `overlays` no estado):
@@ -786,3 +793,8 @@ Exemplo aplicado ao Take (expressões em `words`, TAKE gigante em
 { "op": "update", "id": "s0a", "preset": "words", "staggerMs": 110, "exitFade": true }
 { "op": "update", "id": "m01", "preset": "letters", "staggerMs": 70, "unitDurationMs": 520 }
 ```
+
+
+## Ícones Lucide em textos
+
+`add_text`/`update` aceitam `lucideIconName` (ex.: `camera`, `armchair`, `shower-head`, `car-taxi-front`, `pill`, `hourglass`, `coffee`), `lucideIconAnchor` (`left|right|top|bottom`), `lucideIconSize` e `lucideIconColor`. Ícone Lucide aparece no preview e no MP4 exportado (PNG). Emoji em `icon`/texto é só preview: no export é omitido limpo, nunca vira caixa vazia. Exemplo: `docs/examples/ai-edit-take-icons.json`.
