@@ -79,6 +79,19 @@ export const desktopApi = {
   saveTtkTimeline: (projectId: string, payload: string) =>
     invoke<void>("save_ttk_timeline", { projectId, payload }),
 
+  // Modo "Editar como IA": watcher do ai-edit.json na pasta do projeto +
+  // publicação do resumo da timeline em ai-edit-state.json (docs/ai-edit.md).
+  aiEditWatchStart: (projectId: string) =>
+    invoke<{ editPath: string; statePath: string }>("ai_edit_watch_start", { projectId }),
+
+  aiEditWatchStop: () => invoke<void>("ai_edit_watch_stop"),
+
+  aiEditWriteState: (projectId: string, payload: string) =>
+    invoke<void>("ai_edit_write_state", { projectId, payload }),
+
+  subscribeToAiEditOps: (onOps: (payload: { projectId: string; content: string }) => void) =>
+    listen<{ projectId: string; content: string }>("ai-edit:ops", event => onOps(event.payload)),
+
   listProjects: () => invoke<Project[]>("ttk_list_projects"),
 
   openProject: (projectId: string) =>

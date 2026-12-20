@@ -91,6 +91,22 @@ impl MediaStorage {
             .map_err(|error| format!("Não foi possível salvar a timeline: {error}"))
     }
 
+    /// Pasta do projeto (projects/<id>/), onde vivem timeline.json, media/
+    /// e os arquivos do modo "Editar como IA" (ai-edit.json /
+    /// ai-edit-state.json). Cria a pasta se ela tiver sumido, sempre com o
+    /// id validado como UUID (sem path traversal).
+    pub fn project_directory(&self, project_id: &str) -> Result<PathBuf, String> {
+        self.create_project_directory(project_id)
+    }
+
+    pub fn ai_edit_path(&self, project_id: &str) -> Result<PathBuf, String> {
+        Ok(self.project_directory(project_id)?.join("ai-edit.json"))
+    }
+
+    pub fn ai_edit_state_path(&self, project_id: &str) -> Result<PathBuf, String> {
+        Ok(self.project_directory(project_id)?.join("ai-edit-state.json"))
+    }
+
     pub fn project_media_directory(&self, project_id: &str) -> Result<PathBuf, String> {
         validate_project_id(project_id)?;
         let directory = self.projects_directory.join(project_id);

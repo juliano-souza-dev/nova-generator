@@ -1,0 +1,305 @@
+{
+  "version": "1.0",
+  "ops": [
+    {
+      "op": "clear_texts"
+    },
+    {
+      "op": "import_scene_spec",
+      "spec": {
+        "project": {
+          "aspectRatio": "9:16",
+          "language": [
+            "pt-BR",
+            "en"
+          ],
+          "title": "TAKE — uma palavra, muitos significados"
+        },
+        "scenes": [
+          {
+            "blocks": [
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#ffffff",
+                "durationMs": 7500,
+                "fontSize": 140,
+                "id": "b01",
+                "role": "title",
+                "startOffsetMs": 300,
+                "text": "*TAKE*",
+                "x": 50,
+                "y": 30
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#B8F34A",
+                "durationMs": 6900,
+                "fontSize": 44,
+                "id": "b02",
+                "role": "caption",
+                "startOffsetMs": 900,
+                "text": "UMA PALAVRA, MUITOS SIGNIFICADOS",
+                "x": 50,
+                "y": 44
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#ffffff",
+                "durationMs": 1600,
+                "fontSize": 84,
+                "id": "b03",
+                "role": "title",
+                "startOffsetMs": 8100,
+                "text": "TAKE A *PICTURE*",
+                "x": 50,
+                "y": 72
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#B8F34A",
+                "durationMs": 1400,
+                "fontSize": 48,
+                "id": "b04",
+                "role": "caption",
+                "startOffsetMs": 8300,
+                "text": "TIRAR UMA FOTO",
+                "x": 50,
+                "y": 82
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#ffffff",
+                "durationMs": 1500,
+                "fontSize": 84,
+                "id": "b05",
+                "role": "title",
+                "startOffsetMs": 9800,
+                "text": "TAKE A *SEAT*",
+                "x": 50,
+                "y": 72
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#B8F34A",
+                "durationMs": 1300,
+                "fontSize": 48,
+                "id": "b06",
+                "role": "caption",
+                "startOffsetMs": 10000,
+                "text": "SENTAR-SE",
+                "x": 50,
+                "y": 82
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#ffffff",
+                "durationMs": 1500,
+                "fontSize": 84,
+                "id": "b07",
+                "role": "title",
+                "startOffsetMs": 11400,
+                "text": "TAKE A *SHOWER*",
+                "x": 50,
+                "y": 72
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#B8F34A",
+                "durationMs": 1300,
+                "fontSize": 48,
+                "id": "b08",
+                "role": "caption",
+                "startOffsetMs": 11600,
+                "text": "TOMAR BANHO",
+                "x": 50,
+                "y": 82
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#ffffff",
+                "durationMs": 1600,
+                "fontSize": 84,
+                "id": "b09",
+                "role": "title",
+                "startOffsetMs": 14000,
+                "text": "TAKE A *TAXI*",
+                "x": 50,
+                "y": 72
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#B8F34A",
+                "durationMs": 1400,
+                "fontSize": 48,
+                "id": "b10",
+                "role": "caption",
+                "startOffsetMs": 14200,
+                "text": "PEGAR UM TÁXI",
+                "x": 50,
+                "y": 82
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#ffffff",
+                "durationMs": 1700,
+                "fontSize": 72,
+                "id": "b11",
+                "role": "title",
+                "startOffsetMs": 15700,
+                "text": "TAKE YOUR *MEDICINE*",
+                "x": 50,
+                "y": 72
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#B8F34A",
+                "durationMs": 1500,
+                "fontSize": 44,
+                "id": "b12",
+                "role": "caption",
+                "startOffsetMs": 15900,
+                "text": "TOMAR SEU MEDICAMENTO",
+                "x": 50,
+                "y": 82
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#ffffff",
+                "durationMs": 2200,
+                "fontSize": 84,
+                "id": "b13",
+                "role": "title",
+                "startOffsetMs": 18300,
+                "text": "TAKE YOUR *TIME*",
+                "x": 50,
+                "y": 72
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#B8F34A",
+                "durationMs": 2000,
+                "fontSize": 48,
+                "id": "b14",
+                "role": "caption",
+                "startOffsetMs": 19500,
+                "text": "NÃO TENHA PRESSA",
+                "x": 50,
+                "y": 82
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#ffffff",
+                "durationMs": 1800,
+                "fontSize": 84,
+                "id": "b15",
+                "role": "title",
+                "startOffsetMs": 22800,
+                "text": "TAKE IT *EASY*",
+                "x": 50,
+                "y": 72
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#B8F34A",
+                "durationMs": 1600,
+                "fontSize": 48,
+                "id": "b16",
+                "role": "caption",
+                "startOffsetMs": 24000,
+                "text": "RELAXE. VÁ COM CALMA.",
+                "x": 50,
+                "y": 82
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#ffffff",
+                "durationMs": 3500,
+                "fontSize": 64,
+                "id": "b17",
+                "role": "title",
+                "startOffsetMs": 26200,
+                "text": "NÃO DECORE A PALAVRA.",
+                "x": 50,
+                "y": 40
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#ffffff",
+                "durationMs": 3500,
+                "fontSize": 64,
+                "id": "b18",
+                "role": "title",
+                "startOffsetMs": 28200,
+                "text": "ENTENDA O *CONTEXTO*.",
+                "x": 50,
+                "y": 52
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#ffffff",
+                "durationMs": 3300,
+                "fontSize": 140,
+                "id": "b19",
+                "role": "title",
+                "startOffsetMs": 32200,
+                "text": "*TAKE*",
+                "x": 50,
+                "y": 34
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#B8F34A",
+                "durationMs": 2700,
+                "fontSize": 44,
+                "id": "b20",
+                "role": "caption",
+                "startOffsetMs": 32800,
+                "text": "UMA PALAVRA. MUITAS POSSIBILIDADES.",
+                "x": 50,
+                "y": 50
+              },
+              {
+                "accent": "#B8F34A",
+                "align": "center",
+                "color": "#A5A9AD",
+                "durationMs": 2300,
+                "fontSize": 40,
+                "id": "b21",
+                "role": "caption",
+                "startOffsetMs": 33200,
+                "text": "ihubenglish.com",
+                "x": 50,
+                "y": 88
+              }
+            ],
+            "durationMs": 35600,
+            "id": "take-composicao",
+            "layout": "freeform",
+            "name": "Projeto Take — textos alinhados à narração"
+          }
+        ],
+        "version": "1.0"
+      }
+    }
+  ]
+}

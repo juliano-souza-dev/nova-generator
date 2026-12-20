@@ -777,3 +777,14 @@
 .mg-glow-pulse-shape{animation:mgGlowPulseShape 1.6s ease-in-out infinite;will-change:filter}
 @keyframes mgGlowPulseText{0%,100%{filter:brightness(.82)}50%{filter:brightness(1.25)}}
 @keyframes mgGlowPulseShape{0%,100%{filter:drop-shadow(0 0 var(--mg-glow-radius,10px) var(--mg-glow-color,#22d3ee)) brightness(.82)}50%{filter:drop-shadow(0 0 calc(var(--mg-glow-radius,10px)*1.6) var(--mg-glow-color,#22d3ee)) brightness(1.25)}}
+
+/* Modo "Editar como IA" */
+.editor-tool-rail button.ai-edit-on{color:#B8F34A}
+.ai-edit-panel{display:flex;flex-direction:column;gap:12px;padding:4px 2px}
+.ai-edit-panel>p{font-size:10px;line-height:1.55;color:#9992a2;margin:0}
+.ai-edit-panel>button{display:flex;align-items:center;justify-content:center;gap:7px;min-height:36px;font-size:11px}
+.ai-edit-panel>small{font-size:9px;line-height:1.5;color:#7d7789}
+.ai-edit-paths{display:flex;flex-direction:column;gap:9px}
+.ai-edit-paths label{display:flex;flex-direction:column;gap:4px;font-size:9px;color:#9992a2}
+.ai-edit-paths code{display:block;padding:7px 9px;border:1px solid #322d3d;border-radius:7px;background:#17151d;color:#d9cafa;font-size:9px;line-height:1.5;word-break:break-all;user-select:all}
+.ai-edit-panel .sound-library-message{margin-bottom:0}

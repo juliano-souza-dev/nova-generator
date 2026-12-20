@@ -304,6 +304,9 @@ pub fn run() {
             ttk::commands::transcription::check_local_asr,
             ttk::commands::transcription::install_local_asr,
             ttk::commands::export::export_timeline,
+            ttk::commands::ai_edit::ai_edit_watch_start,
+            ttk::commands::ai_edit::ai_edit_watch_stop,
+            ttk::commands::ai_edit::ai_edit_write_state,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Nova Generator")

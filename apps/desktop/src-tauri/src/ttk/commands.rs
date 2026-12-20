@@ -1,4 +1,5 @@
 // Tauri command facade. Each feature owns its command handlers and implementation.
+pub mod ai_edit;
 pub mod export;
 pub mod media;
 pub mod sounds;

@@ -29,12 +29,13 @@ import type { MotionElement, MotionElementKind } from "./features/motion-graphic
 import ElementPreview from "./features/motion-graphics/ElementPreview";
 import ElementProperties from "./features/motion-graphics/ElementProperties";
 import { buildExportTimelinePayload } from "./features/export/payload";
+import { applyAiEditOps } from "./features/ai-edit/ops";
 import { transcriptToCaptions } from "./features/motion-graphics/transcript-import";
 import { useGlobalSounds } from "./features/sounds/useGlobalSounds";
 import SubtitleTimingAdjuster, { type SubtitleTimingCue } from "../../media/SubtitleTimingAdjuster";
 export { supportedLucideIconNames } from "./features/motion-graphics/icon-library";
 
-import { AudioLines, Film, Plus, Play, Pause, Trash2, Scissors, Copy, SkipBack, SkipForward, Volume2, VolumeX, Music2, Type, WandSparkles, MousePointer2, ChevronLeft, ChevronRight, Download, LoaderCircle, PanelsTopLeft, FileJson, Upload, Eye, Search, Image, ShieldCheck, Captions, Layers, Clock3, Undo2, Redo2, Shapes, Sparkles } from "lucide-react";
+import { AudioLines, Film, Plus, Play, Pause, Trash2, Scissors, Copy, SkipBack, SkipForward, Volume2, VolumeX, Music2, Type, WandSparkles, MousePointer2, ChevronLeft, ChevronRight, Download, LoaderCircle, PanelsTopLeft, FileJson, Upload, Eye, Search, Image, ShieldCheck, Captions, Layers, Clock3, Undo2, Redo2, Shapes, Sparkles, Bot } from "lucide-react";
 import { SCENE_TEMPLATES, buildTemplateScene, createSceneSpecFromMotion, validateSceneSpec } from "./shared/scene-spec";
 
 type CaptionGlobalStyle = Required<Pick<MotionGraphic, "fontFamily" | "fontSize" | "fontWeight" | "textAlign" | "x" | "y" | "captionWidth" | "captionBackgroundColor" | "captionBackgroundOpacity" | "captionPaddingEm" | "color" | "accent" | "captionMode">>;
@@ -231,8 +232,12 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
   }, [projectId]);
 
   const [selectedMotionId, setSelectedMotionId] = useState<string | null>(null);
-  const [activeTool, setActiveTool] = useState<"media" | "audio" | "text" | "captions" | "effects" | "templates">("media");
+  const [activeTool, setActiveTool] = useState<"media" | "audio" | "text" | "captions" | "effects" | "templates" | "ai">("media");
   const [sceneSpecMessage, setSceneSpecMessage] = useState("");
+  // Modo "Editar como IA": watcher do ai-edit.json + status no painel.
+  const [aiEditOn, setAiEditOn] = useState(false);
+  const [aiEditPaths, setAiEditPaths] = useState<{ editPath: string; statePath: string } | null>(null);
+  const [aiEditStatus, setAiEditStatus] = useState("Desligado.");
   const [timingAdjusterOpen, setTimingAdjusterOpen] = useState(false);
   const [iconSearch, setIconSearch] = useState("");
   const [selectedTransition, setSelectedTransition] = useState<TimelineClip["transitionType"] | null>(null);
@@ -349,8 +354,8 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
     const session = state.session;
     setPlayheadMs(session?.playheadMs ?? 0);
     setTimelineZoom(session?.timelineZoom ?? 100);
-    setActiveTool(session && ["media", "audio", "text", "captions", "effects", "templates"].includes(session.activeTool)
-      ? session.activeTool as "media" | "audio" | "text" | "captions" | "effects" | "templates"
+    setActiveTool(session && ["media", "audio", "text", "captions", "effects", "templates", "ai"].includes(session.activeTool)
+      ? session.activeTool as "media" | "audio" | "text" | "captions" | "effects" | "templates" | "ai"
       : "media");
     setSelectedId(session?.selectedId ?? null);
     setSelectedMotionId(session?.selectedMotionId ?? null);
@@ -1154,6 +1159,85 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
       setSceneSpecMessage("Falha ao importar Scene Spec: " + String(error));
     }
   }
+
+  // ---- Modo "Editar como IA" ---------------------------------------------
+  // Ligado: o backend vigia ai-edit.json na pasta do projeto e emite
+  // `ai-edit:ops`; aqui aplicamos as operações nas camadas de texto (o
+  // autosave existente persiste) sem mover o playhead. Desligado: watcher
+  // parado, zero custo. Formato: docs/ai-edit.md.
+  useEffect(() => {
+    if (!aiEditOn) return;
+    if (!isDesktopRuntime) {
+      setAiEditStatus("Disponível apenas no aplicativo desktop.");
+      return;
+    }
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    setAiEditStatus("Ligando o watcher…");
+    void (async () => {
+      try {
+        const paths = await desktopApi.aiEditWatchStart(projectId);
+        if (cancelled) return;
+        setAiEditPaths(paths);
+        setAiEditStatus("Aguardando operações da IA…");
+        unlisten = await desktopApi.subscribeToAiEditOps(payload => {
+          if (payload.projectId !== projectId) return;
+          const result = applyAiEditOps(motionRef.current, payload.content);
+          const time = new Date().toLocaleTimeString("pt-BR");
+          if (result.applied > 0) {
+            setMotion(result.next);
+            if (result.lastTouchedId) setSelectedMotionId(result.lastTouchedId);
+          }
+          const parts = [
+            result.applied > 0
+              ? `Aplicado às ${time}: ${result.applied} operação(ões).`
+              : `Nada aplicado às ${time}.`,
+            ...result.errors,
+          ];
+          setAiEditStatus(parts.join(" "));
+        });
+        if (cancelled) unlisten();
+      } catch (error) {
+        if (!cancelled) setAiEditStatus("Não foi possível ligar: " + String(error));
+      }
+    })();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+      void desktopApi.aiEditWatchStop().catch(() => undefined);
+    };
+  }, [aiEditOn, projectId, setMotion]);
+
+  // Publica o resumo da timeline em ai-edit-state.json (debounce) para a IA
+  // ler o estado sem screenshot — só com o modo ligado.
+  useEffect(() => {
+    if (!aiEditOn || !isDesktopRuntime || !timelineLoaded) return;
+    const timer = window.setTimeout(() => {
+      const summary = {
+        version: "1.0",
+        projectId,
+        updatedAt: new Date().toISOString(),
+        playheadMs: Math.round(playheadMs),
+        texts: textLayers.map(item => ({
+          id: item.id, text: item.text, startMs: Math.round(item.startMs),
+          endMs: Math.round(item.endMs), x: item.x, y: item.y,
+          fontSize: item.fontSize, color: item.color, accent: item.accent,
+          preset: item.preset, visible: item.visible !== false,
+        })),
+        captionsCount: captions.length,
+        clips: clips.map(clip => ({
+          id: clip.id, assetId: clip.assetId,
+          timelineStartMs: Math.round(clip.timelineStartMs),
+          sourceStartMs: Math.round(clip.sourceStartMs),
+          sourceEndMs: Math.round(clip.sourceEndMs),
+        })),
+      };
+      void desktopApi.aiEditWriteState(projectId, JSON.stringify(summary, null, 2))
+        .catch(() => undefined);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [aiEditOn, timelineLoaded, projectId, playheadMs, textLayers, captions, clips]);
+
   useEffect(() => {
     if (!playing) return;
     for (const item of imageOverlays) {
@@ -1542,6 +1626,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
       <button className={activeTool === "captions" ? "active" : ""} onClick={() => { setActiveTool("captions"); if (selectedMotion && !selectedMotion.isCaption) setSelectedMotionId(null); setSelectedOverlayId(null); }}><Captions size={19}/><small>Legendas</small></button>
       <button className={activeTool === "effects" ? "active" : ""} onClick={() => setActiveTool("effects")}><WandSparkles size={19}/><small>Efeitos</small></button>
       <button className={activeTool === "templates" ? "active" : ""} onClick={() => setActiveTool("templates")}><PanelsTopLeft size={19}/><small>Modelos</small></button>
+      <button className={(activeTool === "ai" ? "active " : "") + (aiEditOn ? "ai-edit-on" : "")} onClick={() => setActiveTool("ai")} title={aiEditOn ? "Editar como IA: ligado" : "Editar como IA: desligado"}><Bot size={19}/><small>IA{aiEditOn ? " ●" : ""}</small></button>
           </aside>
     <aside className="editor-content-panel">
       {activeTool === "media" && <>
@@ -1641,6 +1726,21 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onStart
           <button className="secondary-action" type="button" onClick={exportSceneSpec}><Download size={14}/> Exportar JSON</button>
         </div>
         {sceneSpecMessage && <div className="sound-library-message" role="status">{sceneSpecMessage}</div>}
+      </>}
+      {activeTool === "ai" && <>
+        <div className="editor-panel-head"><div><b>Editar como IA</b><small>A IA edita a timeline escrevendo JSON — você vê acontecer aqui, sem cliques.</small></div><span className="preview-live">{aiEditOn ? "LIGADO" : "DESLIGADO"}</span></div>
+        <div className="ai-edit-panel">
+          <button type="button" className={aiEditOn ? "secondary-action" : "primary"} onClick={() => { setAiEditOn(current => !current); if (aiEditOn) setAiEditStatus("Desligado."); }}>
+            <Bot size={14}/> {aiEditOn ? "Desligar modo IA" : "Ligar modo IA"}
+          </button>
+          <p>Com o modo ligado, a IA escreve operações em <b>ai-edit.json</b> na pasta deste projeto e elas são aplicadas na hora nas camadas de texto. O resumo atual da timeline fica em <b>ai-edit-state.json</b> para ela ler.</p>
+          {aiEditPaths && <div className="ai-edit-paths">
+            <label>Operações (a IA escreve)<code>{aiEditPaths.editPath}</code></label>
+            <label>Estado (a IA lê)<code>{aiEditPaths.statePath}</code></label>
+          </div>}
+          <div className="sound-library-message" role="status">{aiEditStatus}</div>
+          <small>Operações: add_text, update, remove, clear_texts e import_scene_spec. Formato completo em docs/ai-edit.md. Legendas não são alteradas por este modo.</small>
+        </div>
       </>}
       {activeTool === "effects" && <>
         <div className="editor-panel-head"><div><b>Transições e sons</b><small>Posicione o marcador na timeline, escolha uma transição e insira.</small></div></div>
