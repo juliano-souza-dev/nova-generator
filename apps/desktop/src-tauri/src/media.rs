@@ -260,6 +260,10 @@ fn nova_import_media_files_blocking(app: AppHandle, project_id: String, paths: V
     append_assets(&root, &assets)
     })();
     if let Err(e) = import_result { for p in created { let _ = fs::remove_file(p); } return Err(e); }
+    // Mídia única do projeto: a importada (vídeo preferido) associa direto.
+    if let Some(asset) = assets.iter().find(|a| a.kind == "video").or_else(|| assets.first()) {
+        let _ = crate::set_project_media_internal(&app, &project_id, &asset.id);
+    }
     Ok(assets)
 }
 
@@ -313,6 +317,8 @@ pub async fn nova_trim_youtube_cache(app: AppHandle, project_id: String, video_i
             source_url: Some(format!("https://www.youtube.com/watch?v={video_id}")), source_video_id: Some(video_id),
             source_start_ms: Some(start_ms), source_end_ms: Some(end_ms), duration_ms: Some(end_ms-start_ms), created_at: now_ms() };
         if let Err(e) = append_assets(&root, std::slice::from_ref(&asset)) { let _ = fs::remove_file(output); return Err(e); }
+        // O trecho recortado é a mídia única do projeto.
+        let _ = crate::set_project_media_internal(&app, &project_id, &asset.id);
         Ok(asset)
     }).await.map_err(|e| format!("O recorte foi interrompido: {e}"))?
 }

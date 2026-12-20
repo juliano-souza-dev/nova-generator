@@ -25,6 +25,12 @@ struct Project {
     project_type: String,
     #[serde(default)]
     ttk_project_id: Option<String>,
+    /// Mídia única do projeto "Mídia e legendas" (um vídeo = uma mídia).
+    /// Projetos antigos com vários arquivos vinculados: a primeira mídia
+    /// (vídeo preferido) vira esta; as demais ficam preservadas em
+    /// media.json como legado, sem perda de dados.
+    #[serde(default)]
+    media_asset_id: Option<String>,
     created_at: String,
     updated_at: String,
 }
@@ -81,9 +87,48 @@ fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
+/// Migração segura p/ mídia única: projeto comum sem media_asset_id mas com
+/// arquivos vinculados antigos ganha a primeira mídia (vídeo preferido)
+/// associada direto; nada é apagado — excedentes seguem em media.json.
+fn migrate_project_media(app: &tauri::AppHandle, projects: &mut [Project]) -> bool {
+    let mut changed = false;
+    for project in projects.iter_mut() {
+        if project.project_type == "ttk_media" || project.media_asset_id.is_some() { continue; }
+        let file = match app.path().app_data_dir() {
+            Ok(dir) => dir.join("projects").join(&project.id).join("media.json"),
+            Err(_) => continue,
+        };
+        let Ok(raw) = fs::read_to_string(&file) else { continue };
+        let Ok(items) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) else { continue };
+        let pick = items.iter().find(|i| i.get("kind").and_then(|v| v.as_str()) == Some("video"))
+            .or_else(|| items.first());
+        if let Some(id) = pick.and_then(|i| i.get("id")).and_then(|v| v.as_str()) {
+            project.media_asset_id = Some(id.to_string());
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub(crate) fn set_project_media_internal(app: &tauri::AppHandle, project_id: &str, asset_id: &str) -> Result<(), String> {
+    let mut projects = read_projects(app)?;
+    let project = projects.iter_mut().find(|p| p.id == project_id).ok_or("Projeto não encontrado.")?;
+    project.media_asset_id = Some(asset_id.to_string());
+    project.updated_at = now();
+    write_projects(app, &projects)
+}
+
+#[tauri::command]
+fn set_project_media(app: tauri::AppHandle, project_id: String, asset_id: String) -> Result<(), String> {
+    set_project_media_internal(&app, &project_id, &asset_id)
+}
+
 #[tauri::command]
 fn list_projects(app: tauri::AppHandle) -> Result<Vec<Project>, String> {
     let mut projects = read_projects(&app)?;
+    if migrate_project_media(&app, &mut projects) {
+        let _ = write_projects(&app, &projects);
+    }
     projects.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     Ok(projects)
 }
@@ -100,7 +145,7 @@ fn create_project(app: tauri::AppHandle, name: String, project_type: String) -> 
     let timestamp = now();
     let project = Project {
         id: new_id(), name: name.to_string(), status: "in_progress".into(),
-        project_type, ttk_project_id, created_at: timestamp.clone(), updated_at: timestamp,
+        project_type, ttk_project_id, media_asset_id: None, created_at: timestamp.clone(), updated_at: timestamp,
     };
     let mut projects = read_projects(&app)?;
     projects.push(project.clone());
@@ -119,7 +164,7 @@ fn duplicate_project(app: tauri::AppHandle, id: String) -> Result<Project, Strin
     } else { None };
     let copy = Project {
         id: new_id(), name: copy_name, status: "in_progress".into(),
-        project_type: original.project_type.clone(), ttk_project_id,
+        project_type: original.project_type.clone(), ttk_project_id, media_asset_id: None,
         created_at: timestamp.clone(), updated_at: timestamp,
     };
     projects.push(copy.clone());
@@ -253,7 +298,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| { ttk::setup(app)?; Ok(()) })
         .invoke_handler(tauri::generate_handler![
-            list_projects, create_project, duplicate_project, delete_project, update_project_status, rename_project, save_external_translation_package, save_generated_json,
+            list_projects, create_project, duplicate_project, delete_project, update_project_status, rename_project, set_project_media, save_external_translation_package, save_generated_json,
             voice_system::list_voice_engines, voice_system::list_voice_effects,
             media::nova_inspect_youtube, media::nova_prepare_youtube_cache, media::nova_authorize_youtube_preview, media::list_project_media,
             media::nova_import_media_files, media::nova_trim_youtube_cache,

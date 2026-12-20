@@ -265,10 +265,20 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
   const [selectedMotionId, setSelectedMotionId] = useState<string | null>(null);
   const [activeTool, setActiveTool] = useState<"media" | "audio" | "text" | "captions" | "effects" | "templates" | "ai">("media");
   const [sceneSpecMessage, setSceneSpecMessage] = useState("");
-  // Modo "Editar como IA": watcher do ai-edit.json + status no painel.
-  const [aiEditOn, setAiEditOn] = useState(false);
+  // Modo "Editar como IA": LIGADO POR PADRÃO ao abrir (preferência
+  // persistida por contexto); watcher do ai-edit.json + status no painel.
+  const [aiEditOn, setAiEditOnState] = useState(() => {
+    try { return localStorage.getItem("nova-ai-edit:ttk") !== "off"; } catch { return true; }
+  });
+  const setAiEditOn = (value: boolean | ((current: boolean) => boolean)) => {
+    setAiEditOnState(current => {
+      const next = typeof value === "function" ? value(current) : value;
+      try { localStorage.setItem("nova-ai-edit:ttk", next ? "on" : "off"); } catch { /* segue */ }
+      return next;
+    });
+  };
   const [aiEditPaths, setAiEditPaths] = useState<{ editPath: string; statePath: string } | null>(null);
-  const [aiEditStatus, setAiEditStatus] = useState("Desligado.");
+  const [aiEditStatus, setAiEditStatus] = useState("Ligando o watcher…");
   // Snapshots síncronos para o handler assíncrono do modo IA (importação de
   // mídia pode demorar; aplicar sobre o estado mais recente, não o do render).
   const clipsRef = useRef<TimelineClip[]>(clips);

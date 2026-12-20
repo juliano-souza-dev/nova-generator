@@ -836,7 +836,9 @@ timing invalida o alinhamento de palavras, salvo `keepAlignment:true`),
 `remove_cue`, `split_cue` (atMs ou wordIndex; firstText/secondText),
 `merge_cues` (ids), `set_translation`, `set_speaker` (id ou fromSpeaker),
 `shift_cues` (deltaMs/fromMs), `select_cue` (seek opcional),
-`clear_cues` (exige `confirm:true`). Autosave imediato
+`clear_cues` (exige `confirm:true`), jobs `start_transcription`/
+`start_alignment`/`start_translation`/`export_package` (ver produção).
+Autosave imediato
 (save_project_subtitles/translations); o playhead não se move sozinho.
 Exemplo: [`examples/ai-edit-cues.json`](examples/ai-edit-cues.json).
 
@@ -846,9 +848,11 @@ Ops: `create_project` (name/projectType ttk_media|original/open),
 `open_project`, `delete_project` (exige `confirm:true`).
 Exemplo: [`examples/ai-edit-projects.json`](examples/ai-edit-projects.json).
 
-### `media` — Biblioteca do projeto (por projeto)
-Ops: `import_media` (paths absolutos), `rename_media` (id ou name +
-newName), `open_editor`, `export_package` (abre o salvar do pacote iHub).
+### `media` — Mídia única do projeto (por projeto)
+Ops: `import_media` (um path absoluto; associa direto ao projeto),
+`import_from_url`/`create_production` (link + recorte + pipeline, ver
+produção completa), `rename_media`, `open_editor`, `export_package`
+(path opcional; sem path abre o salvar do pacote iHub).
 Exemplo: [`examples/ai-edit-media.json`](examples/ai-edit-media.json).
 
 ### `settings` — Configurações
@@ -860,7 +864,70 @@ UI, de propósito: são ações destrutivas/pesadas com confirmação visual.
 Exemplo: [`examples/ai-edit-settings.json`](examples/ai-edit-settings.json).
 
 Limites honestos: clonagem de voz por áudio de referência (upload de
-arquivo), transcrição/alinhamento/tradução automáticos e exportação de
-vídeo continuam sendo disparados pela UI (são jobs longos com progresso);
-o modo IA prepara todo o estado ao redor deles. QA visual no Windows é do
-usuário, como no ttk.
+arquivo) e exportação de vídeo do ttk continuam pela UI. QA visual no
+Windows é do usuário, como no ttk.
+
+## Modo IA ligado por padrão + produção ponta a ponta (2026-12-20)
+
+O modo IA **inicia ligado** em todas as telas (ttk, voice, cues, projects,
+media, settings): abrir a tela/projeto ativa o watcher e publica o estado,
+sem clique. Baseline continua valendo (arquivo antigo não reaplica).
+Desligar no painel persiste a preferência por contexto neste aparelho
+(`nova-ai-edit:<contexto>`).
+
+### Mídia única do projeto
+Projeto "Mídia e legendas" tem **uma mídia associada direto**
+(`media_asset_id` no projeto) — não existe mais a área "Arquivos
+vinculados / Conteúdo do projeto". Importar arquivo ou recortar do
+YouTube associa a mídia ao projeto na hora. Migração de projetos antigos:
+a primeira mídia vinculada (vídeo preferido) vira a mídia do projeto;
+excedentes ficam preservados em `media.json` como legado
+(`legacyMediaCount` no estado), sem perda de dados e fora da UI.
+Estado do contexto `media`: `media` (única ou null), `legacyMediaCount`,
+`production`. `import_media` aceita um arquivo por vez.
+
+### Produção completa por link + recorte
+Na home (contexto `projects`), uma op faz tudo "por baixo dos panos",
+ativando os mesmos comandos/handlers da interface (progresso visível no
+TaskCenter como se fosse clique):
+
+```json
+{ "version": "1.0", "context": "projects", "ops": [
+  { "op": "create_production",
+    "url": "https://www.youtube.com/watch?v=...",
+    "start": "0:00", "end": "0:58",
+    "steps": ["transcribe", "align", "translate", "export"] }
+] }
+```
+
+- `name` opcional; sem ele, o projeto nasce com o título do vídeo.
+- Recorte: `start`/`end` em segundos ou `"mm:ss"`/`"hh:mm:ss"`, ou
+  `startMs`/`endMs`. Sem `end`, vai até o fim do vídeo.
+- `quality` (altura máxima, padrão 1080), `language` (transcrição/
+  alinhamento), `exportPath` (sem ele, o export abre o diálogo salvar).
+- Fluxo: consultar vídeo → criar projeto "Mídia e legendas" → abrir →
+  baixar (aguarda, com progresso) → recortar e associar → abrir editor →
+  transcrever → alinhar → traduzir → exportar pacote.
+- No contexto `media`, `import_from_url`/`create_production` faz o mesmo
+  dentro do projeto atual. Exemplo:
+  [`examples/ai-edit-producao-completa.json`](examples/ai-edit-producao-completa.json).
+
+### Como o agente acompanha (sem olhar a tela)
+O estado publicado (`ai-edit-state.json`) dos contextos projects/media/
+cues traz `production`: `stage` (inspect|create_project|download|trim|
+transcribe|align|translate|export|done|failed), `status`, `percent`,
+`message`, `error`, `projectId/projectName`, `assetId/assetName`,
+`artifacts` (original, trecho, pacote com path), `cuesCount`,
+`translationsCount`. No contexto `cues` há também `job` (job avulso),
+`cuesCount`, `translationsCount`, `alignedCues`.
+
+### Jobs avulsos no contexto `cues`
+`start_transcription` (language/localModel; com cues existentes exige
+`confirm:true`, pois apaga cues/traduções), `start_alignment` (language),
+`start_translation` (com tradução existente exige `confirm:true`),
+`export_package` (path/exportPath opcional). Mesmos handlers dos botões.
+
+Limites honestos: download depende do yt-dlp/FFmpeg instalados (a tela de
+dependências continua na UI); URL precisa ser do YouTube (validação do
+backend); tradução usa o provedor configurado (ex.: Groq precisa estar
+autorizado); alinhamento precisa do idioma registrado ou informado.

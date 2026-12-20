@@ -8,6 +8,7 @@ import { runTrackedTask } from "../tasks/TaskCenter";
 import MediaEditor from "./MediaEditor";
 import AiEditPanel, { useAiEdit } from "../ai-edit/AiEditPanel";
 import { applyMediaOps } from "../ai-edit/ops-domains";
+import { loadProduction, newProduction, saveProduction, subscribeProduction, updateProduction, type AiProduction } from "../ai-edit/production";
 
 type Asset = { id:string; name:string; kind:string; sizeBytes:number; source:string; relativePath:string; durationMs?:number|null; sourceVideoId?:string|null; sourceStartMs?:number|null; sourceEndMs?:number|null };
 type Inspection = { videoId:string; url:string; title:string; channel?:string|null; durationMs?:number|null; thumbnail?:string|null; qualities:number[] };
@@ -16,21 +17,74 @@ type Progress = { projectId:string; status:string; percent:number; message:strin
 const time = (ms?:number|null) => ms == null ? "--:--" : String(Math.floor(ms/60000)).padStart(2,"0") + ":" + String(Math.floor(ms/1000%60)).padStart(2,"0");
 const size = (n:number) => n < 1048576 ? Math.round(n/1024) + " KB" : (n/1048576).toFixed(1) + " MB";
 
-export default function MediaWorkspace({projectId,projectName,onProjectUpdated}:{projectId:string;projectName:string;onProjectUpdated?:()=>void}) {
+export default function MediaWorkspace({projectId,projectName,mediaAssetId,onProjectUpdated}:{projectId:string;projectName:string;mediaAssetId?:string|null;onProjectUpdated?:()=>void}) {
  const [assets,setAssets]=useState<Asset[]>([]),[url,setUrl]=useState(""),[info,setInfo]=useState<Inspection|null>(null),[cache,setCache]=useState<Cache|null>(null);
  const [quality,setQuality]=useState(1080),[start,setStart]=useState(0),[end,setEnd]=useState(0),[busy,setBusy]=useState(false);
  const [error,setError]=useState(""),[notice,setNotice]=useState(""),[progress,setProgress]=useState<Progress|null>(null),[exporting,setExporting]=useState(false);
  const [previewUrl,setPreviewUrl]=useState(""),[trimOpen,setTrimOpen]=useState(false),[editingAsset,setEditingAsset]=useState<Asset|null>(null);
  const videoRef=useRef<HTMLVideoElement|null>(null);
+ const [production,setProduction]=useState<AiProduction|null>(()=>loadProduction());
+ useEffect(()=>subscribeProduction(setProduction),[]);
+ const productionRunning=useRef<string|null>(null);
+ // Produção IA neste projeto: download → recorte → abre o editor, que roda
+ // transcrição/alinhamento/tradução/export. Mesmos comandos da interface.
+ async function runProduction(prod:AiProduction){
+  if(productionRunning.current===prod.id)return;
+  productionRunning.current=prod.id;
+  setBusy(true);setError("");
+  try{
+   setUrl(prod.url);
+   updateProduction({stage:"inspect",status:"running",error:null,message:"Consultando o vídeo…"});
+   const inspected=await runTrackedTask("download","Consultar vídeo (IA)",()=>invoke<Inspection>("nova_inspect_youtube",{url:prod.url}));
+   setInfo(inspected);setQuality(prod.quality);
+   const endMs=prod.endMs??inspected.durationMs??null;
+   if(endMs===null||endMs-prod.startMs<300)throw new Error("Recorte inválido para a duração do vídeo.");
+   updateProduction({stage:"download",percent:1,message:`Baixando "${inspected.title}"…`});
+   setProgress({projectId,status:"running",percent:1,message:"Baixando vídeo..."});
+   const cached=await runTrackedTask("download","Baixar vídeo original (IA)",()=>invoke<Cache>("nova_prepare_youtube_cache",{projectId,url:inspected.url,maxHeight:prod.quality}));
+   setCache(cached);
+   updateProduction({stage:"trim",percent:null,message:"Recortando o trecho…",
+     artifacts:[{kind:"video_original",id:cached.videoId,name:cached.title}]});
+   const asset=await runTrackedTask("trim","Recortar vídeo (IA)",()=>invoke<Asset>("nova_trim_youtube_cache",{projectId,videoId:cached.videoId,startMs:prod.startMs,endMs}));
+   setAssets(v=>[asset,...v.filter(a=>a.id!==asset.id)]);
+   setNotice("Trecho adicionado ao projeto pela IA.");
+   setProgress({projectId,status:"completed",percent:100,message:"Importação concluída."});
+   const nextStage=prod.steps[0]??"done";
+   updateProduction({assetId:asset.id,assetName:asset.name,stage:nextStage,
+     status:prod.steps.length?"running":"completed",
+     message:prod.steps.length?"Trecho pronto. Abrindo o editor para o pipeline…":"Produção concluída (sem pipeline).",
+     artifacts:[{kind:"video_original",id:cached.videoId,name:cached.title},{kind:"clip",id:asset.id,name:asset.name}]});
+   if(prod.steps.length)setEditingAsset(asset);
+  }catch(e){
+   setError(String(e));
+   updateProduction({stage:"failed",status:"failed",error:String(e),message:"Falha na produção."});
+  }finally{setBusy(false);productionRunning.current=null;}
+ }
+ useEffect(()=>{
+  const prod=loadProduction();
+  if(prod&&prod.status==="running"&&prod.projectId===projectId&&["inspect","create_project","download","trim"].includes(prod.stage))
+   void runProduction(prod);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+ },[projectId]);
+ // progresso do download refletido no estado publicado
+ useEffect(()=>{
+  if(progress&&production?.status==="running"&&production.projectId===projectId&&production.stage==="download")
+   updateProduction({percent:progress.percent,message:progress.message});
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+ },[progress]);
  const durationSeconds=(cache?.durationMs??info?.durationMs??0)/1000;
  const refresh=useCallback(async()=>{try{setAssets(await invoke<Asset[]>("list_project_media",{projectId}));}catch(e){setError(String(e));}},[projectId]);
  useEffect(()=>{void refresh();},[refresh]);
+ // Mídia única do projeto (sem "arquivos vinculados"): a associada direto;
+ // excedentes antigos ficam preservados como legado, fora da UI.
+ const media=assets.find(a=>a.id===mediaAssetId)??assets.find(a=>a.kind==="video")??assets[0]??null;
+ const legacyCount=media?assets.filter(a=>a.id!==media.id).length:0;
  useEffect(()=>{let stop:(()=>void)|undefined;let disposed=false;listen<Progress>("media-task-progress",e=>{if(e.payload.projectId===projectId)setProgress(e.payload);}).then(fn=>{if(disposed)fn();else stop=fn;}).catch(()=>{});return()=>{disposed=true;stop?.();};},[projectId]);
- async function exportMediaPackage(){
-  if(exporting||busy)return;
+ async function exportMediaPackage(pathOverride?:string|null):Promise<string|null>{
+  if(exporting||busy)return null;
   setExporting(true);setError("");
   try{
-   const mediaAssets=await runTrackedTask("export","Preparar JSON do Editor de Mídia",async()=>Promise.all(assets.map(async asset=>{
+   const mediaAssets=await runTrackedTask("export","Preparar JSON do Editor de Mídia",async()=>Promise.all((media?[media]:[]).map(async asset=>{
     const metadata={
      asset_id:asset.id,file_name:asset.name,kind:asset.kind,size_bytes:asset.sizeBytes,
      relative_path:asset.relativePath,source:asset.source,duration_ms:asset.durationMs??null,
@@ -61,7 +115,7 @@ export default function MediaWorkspace({projectId,projectName,onProjectUpdated}:
     });
     return {...metadata,subtitles:{language:cues.find((cue:any)=>cue.language)?.language??null,captions}};
    })));
-   if(mediaAssets.length===0)throw new Error("Adicione ao menos uma mídia ao projeto antes de exportar.");
+   if(mediaAssets.length===0)throw new Error("Este projeto ainda não tem mídia associada.");
    const assetIds=new Set<string>();
    for(const asset of mediaAssets){
     if(!asset.asset_id||assetIds.has(asset.asset_id))throw new Error("O pacote contém uma mídia sem identificador ou com identificador duplicado.");
@@ -82,19 +136,20 @@ export default function MediaWorkspace({projectId,projectName,onProjectUpdated}:
     assets:mediaAssets,
     generated_at:new Date().toISOString()
    };
-   const path=await saveFile({title:"Exportar pacote do Editor de Mídia",defaultPath:projectName.trim().replace(/[^a-z0-9-_]+/gi,"-").toLowerCase()+"-media.json",filters:[{name:"JSON",extensions:["json"]}]});
-   if(!path)return;
+   const path=pathOverride||await saveFile({title:"Exportar pacote do Editor de Mídia",defaultPath:projectName.trim().replace(/[^a-z0-9-_]+/gi,"-").toLowerCase()+"-media.json",filters:[{name:"JSON",extensions:["json"]}]});
+   if(!path)return null;
    const bytes=Array.from(new TextEncoder().encode(JSON.stringify(payload,null,2)));
    await runTrackedTask("export","Exportar JSON do Editor de Mídia",()=>invoke("save_generated_json",{path,bytes}));
    setNotice("Pacote JSON do Editor de Mídia exportado.");
-  }catch(e){setError("Não foi possível exportar o pacote de mídia: "+String(e));}
+   return path;
+  }catch(e){setError("Não foi possível exportar o pacote de mídia: "+String(e));throw e;}
   finally{setExporting(false);}
  }
  async function importLocal(){
   if(busy)return; setBusy(true); setError("");
   try{
-  const selected=await open({multiple:true,directory:false,title:"Importar mídias",filters:[{name:"Mídias",extensions:["mp4","mov","mkv","webm","mp3","wav","m4a","aac","ogg","flac","jpg","jpeg","png","webp","gif"]}]});
-  if(!selected)return;const paths=Array.isArray(selected)?selected:[selected];const result=await runTrackedTask("import","Importar mídias",()=>invoke<Asset[]>("nova_import_media_files",{projectId,paths}));setAssets(v=>[...result,...v]);setNotice(result.length+" mídia(s) importada(s).");}catch(e){setError(String(e));}finally{setBusy(false);}
+  const selected=await open({multiple:false,directory:false,title:"Importar mídias",filters:[{name:"Mídias",extensions:["mp4","mov","mkv","webm","mp3","wav","m4a","aac","ogg","flac","jpg","jpeg","png","webp","gif"]}]});
+  if(!selected)return;const paths=Array.isArray(selected)?selected:[selected];const result=await runTrackedTask("import","Importar mídias",()=>invoke<Asset[]>("nova_import_media_files",{projectId,paths}));setAssets(v=>[...result,...v]);setNotice("Mídia associada ao projeto.");onProjectUpdated?.();}catch(e){setError(String(e));}finally{setBusy(false);}
  }
  async function inspectYoutube(){if(!url.trim()||busy)return;setBusy(true);setError("");setInfo(null);setCache(null);setPreviewUrl("");try{const v=await runTrackedTask("download","Consultar vídeo do YouTube",()=>invoke<Inspection>("nova_inspect_youtube",{url}));setInfo(v);setQuality(v.qualities.find(h=>h<=1080)??v.qualities[0]??0);}catch(e){setError(String(e));}finally{setBusy(false);}}
  async function download(){
@@ -109,7 +164,7 @@ export default function MediaWorkspace({projectId,projectName,onProjectUpdated}:
   if(!cache||busy)return;setBusy(true);setError("");
   try{
    const asset=await runTrackedTask("trim","Recortar vídeo",()=>invoke<Asset>("nova_trim_youtube_cache",{projectId,videoId:cache.videoId,startMs:Math.round(start*1000),endMs:Math.round(end*1000)}));
-   setAssets(v=>[asset,...v]);setNotice("Trecho adicionado ao projeto. O original permanece na biblioteca local do Nova.");
+   setAssets(v=>[asset,...v]);setNotice("Trecho associado ao projeto. O original permanece na biblioteca local do Nova.");onProjectUpdated?.();
    setTrimOpen(false);setCache(null);setPreviewUrl("");setInfo(null);setUrl("");
    setProgress({projectId,status:"completed",percent:100,message:"Importação concluída."});
   }catch(e){setError(String(e));}finally{setBusy(false);}
@@ -118,18 +173,19 @@ export default function MediaWorkspace({projectId,projectName,onProjectUpdated}:
  function markEnd(){const current=videoRef.current?.currentTime;if(current!=null)setEnd(Math.max(current,start+.3));}
  function closeTrim(){videoRef.current?.pause();setTrimOpen(false);}
  const mediaAi=useAiEdit({context:"media",contextId:projectId,
-  state:{version:"1.0",context:"media",projectId,projectName,assets:assets.map(a=>({id:a.id,name:a.name,kind:a.kind,durationMs:a.durationMs??null,source:a.source}))},
-  onOps:async content=>{const result=applyMediaOps({assets:assets.map(a=>({id:a.id,name:a.name,kind:a.kind}))},content);const errors=[...result.errors];
+  state:{version:"1.0",context:"media",projectId,projectName,production,media:media?{id:media.id,name:media.name,kind:media.kind,durationMs:media.durationMs??null,source:media.source}:null,legacyMediaCount:legacyCount},
+  onOps:async content=>{const result=applyMediaOps({assets:media?[{id:media.id,name:media.name,kind:media.kind}]:[]},content);const errors=[...result.errors];
    for(const action of result.actions){try{
-    if(action.type==="import_media"){const imported=await runTrackedTask("import","Importar mídias (IA)",()=>invoke<Asset[]>("nova_import_media_files",{projectId,paths:action.paths}));setAssets(v=>[...imported,...v]);setNotice(imported.length+" mídia(s) importada(s) pela IA.");}
+    if(action.type==="import_media"){const imported=await runTrackedTask("import","Importar mídias (IA)",()=>invoke<Asset[]>("nova_import_media_files",{projectId,paths:action.paths}));setAssets(v=>[...imported,...v.filter(a=>!imported.some(i=>i.id===a.id))]);setNotice("Mídia associada ao projeto pela IA.");onProjectUpdated?.();}
     else if(action.type==="rename_media"){const updated=await invoke<Asset>("rename_project_media",{projectId,assetId:action.id,name:action.name});setAssets(v=>v.map(a=>a.id===updated.id?{...a,name:updated.name}:a));}
     else if(action.type==="open_editor"){const a=assets.find(x=>x.id===action.id);if(a)setEditingAsset(a);}
-    else if(action.type==="export_package")await exportMediaPackage();
+    else if(action.type==="export_package"){const path=await exportMediaPackage(action.path as string|null);if(path)updateProduction({artifacts:[...(loadProduction()?.artifacts??[]),{kind:"package",path}]});}
+    else if(action.type==="import_from_url"){const prod=saveProduction({...newProduction(action as never),projectId,projectName});if(prod)await runProduction(prod);}
    }catch(e){errors.push(String(e));}}
    return{applied:result.applied,errors};}});
  return <section className="media-workspace">
-  <div className="media-section-heading"><div><span className="eyebrow">BIBLIOTECA DO PROJETO</span><h2>Mídias</h2><p>Importe arquivos locais ou baixe um vídeo para selecionar um trecho.</p></div><div className="media-heading-actions"><button className="secondary-button" onClick={()=>void exportMediaPackage()} disabled={busy||exporting||assets.length===0} title="Exporta somente os dados do Editor de Mídia para importação no iHub"><Download size={15}/>{exporting?"Exportando...":"Exportar para o iHub"}</button><button className="primary-button" onClick={()=>void importLocal()} disabled={busy}><FolderInput size={16}/> Importar mídias</button></div></div>
-  <AiEditPanel title="Biblioteca do projeto" hint="A IA importa, renomeia e abre mídias em JSON." ai={mediaAi}/>
+  <div className="media-section-heading"><div><span className="eyebrow">MÍDIA DO PROJETO</span><h2>Vídeo</h2><p>Um projeto, um vídeo: importe um arquivo ou baixe do YouTube e recorte o trecho.</p></div><div className="media-heading-actions"><button className="secondary-button" onClick={()=>void exportMediaPackage()} disabled={busy||exporting||!media} title="Exporta somente os dados do Editor de Mídia para importação no iHub"><Download size={15}/>{exporting?"Exportando...":"Exportar para o iHub"}</button><button className="primary-button" onClick={()=>void importLocal()} disabled={busy}><FolderInput size={16}/> Importar vídeo</button></div></div>
+  <AiEditPanel title="Mídia do projeto" hint="A IA importa por link/arquivo, recorta e roda o pipeline em JSON. Um projeto, uma mídia." ai={mediaAi}/>
   {error&&<div className="media-feedback error">{error}<button onClick={()=>setError("")}><X size={14}/></button></div>}
   {notice&&<div className="media-feedback success"><CheckCircle2 size={15}/>{notice}<button onClick={()=>setNotice("")}><X size={14}/></button></div>}
   <div className="media-youtube-panel">
@@ -139,9 +195,9 @@ export default function MediaWorkspace({projectId,projectName,onProjectUpdated}:
    {cache&&!trimOpen&&<div className="trim-ready"><div><strong>{cache.title}</strong><small>Vídeo original disponível para recorte · {time(cache.durationMs)}</small></div><button className="primary-button" onClick={()=>setTrimOpen(true)}><Scissors size={15}/> Abrir recorte</button></div>}
    {progress?.status==="running"&&<div className="media-progress"><div><LoaderCircle className="spin" size={14}/><span>{progress.message}</span><b>Em andamento</b></div><i><span style={{width:progress.percent+"%"}}/></i></div>}
   </div>
-  <div className="media-library-heading"><div><span className="eyebrow">ARQUIVOS VINCULADOS</span><h3>Conteúdo do projeto <small>{assets.length}</small></h3></div></div>
-  {!assets.length?<div className="media-empty"><div><Film size={23}/></div><strong>Nenhuma mídia neste projeto</strong><span>Importe um arquivo local ou consulte um vídeo do YouTube.</span></div>:<div className="media-asset-list">{assets.map(a=><article className="media-asset" key={a.id}><span className="media-asset-icon">{a.kind==="video"?<Film size={17}/>:a.kind==="audio"?<Music2 size={17}/>:<FileImage size={17}/>}</span><div className="media-asset-info"><strong>{a.name}</strong><small>{a.kind.toUpperCase()} · {size(a.sizeBytes)} · {a.source==="youtube"?"YouTube":"Arquivo local"}</small>{a.sourceVideoId&&<small>Trecho {time(a.sourceStartMs)}–{time(a.sourceEndMs)} · ID {a.sourceVideoId}</small>}</div><span className="media-asset-state"><CheckCircle2 size={14}/> Importada</span>{a.kind==="video"&&<button className="media-asset-open" onClick={()=>setEditingAsset(a)}><Play size={14}/> Abrir editor</button>}</article>)}</div>}
-  {editingAsset&&<MediaEditor projectId={projectId} projectName={projectName} asset={editingAsset} onProjectUpdated={onProjectUpdated} onClose={()=>{setEditingAsset(null);onProjectUpdated?.();}}/>}
+  {media?<div className="media-asset-list"><article className="media-asset"><span className="media-asset-icon">{media.kind==="video"?<Film size={17}/>:media.kind==="audio"?<Music2 size={17}/>:<FileImage size={17}/>}</span><div className="media-asset-info"><strong>{media.name}</strong><small>{media.kind.toUpperCase()} · {size(media.sizeBytes)} · {media.source==="youtube"?"YouTube":"Arquivo local"}</small>{media.sourceVideoId&&<small>Trecho {time(media.sourceStartMs)}–{time(media.sourceEndMs)} · ID {media.sourceVideoId}</small>}{legacyCount>0&&<small>{legacyCount} arquivo(s) antigo(s) preservado(s) fora da mídia do projeto.</small>}</div><span className="media-asset-state"><CheckCircle2 size={14}/> Mídia do projeto</span>{media.kind==="video"&&<button className="media-asset-open" onClick={()=>setEditingAsset(media)}><Play size={14}/> Abrir editor</button>}</article></div>
+  :<div className="media-empty"><div><Film size={23}/></div><strong>Este projeto ainda não tem vídeo</strong><span>Importe um arquivo local ou baixe um vídeo do YouTube para recortar.</span></div>}
+  {editingAsset&&<MediaEditor projectId={projectId} projectName={projectName} asset={editingAsset} onExportPackage={path=>exportMediaPackage(path)} onProjectUpdated={onProjectUpdated} onClose={()=>{setEditingAsset(null);onProjectUpdated?.();}}/>}
   {trimOpen&&cache&&<div className="trim-modal-backdrop" role="presentation" onMouseDown={e=>{if(e.target===e.currentTarget)closeTrim();}}>
    <section className="trim-modal" role="dialog" aria-modal="true" aria-labelledby="trim-modal-title">
     <header className="trim-modal-header"><div><span className="eyebrow">EDIÇÃO DO VÍDEO ORIGINAL</span><h2 id="trim-modal-title">Escolha o trecho</h2><p>{cache.title}</p></div><button className="icon-button" title="Fechar recorte" onClick={closeTrim}><X size={18}/></button></header>

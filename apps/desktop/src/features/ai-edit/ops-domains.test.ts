@@ -69,4 +69,27 @@ const s = applySettingsOps({ voices: [{ id: "v1", name: "Narrador" }], defaultVo
     { op: "set_default_voice", voiceName: "Narrador" }]));
 assert.equal(s.applied, 1); assert.ok(s.errors[0].includes("segredos"));
 
+// Produção ponta a ponta: link + recorte, validações e jobs
+const prod = applyProjectOps({ projects: [] }, env("projects", [
+  { op: "create_production", url: "https://www.youtube.com/watch?v=pPjBSdhN5ow", start: "0:00", end: "0:58" },
+  { op: "create_production", url: "não é url", start: 0, end: 10 },
+  { op: "create_production", url: "https://youtu.be/x", start: "1:00", end: "0:30" },
+  { op: "import_from_url", url: "https://youtu.be/x", startMs: 5000, endMs: 20000, name: "Cena", steps: ["translate", "transcribe"] },
+]));
+assert.equal(prod.applied, 2); assert.equal(prod.errors.length, 2);
+assert.equal(prod.actions[0].startMs, 0); assert.equal(prod.actions[0].endMs, 58000);
+assert.deepEqual(prod.actions[0].steps, ["transcribe", "align", "translate", "export"]);
+assert.deepEqual(prod.actions[1].steps, ["transcribe", "translate"]); // ordem canônica
+const mediaProd = applyMediaOps({ assets: [] }, env("media", [
+  { op: "import_from_url", url: "https://www.youtube.com/watch?v=x", start: 10, end: "1:10", steps: ["transcribe"] },
+  { op: "import_media", paths: ["C:\\a.mp4", "C:\\b.mp4"] },
+]));
+assert.equal(mediaProd.applied, 1); assert.ok(mediaProd.errors[0].includes("uma mídia só"));
+const jobs = applyCueOps(cue0, env("cues", [
+  { op: "start_transcription" }, { op: "start_alignment" },
+  { op: "start_translation" }, { op: "export_package", path: "C:\\saida.json" },
+]));
+assert.equal(jobs.applied, 3); assert.equal(jobs.errors.length, 1); // retranscrever sem confirm
+assert.deepEqual(jobs.actions.map(a => a.type), ["start_alignment", "start_translation", "export_package"]);
+
 console.log("ops-domains: todos os testes passaram");

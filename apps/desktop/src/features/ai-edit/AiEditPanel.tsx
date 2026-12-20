@@ -6,9 +6,18 @@ import "./AiEditPanel.css";
 
 /**
  * Painel "Editar como IA" compartilhado (mesmo contrato do editor ttk):
- * ligar publica o estado em ai-edit-state.json e passa a aplicar o que a IA
- * escrever em ai-edit.json; conteúdo já presente ao ligar é baseline.
+ * LIGADO POR PADRÃO ao abrir a tela (Juliano, 2026-12-20) — publica o
+ * estado em ai-edit-state.json e aplica o que a IA escrever em
+ * ai-edit.json; conteúdo já presente ao abrir é baseline (não reaplica).
+ * Desligar persiste a preferência por contexto neste aparelho.
  */
+export function aiEditDefaultOn(context: string): boolean {
+  try { return localStorage.getItem(`nova-ai-edit:${context}`) !== "off"; }
+  catch { return true; }
+}
+export function aiEditPersist(context: string, on: boolean) {
+  try { localStorage.setItem(`nova-ai-edit:${context}`, on ? "on" : "off"); } catch { /* segue */ }
+}
 export function useAiEdit(opts: {
   context: string;
   contextId?: string | null;
@@ -17,9 +26,10 @@ export function useAiEdit(opts: {
   /** Aplica o conteúdo do ai-edit.json; devolve status para o painel. */
   onOps: (content: string) => { applied: number; errors: string[] } | Promise<{ applied: number; errors: string[] }>;
 }) {
-  const [on, setOn] = useState(false);
+  const [on, setOnState] = useState(() => aiEditDefaultOn(opts.context));
+  const setOn = (value: boolean) => { aiEditPersist(opts.context, value); setOnState(value); };
   const [paths, setPaths] = useState<{ editPath: string; statePath: string } | null>(null);
-  const [status, setStatus] = useState("Desligado.");
+  const [status, setStatus] = useState(() => aiEditDefaultOn(opts.context) ? "Ligando o watcher…" : "Desligado.");
   const onOpsRef = useRef(opts.onOps);
   onOpsRef.current = opts.onOps;
   const { context, contextId } = opts;

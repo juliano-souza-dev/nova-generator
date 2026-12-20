@@ -6,6 +6,8 @@ import Settings from "./features/settings/Settings";
 import AudioStudio from "./features/audio/AudioStudio";
 import AiEditPanel, { useAiEdit } from "./features/ai-edit/AiEditPanel";
 import { applyProjectOps } from "./features/ai-edit/ops-domains";
+import { loadProduction, newProduction, saveProduction, subscribeProduction, updateProduction, type AiProduction } from "./features/ai-edit/production";
+import { runTrackedTask } from "./features/tasks/TaskCenter";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowLeft, ArrowRight, Check, Clock3, Copy, FolderKanban, Layers3,
@@ -21,6 +23,7 @@ type Project = {
   updated_at: string;
   project_type: "materials" | "ttk_media" | "original";
   ttk_project_id?: string | null;
+  media_asset_id?: string | null;
 };
 type View = "home" | "project" | "settings" | "audio";
 
@@ -50,6 +53,8 @@ export default function App() {
   // Depois de visitado, continua montado oculto para preservar estado/geração.
   const [audioVisited, setAudioVisited] = useState(false);
   const [error, setError] = useState("");
+  const [production, setProduction] = useState<AiProduction | null>(() => loadProduction());
+  useEffect(() => subscribeProduction(setProduction), []);
 
   async function refreshProjects() {
     try {
@@ -117,8 +122,8 @@ export default function App() {
 
   const projectsAi = useAiEdit({
     context: "projects",
-    state: { version: "1.0", context: "projects", view,
-      projects: projects.map(p => ({ id: p.id, name: p.name, status: p.status, project_type: p.project_type })) },
+    state: { version: "1.0", context: "projects", view, production,
+      projects: projects.map(p => ({ id: p.id, name: p.name, status: p.status, project_type: p.project_type, mediaAssetId: p.media_asset_id ?? null })) },
     onOps: async content => {
       const result = applyProjectOps({ projects }, content);
       const errors = [...result.errors];
@@ -135,6 +140,27 @@ export default function App() {
           } else if (action.type === "open_project") {
             const project = projects.find(p => p.id === action.id);
             if (project) openProject(project); else errors.push("projeto sumiu da lista.");
+          } else if (action.type === "create_production") {
+            // Produção ponta a ponta: consulta o vídeo (nome do projeto =
+            // título, se não dado), cria projeto "Mídia e legendas", abre e
+            // a biblioteca/editor executam download→recorte→pipeline,
+            // publicando etapa/progresso no estado para o agente acompanhar.
+            const prod = saveProduction(newProduction(action as never))!;
+            try {
+              const info = await runTrackedTask("download", "Consultar vídeo (IA)",
+                () => invoke<{ title: string; durationMs?: number | null }>("nova_inspect_youtube", { url: prod.url }));
+              const name = (prod.name ?? info.title ?? "Produção").slice(0, 80);
+              updateProduction({ stage: "create_project", message: `Criando projeto "${name}"…` });
+              const project = await invoke<Project>("create_project", { name, projectType: "original" });
+              updateProduction({ projectId: project.id, projectName: name, stage: "download",
+                message: "Projeto criado. Baixando o vídeo…" });
+              await refreshProjects();
+              setActiveProject(project); setView("project");
+            } catch (e) {
+              updateProduction({ stage: "failed", status: "failed", error: String(e),
+                message: "Falha ao iniciar a produção." });
+              throw e;
+            }
           } else if (action.type === "delete_project") {
             await invoke("delete_project", { id: action.id }); await refreshProjects();
           }
@@ -182,7 +208,7 @@ export default function App() {
           <div><div className="eyebrow">ESPAÇO DO PROJETO</div><h1>{activeProject.name}</h1><p>Criado em {dateLabel(activeProject.created_at)} · Última alteração {timeLabel(activeProject.updated_at)}</p></div>
           <div className="project-heading-actions"><button className="complete-button" onClick={() => void toggleStatus(activeProject)}>{activeProject.status === "completed" ? <Clock3 size={16}/> : <Check size={16}/>} {activeProject.status === "completed" ? "Reabrir projeto" : "Marcar como concluído"}</button></div>
         </div>
-        <MediaWorkspace projectId={activeProject.id} projectName={activeProject.name} onProjectUpdated={() => void refreshProjects()} />
+        <MediaWorkspace projectId={activeProject.id} projectName={activeProject.name} mediaAssetId={activeProject.media_asset_id ?? null} onProjectUpdated={() => void refreshProjects()} />
       </main>
     </div>;
   }

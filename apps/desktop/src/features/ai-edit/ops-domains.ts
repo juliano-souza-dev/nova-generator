@@ -7,6 +7,8 @@
  * Segredos (chaves de API, senhas) NUNCA entram por aqui: campo secreto é
  * rejeitado explicitamente.
  */
+import { parseProductionFields } from "./production";
+
 export type AiOpResult<S> = { state: S; applied: number; errors: string[]; actions: AiAction[] };
 export type AiAction = { type: string; [key: string]: unknown };
 
@@ -262,6 +264,31 @@ export function applyCueOps(initial: CueAiState, content: string): AiOpResult<Cu
         if (op.confirm !== true) return "clear_cues apaga tudo: repita com \"confirm\": true.";
         box.state = { cues: [], translations: [] }; return null;
       }
+      // Jobs de produção: disparam os mesmos handlers da interface, com
+      // progresso no TaskCenter e status no estado publicado.
+      case "start_transcription": {
+        if (s.cues.length > 0 && op.confirm !== true)
+          return "já há legendas: transcrever de novo apaga cues/traduções — repita com \"confirm\": true.";
+        actions.push({ type: "start_transcription",
+          language: str(op.language) ?? null, localModel: str(op.localModel) ?? null });
+        return null;
+      }
+      case "start_alignment": {
+        if (!s.cues.length) return "sem cues para alinhar (transcreva antes).";
+        actions.push({ type: "start_alignment", language: str(op.language) ?? null });
+        return null;
+      }
+      case "start_translation": {
+        if (!s.cues.length) return "sem cues para traduzir (transcreva antes).";
+        if (s.translations.length > 0 && op.confirm !== true)
+          return "já há tradução: gerar de novo substitui — repita com \"confirm\": true.";
+        actions.push({ type: "start_translation" });
+        return null;
+      }
+      case "export_package": {
+        actions.push({ type: "export_package", path: str(op.path) ?? str(op.exportPath) ?? null });
+        return null;
+      }
       default: return "op desconhecida neste contexto.";
     }
   });
@@ -294,6 +321,13 @@ export function applyProjectOps(initial: ProjectAiState, content: string): AiOpR
         const p = find(); if (!p) return "projeto não encontrado.";
         actions.push({ type: "open_project", id: p.id }); return null;
       }
+      case "create_production":
+      case "import_from_url": { // produção ponta a ponta (Mídia e legendas)
+        const fields = parseProductionFields(op);
+        if ("error" in fields) return fields.error;
+        actions.push({ type: "create_production", ...fields });
+        return null;
+      }
       case "delete_project": {
         const p = find(); if (!p) return "projeto não encontrado.";
         if (op.confirm !== true) return "delete_project é irreversível: repita com \"confirm\": true.";
@@ -313,6 +347,7 @@ export function applyMediaOps(initial: MediaAiState, content: string): AiOpResul
       case "import_media": {
         const paths = Array.isArray(op.paths) ? op.paths.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
         if (!paths.length) return "paths (caminhos absolutos) é obrigatório.";
+        if (paths.length > 1) return "um projeto tem uma mídia só: importe um arquivo por vez (ele associa direto ao projeto).";
         actions.push({ type: "import_media", paths }); return null;
       }
       case "rename_media": {
@@ -325,7 +360,16 @@ export function applyMediaOps(initial: MediaAiState, content: string): AiOpResul
         if (a.kind !== "video") return "o editor de cues abre só para vídeo.";
         actions.push({ type: "open_editor", id: a.id }); return null;
       }
-      case "export_package": actions.push({ type: "export_package" }); return null;
+      case "import_from_url":
+      case "create_production": { // link + recorte neste projeto (+ pipeline)
+        const fields = parseProductionFields(op);
+        if ("error" in fields) return fields.error;
+        actions.push({ type: "import_from_url", ...fields });
+        return null;
+      }
+      case "export_package":
+        actions.push({ type: "export_package", path: str(op.path) ?? str(op.exportPath) ?? null });
+        return null;
       default: return "op desconhecida neste contexto.";
     }
   });

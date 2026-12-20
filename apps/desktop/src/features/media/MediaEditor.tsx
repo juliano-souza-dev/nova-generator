@@ -6,6 +6,7 @@ import { runTrackedTask } from "../tasks/TaskCenter";
 import { downloadExternalTranslationPackage, type ExternalTranslationPackage } from "./translationPackage";
 import AiEditPanel, { useAiEdit } from "../ai-edit/AiEditPanel";
 import { applyCueOps } from "../ai-edit/ops-domains";
+import { loadProduction, subscribeProduction, updateProduction, type AiProduction } from "../ai-edit/production";
 import SubtitleTimingAdjuster, { type SubtitleTimingCue } from "./SubtitleTimingAdjuster";
 
 type Cue = { id: string; startMs: number; endMs: number; text: string; speaker?: string | null; language?: string | null; wordAlignment?: string | null; wordAlignmentHash?: string | null; words?: { text: string; startMs: number; endMs: number }[] };
@@ -81,7 +82,7 @@ const fmt = (ms: number) => {
   return String(Math.floor(total / 60)).padStart(2, "0") + ":" + String(total % 60).padStart(2, "0") + "." + String(Math.floor(ms % 1000 / 100));
 };
 
-export default function MediaEditor({ projectId, asset, onClose }: { projectId: string; projectName: string; asset: Asset; onClose: () => void; onProjectUpdated?: () => void }) {
+export default function MediaEditor({ projectId, asset, onClose, onExportPackage }: { projectId: string; projectName: string; asset: Asset; onClose: () => void; onProjectUpdated?: () => void; onExportPackage?: (path: string | null) => Promise<string | null> }) {
   const video = useRef<HTMLVideoElement>(null);
   const translationFileInput = useRef<HTMLInputElement>(null);
   const timelineDragMoved = useRef(false);
@@ -117,6 +118,30 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
   const [localAsrChecking, setLocalAsrChecking] = useState(true);
   const [installingAsr, setInstallingAsr] = useState(false);
   const [transcriptionInfo, setTranscriptionInfo] = useState("");
+  const [production, setProduction] = useState<AiProduction | null>(() => loadProduction());
+  useEffect(() => subscribeProduction(setProduction), []);
+  const [job, setJob] = useState<{ kind: string; status: string; percent: number | null; message: string; error: string | null } | null>(null);
+  const productionRan = useRef<string | null>(null);
+  // Progresso dos jobs (mesmos eventos que o TaskCenter ouve) → estado IA.
+  useEffect(() => {
+    let disposed = false; const stops: (() => void)[] = [];
+    const kinds: [string, string][] = [["transcription-progress", "transcription"],
+      ["translation-progress", "translation"], ["alignment-progress", "alignment"]];
+    for (const [event, kind] of kinds) {
+      listen<{ projectId?: string; assetId?: string; percent?: number; message: string; status?: string; completed?: number; total?: number }>(event, e => {
+        const p = e.payload;
+        if (p.projectId && p.projectId !== projectId) return;
+        if (p.assetId && p.assetId !== asset.id) return;
+        const percent = typeof p.percent === "number" ? p.percent
+          : p.total ? Math.round((p.completed ?? 0) / p.total * 100) : null;
+        setJob({ kind, status: p.status ?? "running", percent, message: p.message, error: null });
+        const prod = loadProduction();
+        if (prod?.status === "running" && prod.projectId === projectId)
+          updateProduction({ percent, message: p.message });
+      }).then(fn => { if (disposed) fn(); else stops.push(fn); }).catch(() => undefined);
+    }
+    return () => { disposed = true; stops.forEach(fn => fn()); };
+  }, [projectId, asset.id]);
 
   // (Havia um segundo loop rAF idêntico aqui; o loop único fica junto do
   // estado de reprodução, mais abaixo.)
@@ -445,17 +470,19 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
     setError("");
   }
 
-  async function transcribe() {
-    if (transcribing || loading) return;
-    if (cues.length > 0 && !window.confirm("Transcrever de novo apaga as legendas, traduções e edições atuais deste vídeo. Continuar?")) return;
+  async function transcribe(opts?: { skipConfirm?: boolean; language?: string | null; localModel?: string | null }): Promise<boolean> {
+    if (transcribing || loading) return false;
+    if (!opts?.skipConfirm && cues.length > 0 && !window.confirm("Transcrever de novo apaga as legendas, traduções e edições atuais deste vídeo. Continuar?")) return false;
+    if (opts?.language) setTranscriptionLanguage(opts.language);
+    if (opts?.localModel) setTranscriptionModel(opts.localModel);
     setTranscribing(true); setError(""); setTranscriptionInfo("");
     try {
       const result = await runTrackedTask("transcription", "Transcrever vídeo", () =>
         invoke<TranscriptResult>("nova_transcribe_media", {
           projectId, assetId: asset.id,
-          language: transcriptionLanguage || null, localModel: transcriptionModel
+          language: opts?.language ?? transcriptionLanguage ?? null, localModel: opts?.localModel ?? transcriptionModel
         }));
-      if (!result.cues.length) { setError("A transcrição não encontrou fala neste vídeo. Nada foi alterado."); return; }
+      if (!result.cues.length) { setError("A transcrição não encontrou fala neste vídeo. Nada foi alterado."); return false; }
       const next = result.cues.map(c => ({ ...c, language: result.language ?? (transcriptionLanguage || null), wordAlignment: null, wordAlignmentHash: null, words: c.words ?? [] }));
       setCues(next);
       setTranslations([]);
@@ -469,25 +496,30 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
       await invoke("clear_project_editorial_result", { projectId, assetId: asset.id });
       setSaved(true); setDirty(false);
       setTranscriptionInfo(`${next.length} legendas geradas e salvas no projeto por ${result.engine === "groq" ? "Groq Whisper" : "Faster-Whisper"}${result.language ? ` · idioma detectado: ${result.language}` : ""}.`);
-    } catch (e) { setError(String(e)); }
+      return true;
+    } catch (e) { setError(String(e)); throw e; }
     finally { setTranscribing(false); }
   }
 
-  async function alignWords() {
-    if (aligning || saving || loading || cues.length === 0) return;
+  async function alignWords(opts?: { language?: string | null }): Promise<boolean> {
+    if (aligning || saving || loading) return false;
+    // cues podem ter acabado de ser transcritas (estado ainda não refletido):
+    const currentCues = cues.length ? cues : await invoke<Cue[]>("load_project_subtitles", { projectId, assetId: asset.id }).catch(() => cues);
+    if (!currentCues.length) return false;
+    if (opts?.language) setTranscriptionLanguage(opts.language);
     if (dirty || translationDirty) {
       setAlignmentInfo("Salvando as alterações da transcrição e da tradução...");
       const didSave = await save();
       if (!didSave) {
         setAlignmentInfo("Não foi possível salvar as alterações. Corrija o erro e tente alinhar novamente.");
-        return;
+        return false;
       }
     }
-    const missingLanguage = cues.some(c => c.wordAlignment !== "whisperx" && !(c.language || transcriptionLanguage) && Boolean(c.text.trim()));
+    const missingLanguage = currentCues.some(c => c.wordAlignment !== "whisperx" && !(c.language || transcriptionLanguage) && Boolean(c.text.trim()));
     if (missingLanguage) {
       setError("O idioma da fala não está registrado nesta transcrição. Selecione o idioma no campo Idioma antes de alinhar as palavras.");
       setActiveTrack("transcript");
-      return;
+      return false;
     }
     setAligning(true); setError(""); setAlignmentInfo("Iniciando o WhisperX...");
     let unlisten: (() => void) | undefined;
@@ -500,7 +532,7 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
       });
       const result = await runTrackedTask("transcription", "Alinhar palavras com WhisperX", () =>
         invoke<AlignmentResult>("align_project_subtitles", {
-          projectId, assetId: asset.id, language: transcriptionLanguage || null
+          projectId, assetId: asset.id, language: opts?.language ?? transcriptionLanguage ?? null
         }));
       const stored = await invoke<Cue[]>("load_project_subtitles", { projectId, assetId: asset.id });
       setCues(stored);
@@ -508,6 +540,7 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
       setAlignmentInfo(result.aligned
         ? result.aligned + " blocos alinhados e salvos; " + result.skipped + " já estavam concluídos."
         : "Todos os blocos já possuíam alinhamento. Nenhum processamento repetido.");
+      return true;
     } catch (e) {
       setError(String(e));
       setAlignmentInfo("O alinhamento foi interrompido. Os blocos concluídos anteriormente continuam salvos.");
@@ -516,29 +549,33 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
         setCues(stored);
         setSaved(true); setDirty(false);
       } catch { /* Preserve the current editor state if reload fails. */ }
+      throw e;
     } finally {
       unlisten?.();
       setAligning(false);
     }
   }
 
-  async function translateAll() {
-    if (translating || loading || cues.length === 0) return;
-    if (translations.length && !window.confirm("Gerar novamente substituirá as traduções atuais. A transcrição original será preservada. Continuar?")) return;
+  async function translateAll(opts?: { skipConfirm?: boolean }): Promise<boolean> {
+    if (translating || loading) return false;
+    const currentCues = cues.length ? cues : await invoke<Cue[]>("load_project_subtitles", { projectId, assetId: asset.id }).catch(() => cues);
+    if (!currentCues.length) return false;
+    if (!opts?.skipConfirm && translations.length && !window.confirm("Gerar novamente substituirá as traduções atuais. A transcrição original será preservada. Continuar?")) return false;
     setTranslating(true); setError(""); setTranslationInfo(""); setTranslationStream(null);
     try {
       const result = await runTrackedTask("translation", "Traduzir transcrição para PT-BR", () =>
-        invoke<TranslationCue[]>("translate_project_subtitles", { projectId, assetId: asset.id, cues, includeWordTranslations, includeSemanticUnits }));
+        invoke<TranslationCue[]>("translate_project_subtitles", { projectId, assetId: asset.id, cues: currentCues, includeWordTranslations, includeSemanticUnits }));
       setTranslations(result);
-      setEditorialResult(await invoke<Record<string, any> | null>("load_project_editorial_result", { projectId, assetId: asset.id, cues }));
+      setEditorialResult(await invoke<Record<string, any> | null>("load_project_editorial_result", { projectId, assetId: asset.id, cues: currentCues }));
       setTranslationDirty(true); setDirty(true); setSaved(false);
       setTranslationInfo("Tradução concluída. Salvando automaticamente...");
       // O backend já persiste o rascunho editorial; aqui persistimos também a faixa PT-BR.
-      await invoke("save_project_subtitles", { projectId, assetId: asset.id, cues });
+      await invoke("save_project_subtitles", { projectId, assetId: asset.id, cues: currentCues });
       await invoke("save_project_translations", { projectId, assetId: asset.id, translations: result });
       setTranslationDirty(false); setDirty(false); setSaved(true);
       setTranslationInfo(result.length + " trechos traduzidos e salvos no projeto. O rascunho editorial permanece disponível para revisão.");
-    } catch (e) { setError(String(e)); }
+      return true;
+    } catch (e) { setError(String(e)); throw e; }
     finally { setTranslating(false); }
   }
 
@@ -901,12 +938,72 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
   const translationLane = useMemo(() => ((translations.length ? translations.map(t => <button key={t.id} className={"media-editor-track-clip translation-clip " + (selected === t.id ? "selected" : "")} style={{ left: pct(t.startMs) + "%", width: Math.max(.7, pct(t.endMs - t.startMs)) + "%" }} onClick={() => { setActiveTrack("translation"); setSelected(t.id); seek(t.startMs); }} title={t.text}><span>{t.text}</span></button>) : <span className="media-editor-track-empty">Traduções aparecerão aqui</span>)), [translations, selected, duration]);
   const wordByWordLane = useMemo(() => ((cues.some(c => c.wordAlignment === "whisperx" && c.words?.length) ? cues.filter(c => c.wordAlignment === "whisperx").flatMap(c => (c.words ?? []).map((word, index) => ({ cue: c, word, index }))).map(({ cue, word, index }) => <button key={cue.id + "-word-" + index} className="media-editor-track-clip wordbyword-clip" style={{ left: pct(word.startMs) + "%", width: Math.max(.35, pct(word.endMs - word.startMs)) + "%" }} onClick={() => { setActiveTrack("wordbyword"); setSelected(cue.id); seek(word.startMs); }} title={word.text}><span>{word.text}</span></button>) : <span className="media-editor-track-empty">Alinhe os blocos para exibir as palavras</span>)), [cues, duration]);
 
+  async function exportPackageViaAi(path: string | null): Promise<string | null> {
+    if (!onExportPackage) throw new Error("Exportação indisponível nesta tela.");
+    setJob({ kind: "export", status: "running", percent: null, message: "Exportando pacote…", error: null });
+    const saved = await onExportPackage(path);
+    setJob({ kind: "export", status: saved ? "completed" : "cancelled", percent: saved ? 100 : null,
+      message: saved ? `Pacote exportado: ${saved}` : "Exportação cancelada.", error: null });
+    return saved;
+  }
+
+  // Pipeline da produção IA: transcrever → alinhar → traduzir → exportar,
+  // pelos mesmos handlers dos botões, publicando etapa/progresso/erro.
+  useEffect(() => {
+    const prod = loadProduction();
+    if (!prod || prod.status !== "running" || prod.projectId !== projectId || prod.assetId !== asset.id) return;
+    if (!prod.steps.length || productionRan.current === prod.id || loading) return;
+    productionRan.current = prod.id;
+    (async () => {
+      try {
+        for (const step of prod.steps) {
+          updateProduction({ stage: step, percent: null, error: null,
+            message: { transcribe: "Transcrevendo…", align: "Alinhando palavras…",
+              translate: "Traduzindo…", export: "Exportando pacote…" }[step] });
+          setJob({ kind: step, status: "running", percent: null, message: "Executando pela IA…", error: null });
+          if (step === "transcribe") {
+            const ok = await transcribe({ skipConfirm: true, language: prod.language });
+            if (!ok) throw new Error("A transcrição não gerou legendas.");
+            const stored = await invoke<Cue[]>("load_project_subtitles", { projectId, assetId: asset.id }).catch(() => []);
+            updateProduction({ cuesCount: stored.length });
+          } else if (step === "align") {
+            const ok = await alignWords({ language: prod.language });
+            if (!ok) throw new Error("Nada para alinhar (sem cues ou idioma).");
+          } else if (step === "translate") {
+            const ok = await translateAll({ skipConfirm: true });
+            if (!ok) throw new Error("Nada para traduzir (sem cues).");
+            const stored = await invoke<TranslationCue[]>("load_project_translations", { projectId, assetId: asset.id }).catch(() => []);
+            updateProduction({ translationsCount: stored.length });
+          } else if (step === "export") {
+            const path = await exportPackageViaAi(prod.exportPath);
+            if (!path) throw new Error("Exportação cancelada (sem caminho).");
+            updateProduction({ artifacts: [...(loadProduction()?.artifacts ?? []), { kind: "package", path }] });
+          }
+        }
+        const [storedCues, storedTranslations] = await Promise.all([
+          invoke<Cue[]>("load_project_subtitles", { projectId, assetId: asset.id }).catch(() => []),
+          invoke<TranslationCue[]>("load_project_translations", { projectId, assetId: asset.id }).catch(() => []),
+        ]);
+        updateProduction({ stage: "done", status: "completed", percent: 100, error: null,
+          cuesCount: storedCues.length, translationsCount: storedTranslations.length,
+          message: "Produção concluída: cues e tradução prontas." });
+        setJob({ kind: "production", status: "completed", percent: 100, message: "Produção concluída.", error: null });
+      } catch (e) {
+        updateProduction({ stage: "failed", status: "failed", error: String(e), message: "Falha na produção." });
+        setJob({ kind: "production", status: "failed", percent: null, message: "Falha na produção.", error: String(e) });
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, projectId, asset.id]);
+
   // Modo "Editar como IA" (contexto cues, por projeto+mídia): autosave pelos
   // mesmos comandos do botão Salvar; playhead não se move (seek só se pedido).
   const cueAi = useAiEdit({
     context: "cues",
     contextId: `${projectId}-${asset.id}`,
     state: { version: "1.0", context: "cues", projectId, assetId: asset.id, assetName: asset.name,
+      production, job, cuesCount: cues.length, translationsCount: translations.length,
+      alignedCues: cues.filter(c => c.wordAlignment === "whisperx").length,
       durationMs: Math.round(duration), playheadMs: Math.round(current), selectedCueId: selected,
       cues: cues.map(c => ({ id: c.id, startMs: c.startMs, endMs: c.endMs, text: c.text,
         speaker: c.speaker ?? null, language: c.language ?? null,
@@ -927,6 +1024,26 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
         } catch (e) { errors.push("autosave: " + String(e)); }
       }
       for (const action of result.actions) {
+        try {
+          if (action.type === "start_transcription") {
+            setJob({ kind: "transcription", status: "running", percent: null, message: "Transcrevendo pela IA…", error: null });
+            const ok = await transcribe({ skipConfirm: true, language: action.language as string | null, localModel: action.localModel as string | null });
+            setJob({ kind: "transcription", status: ok ? "completed" : "failed", percent: ok ? 100 : null, message: ok ? "Transcrição concluída." : "Transcrição sem legendas.", error: null });
+          } else if (action.type === "start_alignment") {
+            setJob({ kind: "alignment", status: "running", percent: null, message: "Alinhando pela IA…", error: null });
+            const ok = await alignWords({ language: action.language as string | null });
+            setJob({ kind: "alignment", status: ok ? "completed" : "failed", percent: ok ? 100 : null, message: ok ? "Alinhamento concluído." : "Nada alinhado.", error: null });
+          } else if (action.type === "start_translation") {
+            setJob({ kind: "translation", status: "running", percent: null, message: "Traduzindo pela IA…", error: null });
+            const ok = await translateAll({ skipConfirm: true });
+            setJob({ kind: "translation", status: ok ? "completed" : "failed", percent: ok ? 100 : null, message: ok ? "Tradução concluída." : "Nada traduzido.", error: null });
+          } else if (action.type === "export_package") {
+            await exportPackageViaAi(action.path as string | null);
+          }
+        } catch (e) {
+          errors.push(String(e));
+          setJob({ kind: String(action.type), status: "failed", percent: null, message: "Falha no job.", error: String(e) });
+        }
         if (action.type === "select_cue") {
           setSelected(String(action.cueId));
           if (action.seek) { const cue = result.state.cues.find(c => c.id === action.cueId); if (cue) seek(cue.startMs); }
@@ -1050,7 +1167,7 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
                 <label>Modelo local<select value={transcriptionModel} onChange={e => setTranscriptionModel(e.target.value)}><option value="tiny">Tiny · mais rápido</option><option value="base">Base</option><option value="small">Small · equilibrado</option><option value="medium">Medium</option><option value="large-v3">Large v3 · mais preciso</option></select></label>
               </div>
               <div className="media-editor-asr-status"><span>{localAsrChecking ? "Verificando mecanismo local..." : localAsrReady ? "Faster-Whisper instalado" : "Faster-Whisper não instalado"}</span>{!localAsrChecking && !localAsrReady && <button onClick={() => void installLocalAsr()} disabled={installingAsr}>{installingAsr ? "Instalando..." : "Instalar suporte local"}</button>}</div>
-              <button className="primary-button media-editor-transcribe-button" onClick={() => void transcribe()} disabled={loading || transcribing || !localAsrReady}><Captions size={15}/>{transcribing ? "Transcrevendo..." : "Iniciar transcrição"}</button>
+              <button className="primary-button media-editor-transcribe-button" onClick={() => void transcribe().catch(() => undefined)} disabled={loading || transcribing || !localAsrReady}><Captions size={15}/>{transcribing ? "Transcrevendo..." : "Iniciar transcrição"}</button>
               {transcriptionInfo && <p className="media-editor-transcription-info">{transcriptionInfo}</p>}
             </div>
           </div>}
@@ -1070,7 +1187,7 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
                 <label><input type="checkbox" checked={includeSemanticUnits} disabled={!includeWordTranslations || Boolean(editorialResult)} onChange={e => setIncludeSemanticUnits(e.target.checked)}/> Agrupamentos de sentido para tradução</label>
                 {editorialResult && <button className="media-editor-inline-link" onClick={() => void resetEditorialDraft()}>Reconfigurar predições</button>}
               </div>
-              <button className="primary-button media-editor-transcribe-button" onClick={() => void translateAll()} disabled={loading || translating || cues.length === 0}><Languages size={15}/>{translating ? "Traduzindo..." : translations.length ? "Gerar tradução novamente" : "Traduzir com Groq"}</button>
+              <button className="primary-button media-editor-transcribe-button" onClick={() => void translateAll().catch(() => undefined)} disabled={loading || translating || cues.length === 0}><Languages size={15}/>{translating ? "Traduzindo..." : translations.length ? "Gerar tradução novamente" : "Traduzir com Groq"}</button>
               {translationStream && <div style={{ marginTop: 10, padding: 10, borderRadius: 8, border: "1px solid var(--border-subtle, #343a46)", background: "var(--panel-muted, rgba(127,127,127,.06))" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginBottom: 6, fontSize: 12, fontWeight: 700 }}>
                   <span>{translating ? "Groq · resposta em streaming" : "Último trecho recebido"}</span>
@@ -1107,7 +1224,7 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
             <div className="media-editor-inspector-section">
               <div className="media-editor-section-title"><strong>Sincronização palavra por palavra</strong><span className="media-editor-translation-count">{cues.filter(c => c.wordAlignment === "whisperx").length}/{cues.length} blocos</span></div>
               <p className="media-editor-translation-help">O WhisperX calcula os tempos de cada palavra usando o áudio original e o texto transcrito. Os blocos já alinhados são preservados e ignorados nas próximas execuções.</p>
-              <button className="primary-button media-editor-transcribe-button" onClick={() => void alignWords()} disabled={loading || saving || aligning || cues.length === 0}>
+              <button className="primary-button media-editor-transcribe-button" onClick={() => void alignWords().catch(() => undefined)} disabled={loading || saving || aligning || cues.length === 0}>
                 <Clock3 size={15}/>{aligning ? "Alinhando palavras..." : "Alinhar palavras com WhisperX"}
               </button>
               {alignmentInfo && <p className="media-editor-transcription-info">{alignmentInfo}</p>}
