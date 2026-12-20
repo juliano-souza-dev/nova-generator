@@ -7,6 +7,7 @@ import AudioStudio from "./features/audio/AudioStudio";
 import AiEditPanel, { useAiEdit } from "./features/ai-edit/AiEditPanel";
 import { applyProjectOps } from "./features/ai-edit/ops-domains";
 import { loadProduction, newProduction, saveProduction, subscribeProduction, updateProduction, type AiProduction } from "./features/ai-edit/production";
+import { loadAgentRequests, pendingFromList, subscribeAgentRequests, type AgentRequest } from "./features/ai-edit/agent-requests";
 import { runTrackedTask } from "./features/tasks/TaskCenter";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -55,6 +56,9 @@ export default function App() {
   const [error, setError] = useState("");
   const [production, setProduction] = useState<AiProduction | null>(() => loadProduction());
   useEffect(() => subscribeProduction(setProduction), []);
+  const [agentRequests, setAgentRequests] = useState<AgentRequest[]>(() => loadAgentRequests());
+  useEffect(() => subscribeAgentRequests(setAgentRequests), []);
+  const pendingRequests = pendingFromList(agentRequests);
 
   async function refreshProjects() {
     try {
@@ -122,7 +126,7 @@ export default function App() {
 
   const projectsAi = useAiEdit({
     context: "projects",
-    state: { version: "1.0", context: "projects", view, production,
+    state: { version: "1.0", context: "projects", view, production, agentRequests: pendingRequests,
       projects: projects.map(p => ({ id: p.id, name: p.name, status: p.status, project_type: p.project_type, mediaAssetId: p.media_asset_id ?? null })) },
     onOps: async content => {
       const result = applyProjectOps({ projects }, content);
@@ -226,7 +230,7 @@ export default function App() {
       </section>
 
       {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError("")}><X size={15}/></button></div>}
-      <AiEditPanel title="Projetos" hint="A IA cria, renomeia, conclui e abre projetos em JSON. Excluir exige confirm:true na op." ai={projectsAi}/>
+      <AiEditPanel agentRequests={pendingRequests} title="Projetos" hint="A IA cria, renomeia, conclui e abre projetos em JSON. Excluir exige confirm:true na op." ai={projectsAi}/>
 
       {sorted.length > 0 && <section className="featured-section">
         <div className="section-label"><span>RETOMAR CRIAÇÃO</span><span className="subtle-label">MAIS RECENTE</span></div>

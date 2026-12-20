@@ -264,3 +264,21 @@
 .media-section-heading p{margin:0;color:var(--muted,#96909f);font-size:11px}
 .media-section-heading .media-heading-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 @media(max-width:640px){.media-section-heading{align-items:flex-start;gap:12px;flex-direction:column}.media-section-heading .media-heading-actions{width:100%}.media-section-heading .media-heading-actions button{flex:1;justify-content:center}}
+
+/* Barra IA no topo do editor: fina, sem empurrar o preview (expandir é overlay). */
+.media-editor .ai-edit-bar{margin:6px 0}
+@media(max-height:820px){
+  .media-editor-backdrop{padding:10px}
+  .media-editor-v2{height:calc(100vh - 20px)}
+  .media-editor-header{min-height:54px;padding:8px 14px}
+  .media-editor-preview-v2{padding:10px 14px 6px;gap:6px}
+  .media-editor-timeline-dock{padding:8px 12px 9px}
+  .media-editor-timeline-toolbar{margin-bottom:6px}
+  .media-editor-track-row{min-height:31px}
+  .media-editor-track-lane{height:28px}
+  .media-editor-track-clip{top:3px;height:21px}
+  .media-editor-track-label{height:28px}
+  .media-editor-scrubber{margin-top:4px}
+  .media-editor-inspector-head{padding:11px 14px 9px}
+  .media-editor-inspector-content{padding:11px;gap:11px}
+}

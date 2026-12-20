@@ -338,7 +338,7 @@ pub fn run() {
             runtime::revoke_nova_api_provider,
             runtime::nova_available_api_models,
             nova_transcription::nova_transcribe_media, nova_transcription::nova_transcribe_voice_reference, nova_transcription::nova_check_local_asr, nova_transcription::nova_install_local_asr,
-            nova_translation::translate_project_subtitles, nova_translation::load_project_translations, nova_translation::save_project_translations,
+            nova_translation::load_project_translations, nova_translation::save_project_translations,
             nova_translation::load_project_editorial_result, nova_translation::save_project_editorial_result, nova_translation::clear_project_editorial_result, nova_translation::approve_project_editorial_result,
             translation_contract::prepare_external_translation_package, translation_contract::prepare_timeline_clip_external_translation_package,
             ttk::commands::media::projects::ttk_list_projects,

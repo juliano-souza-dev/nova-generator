@@ -1,7 +1,8 @@
 /**
  * Produção ponta a ponta pelo modo IA (Mídia e legendas):
  * link + recorte → projeto → download → recorte → transcrição →
- * alinhamento → tradução → exportação do pacote.
+ * alinhamento → tradução (pedido ao agente Jokeborg, sem provedor externo:
+ * status "waiting_agent" até as traduções chegarem via ops) → exportação.
  * O estado da produção vive em localStorage (sobrevive à troca de tela:
  * Projetos → biblioteca → editor) e é publicado no ai-edit-state.json de
  * cada contexto para o agente acompanhar sem olhar a tela. Cada etapa é
@@ -27,7 +28,10 @@ export type AiProduction = {
   steps: ProductionStep[];
   exportPath: string | null;
   stage: ProductionStage;
-  status: "running" | "completed" | "failed";
+  /** waiting_agent: etapa translate esperando o agente traduzir (sem erro). */
+  status: "running" | "waiting_agent" | "completed" | "failed";
+  /** Pedido de tradução pendente no agent-requests, quando waiting_agent. */
+  agentRequestId: string | null;
   percent: number | null;
   message: string;
   error: string | null;
@@ -44,7 +48,9 @@ const EVENT = "nova:ai-production";
 export function loadProduction(): AiProduction | null {
   try {
     const raw = localStorage.getItem(KEY);
-    return raw ? (JSON.parse(raw) as AiProduction) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AiProduction;
+    return { ...parsed, agentRequestId: parsed.agentRequestId ?? null };
   } catch { return null; }
 }
 
@@ -148,8 +154,26 @@ export function newProduction(fields: ReturnType<typeof parseProductionFields> &
     projectId: null, projectName: null, assetId: null, assetName: null,
     startMs: f.startMs, endMs: f.endMs, quality: f.quality, language: f.language,
     steps: f.steps, exportPath: f.exportPath,
-    stage: "inspect", status: "running", percent: null,
+    stage: "inspect", status: "running", agentRequestId: null, percent: null,
     message: "Consultando o vídeo…", error: null, artifacts: [],
     cuesCount: null, translationsCount: null, startedAt: now, updatedAt: now,
   };
+}
+
+/** Patch ao entrar na espera pelo agente na etapa translate (sem erro). */
+export function productionWaitingAgentPatch(agentRequestId: string, cuesCount: number, translationsCount: number): Partial<AiProduction> {
+  return {
+    stage: "translate", status: "waiting_agent", agentRequestId,
+    percent: null, error: null, cuesCount, translationsCount,
+    message: "Aguardando a IA (Jokeborg) traduzir…",
+  };
+}
+
+/**
+ * O que falta depois que a tradução do agente conclui: os steps pedidos
+ * depois de "translate" (na prática, export) ou nada (produção termina).
+ */
+export function productionStepsAfterTranslate(prod: Pick<AiProduction, "steps">): ProductionStep[] {
+  const at = prod.steps.indexOf("translate");
+  return at < 0 ? [] : prod.steps.slice(at + 1);
 }

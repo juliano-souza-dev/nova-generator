@@ -6,6 +6,8 @@
  */
 import assert from "node:assert/strict";
 import { applyCueOps, applyMediaOps, applyProjectOps, applySettingsOps, applyVoiceOps } from "./ops-domains";
+import { completeInList, createTranslateRequest, isRequestTranslated, mergeAgentRequest, pendingFromList, WAITING_AGENT_MESSAGE } from "./agent-requests";
+import { productionStepsAfterTranslate, productionWaitingAgentPatch } from "./production";
 
 const env = (context: string, ops: unknown[]) => JSON.stringify({ version: "1.0", context, ops });
 
@@ -65,7 +67,7 @@ const m = applyMediaOps({ assets: [{ id: "a1", name: "cena.mp4", kind: "video" }
   env("media", [{ op: "import_media", paths: ["C:\\\\x\\\\y.mp4"] }, { op: "open_editor", name: "cena.mp4" }]));
 assert.equal(m.applied, 2);
 const s = applySettingsOps({ voices: [{ id: "v1", name: "Narrador" }], defaultVoiceId: null },
-  env("settings", [{ op: "save_provider", provider: "groq", endpoint: "https://x", model: "m", apiKey: "segredo" },
+  env("settings", [{ op: "save_provider", provider: "externo", endpoint: "https://x", model: "m", apiKey: "segredo" },
     { op: "set_default_voice", voiceName: "Narrador" }]));
 assert.equal(s.applied, 1); assert.ok(s.errors[0].includes("segredos"));
 
@@ -91,5 +93,69 @@ const jobs = applyCueOps(cue0, env("cues", [
 ]));
 assert.equal(jobs.applied, 3); assert.equal(jobs.errors.length, 1); // retranscrever sem confirm
 assert.deepEqual(jobs.actions.map(a => a.type), ["start_alignment", "start_translation", "export_package"]);
+
+// Pedidos ao agente: tradução sem provedor (produção/job/manual)
+const reqCues = [
+  { id: "c1", startMs: 0, endMs: 2000, text: "You both will be fine." },
+  { id: "c2", startMs: 2000, endMs: 3500, text: "Trust me." },
+];
+const req = createTranslateRequest({ projectId: "p1", assetId: "a1", cues: reqCues, source: "production", productionId: "prod-1" });
+assert.equal(req.kind, "translate"); assert.equal(req.context, "cues");
+assert.equal(req.targetLanguage, "pt-BR"); assert.equal(req.status, "pending");
+assert.deepEqual(req.cues, reqCues); assert.ok(req.id && req.createdAt);
+// reaproveita pendente com as mesmas cues; cues novas substituem o pendente
+const merged1 = mergeAgentRequest([], req);
+assert.equal(merged1.reused, false);
+const again = createTranslateRequest({ projectId: "p1", assetId: "a1", cues: reqCues, source: "job" });
+const merged2 = mergeAgentRequest(merged1.list, again);
+assert.equal(merged2.reused, true); assert.equal(merged2.request.id, req.id);
+assert.equal(merged2.list.length, 1);
+const changed = createTranslateRequest({ projectId: "p1", assetId: "a1", source: "job",
+  cues: [{ id: "c9", startMs: 0, endMs: 1000, text: "New line." }] });
+const merged3 = mergeAgentRequest(merged1.list, changed);
+assert.equal(merged3.reused, false); assert.equal(merged3.list.length, 1);
+assert.equal(merged3.list[0].id, changed.id);
+assert.equal(pendingFromList(merged3.list, "p1", "a1").length, 1);
+assert.equal(pendingFromList(merged3.list, "outro").length, 0);
+// produção aguardando agente: waiting_agent, sem erro, mensagem certa
+const waiting = productionWaitingAgentPatch(req.id, 2, 0);
+assert.equal(waiting.stage, "translate"); assert.equal(waiting.status, "waiting_agent");
+assert.equal(waiting.agentRequestId, req.id); assert.equal(waiting.error, null);
+assert.equal(waiting.message, WAITING_AGENT_MESSAGE);
+assert.ok(waiting.message!.includes("Aguardando a IA (Jokeborg)"));
+// depois da tradução: export se pedido, senão nada (done/completed)
+assert.deepEqual(productionStepsAfterTranslate({ steps: ["transcribe", "align", "translate", "export"] }), ["export"]);
+assert.deepEqual(productionStepsAfterTranslate({ steps: ["transcribe", "translate"] }), []);
+// conclusão automática por traduções completas (contagem + texto não-vazio)
+assert.equal(isRequestTranslated(req, []), false);
+assert.equal(isRequestTranslated(req, [{ id: "c1", text: "Vocês vão ficar bem." }]), false);
+assert.equal(isRequestTranslated(req, [
+  { id: "c1", text: "Vocês vão ficar bem." }, { id: "c2", text: "  " }]), false);
+assert.equal(isRequestTranslated(req, [
+  { id: "c1", text: "Vocês vão ficar bem." }, { id: "c2", text: "Confia em mim." }]), true);
+// agente traduz via set_translation e o pedido fecha pela detecção
+const translated = applyCueOps({ cues: reqCues, translations: [] }, env("cues", [
+  { op: "set_translation", id: "c1", text: "Vocês vão ficar bem." },
+  { op: "set_translation", id: "c2", text: "Confia em mim." },
+]));
+assert.equal(translated.applied, 2);
+assert.equal(isRequestTranslated(req, translated.state.translations), true);
+const autoDone = completeInList([req], { id: req.id });
+assert.equal(autoDone.completed.length, 1);
+assert.equal(autoDone.list[0].status, "completed"); assert.ok(autoDone.list[0].completedAt);
+assert.equal(completeInList(autoDone.list, { id: req.id }).completed.length, 0); // idempotente
+// conclusão explícita por complete_agent_request (com e sem id)
+const explicit = applyCueOps({ cues: reqCues, translations: [] }, env("cues", [
+  { op: "complete_agent_request", id: req.id },
+  { op: "complete_agent_request" },
+]));
+assert.equal(explicit.applied, 2); assert.equal(explicit.errors.length, 0);
+assert.deepEqual(explicit.actions, [
+  { type: "complete_agent_request", id: req.id },
+  { type: "complete_agent_request", id: null },
+]);
+const byScope = completeInList([req], { projectId: "p1", assetId: "a1" });
+assert.equal(byScope.completed.length, 1);
+assert.equal(completeInList([req], { id: "inexistente" }).completed.length, 0);
 
 console.log("ops-domains: todos os testes passaram");

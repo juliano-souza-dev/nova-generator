@@ -1,7 +1,7 @@
 use crate::nova_runtime;
 use serde::Serialize;
 use serde_json::Value;
-use std::{fs, path::{Path, PathBuf}, sync::atomic::{AtomicBool, Ordering}};
+use std::{fs, path::PathBuf, sync::atomic::{AtomicBool, Ordering}};
 use tauri::{AppHandle, Manager};
 
 const APPLICATION_ID: &str = "nova-generator";
@@ -948,30 +948,6 @@ fn resolve_media_tool_from_config(config: &Value, id: &str) -> Result<PathBuf, S
     names.into_iter().map(|name| path.join(name))
         .find(|candidate| candidate.is_file())
         .ok_or_else(|| format!("Executável '{id}' não encontrado em {}. Sincronize novamente as dependências.", path.display()))
-}
-
-fn provider_settings(
-    path: &Path,
-    provider_id: &str,
-) -> Result<nova_runtime::api::ProviderRuntimeConfig, String> {
-    nova_runtime::api::get_provider_settings_from_config(path, APPLICATION_ID, provider_id)
-        .map_err(|error| format!("Não foi possível carregar o provedor '{provider_id}' pelo Nova Generator: {error}"))
-}
-
-/// Resolve the centrally authorized provider endpoint and model for native consumers.
-pub(crate) fn resolve_provider_settings(
-    app: &AppHandle,
-    provider_id: &str,
-) -> Result<nova_runtime::api::ProviderRuntimeConfig, String> {
-    let (path, _) = load_config(app)?;
-    provider_settings(&path, provider_id)
-}
-
-/// Decrypts a provider credential only inside the native backend. Never expose this value to React.
-pub(crate) fn resolve_provider_credential(app: &AppHandle, provider_id: &str) -> Result<String, String> {
-    let (path, _) = load_config(app)?;
-    nova_runtime::api::get_provider_credential_from_config(&path, APPLICATION_ID, provider_id)
-        .map_err(|error| format!("Não foi possível descriptografar a credencial de '{provider_id}' pelo Nova Generator: {error}"))
 }
 
 #[tauri::command]

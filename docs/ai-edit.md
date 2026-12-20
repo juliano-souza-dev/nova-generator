@@ -873,7 +873,11 @@ O modo IA **inicia ligado** em todas as telas (ttk, voice, cues, projects,
 media, settings): abrir a tela/projeto ativa o watcher e publica o estado,
 sem clique. Baseline continua valendo (arquivo antigo não reaplica).
 Desligar no painel persiste a preferência por contexto neste aparelho
-(`nova-ai-edit:<contexto>`).
+(`nova-ai-edit:<contexto>`). O painel é uma **barra fina no topo da tela**
+(status do watcher real: LIGADO só com watcher de pé e publicando;
+LIGANDO…/DESLIGADO/ERRO nos outros casos), recolhida por padrão — Detalhes
+(paths/hint) abre em overlay sobre o conteúdo, sem empurrar preview/player
+nem timeline, no Editor de Mídia e no ttk.
 
 ### Mídia única do projeto
 Projeto "Mídia e legendas" tem **uma mídia associada direto**
@@ -927,7 +931,39 @@ transcribe|align|translate|export|done|failed), `status`, `percent`,
 `start_translation` (com tradução existente exige `confirm:true`),
 `export_package` (path/exportPath opcional). Mesmos handlers dos botões.
 
+### Tradução é pedido ao agente (sem provedor externo)
+A etapa `translate` da produção, o job `start_translation` e o botão manual
+"Traduzir" **não chamam provedor** (sem provedor externo; transcrição é
+local Faster-Whisper). Eles criam um pedido pendente publicado em
+`agentRequests` no estado dos contextos cues/media/projects, com as cues
+completas — o agente traduz direto do estado, sem baixar arquivo:
+
+```json
+{ "id": "agent-req-...", "kind": "translate", "context": "cues",
+  "projectId": "...", "assetId": "...",
+  "cues": [{ "id": "cue-1", "startMs": 0, "endMs": 2000, "text": "..." }],
+  "targetLanguage": "pt-BR", "status": "pending",
+  "createdAt": "...", "source": "production|job|manual",
+  "productionId": "...|null", "completedAt": null }
+```
+
+Enquanto espera: `production.status: "waiting_agent"` (stage `translate`,
+message "Aguardando a IA (Jokeborg) traduzir…", sem erro) e/ou
+`job.status: "waiting_agent"` no contexto cues; o painel mostra o chip de
+espera. O agente responde no contexto `cues` com ops `set_translation` por
+cue e pode fechar com `{ "op": "complete_agent_request", "id": "..." }`
+(id opcional). Sem fechamento explícito, o app detecta sozinho: todas as
+cues do pedido com tradução não-vazia ⇒ pedido `completed` e o fluxo segue
+(produção exporta se `export` estava nos steps, senão termina
+`done/completed`; job avulso vira `completed`). Pedido novo limpa as
+traduções atuais (gerar de novo substitui); pedido pendente com as mesmas
+cues é reaproveitado, preservando traduções parciais. Pedidos persistem em
+localStorage (sobrevivem à troca de tela). Botão manual com modo IA
+desligado não cria pedido: avisa para ativar o modo IA ou usar o pacote
+externo (baixar TXT / importar JSON, que continua existindo).
+
 Limites honestos: download depende do yt-dlp/FFmpeg instalados (a tela de
 dependências continua na UI); URL precisa ser do YouTube (validação do
-backend); tradução usa o provedor configurado (ex.: Groq precisa estar
-autorizado); alinhamento precisa do idioma registrado ou informado.
+backend); a tradução do agente exige o editor de cues aberto (é lá que as
+ops `set_translation` aplicam); alinhamento precisa do idioma registrado ou
+informado.

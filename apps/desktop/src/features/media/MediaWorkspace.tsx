@@ -9,6 +9,7 @@ import MediaEditor from "./MediaEditor";
 import AiEditPanel, { useAiEdit } from "../ai-edit/AiEditPanel";
 import { applyMediaOps } from "../ai-edit/ops-domains";
 import { loadProduction, newProduction, saveProduction, subscribeProduction, updateProduction, type AiProduction } from "../ai-edit/production";
+import { loadAgentRequests, pendingFromList, subscribeAgentRequests, type AgentRequest } from "../ai-edit/agent-requests";
 
 type Asset = { id:string; name:string; kind:string; sizeBytes:number; source:string; relativePath:string; durationMs?:number|null; sourceVideoId?:string|null; sourceStartMs?:number|null; sourceEndMs?:number|null };
 type Inspection = { videoId:string; url:string; title:string; channel?:string|null; durationMs?:number|null; thumbnail?:string|null; qualities:number[] };
@@ -25,6 +26,9 @@ export default function MediaWorkspace({projectId,projectName,mediaAssetId,onPro
  const videoRef=useRef<HTMLVideoElement|null>(null);
  const [production,setProduction]=useState<AiProduction|null>(()=>loadProduction());
  useEffect(()=>subscribeProduction(setProduction),[]);
+ const [agentRequests,setAgentRequests]=useState<AgentRequest[]>(()=>loadAgentRequests());
+ useEffect(()=>subscribeAgentRequests(setAgentRequests),[]);
+ const pendingRequests=pendingFromList(agentRequests,projectId);
  const productionRunning=useRef<string|null>(null);
  // Produção IA neste projeto: download → recorte → abre o editor, que roda
  // transcrição/alinhamento/tradução/export. Mesmos comandos da interface.
@@ -173,7 +177,7 @@ export default function MediaWorkspace({projectId,projectName,mediaAssetId,onPro
  function markEnd(){const current=videoRef.current?.currentTime;if(current!=null)setEnd(Math.max(current,start+.3));}
  function closeTrim(){videoRef.current?.pause();setTrimOpen(false);}
  const mediaAi=useAiEdit({context:"media",contextId:projectId,
-  state:{version:"1.0",context:"media",projectId,projectName,production,media:media?{id:media.id,name:media.name,kind:media.kind,durationMs:media.durationMs??null,source:media.source}:null,legacyMediaCount:legacyCount},
+  state:{version:"1.0",context:"media",projectId,projectName,production,agentRequests:pendingRequests,media:media?{id:media.id,name:media.name,kind:media.kind,durationMs:media.durationMs??null,source:media.source}:null,legacyMediaCount:legacyCount},
   onOps:async content=>{const result=applyMediaOps({assets:media?[{id:media.id,name:media.name,kind:media.kind}]:[]},content);const errors=[...result.errors];
    for(const action of result.actions){try{
     if(action.type==="import_media"){const imported=await runTrackedTask("import","Importar mídias (IA)",()=>invoke<Asset[]>("nova_import_media_files",{projectId,paths:action.paths}));setAssets(v=>[...imported,...v.filter(a=>!imported.some(i=>i.id===a.id))]);setNotice("Mídia associada ao projeto pela IA.");onProjectUpdated?.();}
@@ -185,7 +189,7 @@ export default function MediaWorkspace({projectId,projectName,mediaAssetId,onPro
    return{applied:result.applied,errors};}});
  return <section className="media-workspace">
   <div className="media-section-heading"><div><span className="eyebrow">MÍDIA DO PROJETO</span><h2>Vídeo</h2><p>Um projeto, um vídeo: importe um arquivo ou baixe do YouTube e recorte o trecho.</p></div><div className="media-heading-actions"><button className="secondary-button" onClick={()=>void exportMediaPackage()} disabled={busy||exporting||!media} title="Exporta somente os dados do Editor de Mídia para importação no iHub"><Download size={15}/>{exporting?"Exportando...":"Exportar para o iHub"}</button><button className="primary-button" onClick={()=>void importLocal()} disabled={busy}><FolderInput size={16}/> Importar vídeo</button></div></div>
-  <AiEditPanel title="Mídia do projeto" hint="A IA importa por link/arquivo, recorta e roda o pipeline em JSON. Um projeto, uma mídia." ai={mediaAi}/>
+  <AiEditPanel agentRequests={pendingRequests} title="Mídia do projeto" hint="A IA importa por link/arquivo, recorta e roda o pipeline em JSON. Um projeto, uma mídia." ai={mediaAi}/>
   {error&&<div className="media-feedback error">{error}<button onClick={()=>setError("")}><X size={14}/></button></div>}
   {notice&&<div className="media-feedback success"><CheckCircle2 size={15}/>{notice}<button onClick={()=>setNotice("")}><X size={14}/></button></div>}
   <div className="media-youtube-panel">

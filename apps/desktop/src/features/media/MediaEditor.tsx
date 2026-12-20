@@ -4,9 +4,10 @@ import { listen } from "@tauri-apps/api/event";
 import { ArrowLeft, Captions, Check, Clock3, Download, Film, Languages, Pause, Play, Plus, Save, SkipBack, SkipForward, Trash2, X } from "lucide-react";
 import { runTrackedTask } from "../tasks/TaskCenter";
 import { downloadExternalTranslationPackage, type ExternalTranslationPackage } from "./translationPackage";
-import AiEditPanel, { useAiEdit } from "../ai-edit/AiEditPanel";
+import AiEditPanel, { aiEditDefaultOn, useAiEdit } from "../ai-edit/AiEditPanel";
 import { applyCueOps } from "../ai-edit/ops-domains";
-import { loadProduction, subscribeProduction, updateProduction, type AiProduction } from "../ai-edit/production";
+import { loadProduction, productionStepsAfterTranslate, productionWaitingAgentPatch, subscribeProduction, updateProduction, type AiProduction, type ProductionStep } from "../ai-edit/production";
+import { completeAgentRequests, createTranslateRequest, isRequestTranslated, loadAgentRequests, pendingAgentRequests, subscribeAgentRequests, upsertAgentRequest, WAITING_AGENT_MESSAGE, type AgentRequest, type AgentRequestSource } from "../ai-edit/agent-requests";
 import SubtitleTimingAdjuster, { type SubtitleTimingCue } from "./SubtitleTimingAdjuster";
 
 type Cue = { id: string; startMs: number; endMs: number; text: string; speaker?: string | null; language?: string | null; wordAlignment?: string | null; wordAlignmentHash?: string | null; words?: { text: string; startMs: number; endMs: number }[] };
@@ -14,7 +15,6 @@ type AlignmentProgress = { projectId: string; assetId: string; completed: number
 type AlignmentResult = { aligned: number; skipped: number; total: number; language?: string | null };
 type TranscriptResult = { engine: string; model: string; language?: string | null; durationMs: number; cues: Cue[] };
 type TranslationCue = { id: string; startMs: number; endMs: number; text: string };
-type NovaRuntimeStatus = { providers: { id: string; name: string; model: string }[] };
 type Asset = { id: string; name: string; durationMs?: number | null; source?: string; relativePath?: string; sourceVideoId?: string | null; sourceStartMs?: number | null; sourceEndMs?: number | null };
 function renderEditorialEnglish(suggestion: any, fallback: string, currentMs: number, cue?: Cue) {
   const text = String(suggestion?.approved_en || fallback || "");
@@ -91,13 +91,10 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
   const [translations, setTranslations] = useState<TranslationCue[]>([]);
   const [editorialResult, setEditorialResult] = useState<Record<string, any> | null>(null);
   const [translationDirty, setTranslationDirty] = useState(false);
-  const [translating, setTranslating] = useState(false);
   const [preparingExternalPackage, setPreparingExternalPackage] = useState(false);
   const [includeWordTranslations, setIncludeWordTranslations] = useState(true);
   const [includeSemanticUnits, setIncludeSemanticUnits] = useState(true);
   const [translationInfo, setTranslationInfo] = useState("");
-  const [translationStream, setTranslationStream] = useState<{ cueId: string; text: string } | null>(null);
-  const [groqChatModel, setGroqChatModel] = useState("Consultando Nova Generator...");
   const [current, setCurrent] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [duration, setDuration] = useState(asset.durationMs ?? 0);
@@ -120,13 +117,22 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
   const [transcriptionInfo, setTranscriptionInfo] = useState("");
   const [production, setProduction] = useState<AiProduction | null>(() => loadProduction());
   useEffect(() => subscribeProduction(setProduction), []);
-  const [job, setJob] = useState<{ kind: string; status: string; percent: number | null; message: string; error: string | null } | null>(null);
+  const [job, setJob] = useState<{ kind: string; status: string; percent: number | null; message: string; error: string | null; agentRequestId?: string | null } | null>(null);
   const productionRan = useRef<string | null>(null);
+  const productionRunning = useRef(false);
+  const completingRequests = useRef(new Set<string>());
+  // Pedidos de tradução ao agente (persistidos; sobrevivem à troca de tela).
+  const [agentRequests, setAgentRequests] = useState<AgentRequest[]>(() => loadAgentRequests());
+  useEffect(() => subscribeAgentRequests(setAgentRequests), []);
+  const pendingRequests = agentRequests.filter(r => r.status === "pending" && r.projectId === projectId && r.assetId === asset.id);
+  const waitingAgent = pendingRequests.length > 0;
   // Progresso dos jobs (mesmos eventos que o TaskCenter ouve) → estado IA.
   useEffect(() => {
     let disposed = false; const stops: (() => void)[] = [];
+    // Sem "translation-progress": tradução é pedido ao agente (waiting_agent),
+    // não job de provedor com progresso.
     const kinds: [string, string][] = [["transcription-progress", "transcription"],
-      ["translation-progress", "translation"], ["alignment-progress", "alignment"]];
+      ["alignment-progress", "alignment"]];
     for (const [event, kind] of kinds) {
       listen<{ projectId?: string; assetId?: string; percent?: number; message: string; status?: string; completed?: number; total?: number }>(event, e => {
         const p = e.payload;
@@ -175,36 +181,6 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
     return () => { alive = false; video.current?.pause(); };
   }, [projectId, asset.id]);
 
-
-  useEffect(() => {
-    let alive = true;
-    invoke<NovaRuntimeStatus>("get_nova_runtime_status")
-      .then(status => {
-        if (!alive) return;
-        const groq = status.providers?.find(provider => provider.id === "groq");
-        setGroqChatModel("openai/gpt-oss-120b (tradução editorial)");
-      })
-      .catch(() => {
-        if (alive) setGroqChatModel("Não foi possível consultar o Nova Generator");
-      });
-    return () => { alive = false; };
-  }, []);
-
-  useEffect(() => {
-    let alive = true;
-    let unlisten: (() => void) | undefined;
-    listen<{ projectId: string; assetId: string; cueId: string; delta: string }>("translation-stream", event => {
-      const payload = event.payload;
-      if (payload.projectId !== projectId || payload.assetId !== asset.id) return;
-      setTranslationStream(current => current?.cueId === payload.cueId
-        ? { cueId: payload.cueId, text: (current.text + payload.delta).slice(-6000) }
-        : { cueId: payload.cueId, text: payload.delta });
-    }).then(stop => {
-      if (alive) unlisten = stop;
-      else stop();
-    }).catch(error => console.error("Falha ao acompanhar streaming da tradução:", error));
-    return () => { alive = false; unlisten?.(); };
-  }, [projectId, asset.id]);
 
   function seek(ms: number) {
     const next = Math.max(0, Math.min(ms, duration || ms));
@@ -489,13 +465,13 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
       setEditorialResult(null);
       setSelected(next[0]?.id ?? null);
       setSaved(false); setDirty(true); setTranslationDirty(false);
-      setTranscriptionInfo(`${next.length} legendas geradas por ${result.engine === "groq" ? "Groq Whisper" : "Faster-Whisper"}${result.language ? ` · idioma detectado: ${result.language}` : ""}. Salvando automaticamente...`);
+      setTranscriptionInfo(`${next.length} legendas geradas por ${"Faster-Whisper (local)"}${result.language ? ` · idioma detectado: ${result.language}` : ""}. Salvando automaticamente...`);
       // Uma nova transcrição invalida traduções e predições vinculadas à versão anterior.
       await invoke("save_project_subtitles", { projectId, assetId: asset.id, cues: next });
       await invoke("save_project_translations", { projectId, assetId: asset.id, translations: [] });
       await invoke("clear_project_editorial_result", { projectId, assetId: asset.id });
       setSaved(true); setDirty(false);
-      setTranscriptionInfo(`${next.length} legendas geradas e salvas no projeto por ${result.engine === "groq" ? "Groq Whisper" : "Faster-Whisper"}${result.language ? ` · idioma detectado: ${result.language}` : ""}.`);
+      setTranscriptionInfo(`${next.length} legendas geradas e salvas no projeto por ${"Faster-Whisper (local)"}${result.language ? ` · idioma detectado: ${result.language}` : ""}.`);
       return true;
     } catch (e) { setError(String(e)); throw e; }
     finally { setTranscribing(false); }
@@ -556,27 +532,94 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
     }
   }
 
-  async function translateAll(opts?: { skipConfirm?: boolean }): Promise<boolean> {
-    if (translating || loading) return false;
-    const currentCues = cues.length ? cues : await invoke<Cue[]>("load_project_subtitles", { projectId, assetId: asset.id }).catch(() => cues);
-    if (!currentCues.length) return false;
-    if (!opts?.skipConfirm && translations.length && !window.confirm("Gerar novamente substituirá as traduções atuais. A transcrição original será preservada. Continuar?")) return false;
-    setTranslating(true); setError(""); setTranslationInfo(""); setTranslationStream(null);
-    try {
-      const result = await runTrackedTask("translation", "Traduzir transcrição para PT-BR", () =>
-        invoke<TranslationCue[]>("translate_project_subtitles", { projectId, assetId: asset.id, cues: currentCues, includeWordTranslations, includeSemanticUnits }));
-      setTranslations(result);
-      setEditorialResult(await invoke<Record<string, any> | null>("load_project_editorial_result", { projectId, assetId: asset.id, cues: currentCues }));
+  /**
+   * Tradução = pedido ao agente (Jokeborg), sem provedor externo.
+   * Cria/reaproveita o AgentRequest pendente (publicado em agentRequests no
+   * estado IA, com as cues completas) e deixa job/produção em waiting_agent.
+   * Pedido novo limpa as traduções atuais (gerar de novo substitui — e a
+   * detecção de conclusão por contagem fica inequívoca); pedido reaproveitado
+   * (mesmas cues) preserva traduções parciais que o agente já mandou.
+   */
+  async function requestAgentTranslation(opts: { source: AgentRequestSource; productionId?: string | null; skipConfirm?: boolean; currentCues?: Cue[] }):
+    Promise<{ request: AgentRequest; reused: boolean; cues: Cue[] } | null> {
+    if (loading) return null;
+    const currentCues = opts.currentCues?.length ? opts.currentCues
+      : cues.length ? cues
+      : await invoke<Cue[]>("load_project_subtitles", { projectId, assetId: asset.id }).catch(() => cues);
+    if (!currentCues.length) return null;
+    const existing = pendingAgentRequests(projectId, asset.id)[0];
+    const sameCues = existing && existing.cues.length === currentCues.length
+      && existing.cues.every((c, i) => c.id === currentCues[i].id && c.text === currentCues[i].text);
+    if (!sameCues && !opts.skipConfirm && translations.length
+      && !window.confirm("Pedir nova tradução ao agente substituirá as traduções atuais. A transcrição original será preservada. Continuar?")) return null;
+    const { request, reused } = upsertAgentRequest(createTranslateRequest({
+      projectId, assetId: asset.id, cues: currentCues,
+      source: opts.source, productionId: opts.productionId ?? null,
+    }));
+    setError("");
+    if (!reused) {
+      setTranslations([]);
+      setEditorialResult(null);
       setTranslationDirty(true); setDirty(true); setSaved(false);
-      setTranslationInfo("Tradução concluída. Salvando automaticamente...");
-      // O backend já persiste o rascunho editorial; aqui persistimos também a faixa PT-BR.
-      await invoke("save_project_subtitles", { projectId, assetId: asset.id, cues: currentCues });
-      await invoke("save_project_translations", { projectId, assetId: asset.id, translations: result });
-      setTranslationDirty(false); setDirty(false); setSaved(true);
-      setTranslationInfo(result.length + " trechos traduzidos e salvos no projeto. O rascunho editorial permanece disponível para revisão.");
-      return true;
-    } catch (e) { setError(String(e)); throw e; }
-    finally { setTranslating(false); }
+      try {
+        await invoke("save_project_subtitles", { projectId, assetId: asset.id, cues: currentCues });
+        await invoke("save_project_translations", { projectId, assetId: asset.id, translations: [] });
+        setTranslationDirty(false); setDirty(false); setSaved(true);
+      } catch (e) { setError("Pedido criado, mas falhou ao limpar traduções antigas: " + String(e)); }
+    }
+    setJob({ kind: "translation", status: "waiting_agent", percent: null,
+      message: WAITING_AGENT_MESSAGE, error: null, agentRequestId: request.id });
+    setTranslationInfo(WAITING_AGENT_MESSAGE
+      + " O pedido com as cues está publicado no estado do modo IA (agentRequests); as traduções voltam por ops set_translation.");
+    return { request, reused, cues: currentCues };
+  }
+
+  /** Botão manual "Traduzir": mesmo pedido, se o modo IA estiver ligado. */
+  async function manualTranslate() {
+    if (!aiEditDefaultOn("cues")) {
+      setError("");
+      setTranslationInfo("Ative o modo IA (barra no topo): a tradução é feita pelo agente (Jokeborg). "
+        + "Sem modo IA, baixe o TXT para IA externa e importe o JSON devolvido.");
+      return;
+    }
+    await requestAgentTranslation({ source: "manual" });
+  }
+
+  /**
+   * Pedido(s) concluído(s) — por traduções completas ou complete_agent_request:
+   * fecha o job e retoma a produção (export se pedido, senão done/completed).
+   */
+  async function completeTranslationFlow(completed: AgentRequest[], latestTranslations: TranslationCue[], latestCues: Cue[]) {
+    const fresh = completed.filter(r => !completingRequests.current.has(r.id));
+    if (!fresh.length) return;
+    fresh.forEach(r => completingRequests.current.add(r.id));
+    setTranslationInfo(`Tradução concluída pelo agente (Jokeborg): ${latestTranslations.length}/${latestCues.length} trechos.`);
+    const prod = loadProduction();
+    // Um pendente por projeto+mídia: qualquer pedido concluído aqui retoma
+    // a produção que estava esperando tradução neste asset.
+    const prodWaiting = prod && prod.projectId === projectId && prod.assetId === asset.id
+      && (prod.status === "waiting_agent" || (prod.status === "running" && prod.stage === "translate"));
+    if (!prodWaiting || !prod) {
+      setJob({ kind: "translation", status: "completed", percent: 100,
+        message: "Tradução concluída pelo agente (Jokeborg).", error: null, agentRequestId: fresh[0].id });
+      return;
+    }
+    updateProduction({ translationsCount: latestTranslations.length, cuesCount: latestCues.length,
+      agentRequestId: null, error: null, message: "Tradução concluída pelo agente (Jokeborg)." });
+    const remaining = productionStepsAfterTranslate(prod);
+    if (remaining.length) {
+      // Salva antes do export (tradução digitada à mão pode estar só em memória).
+      try {
+        await invoke("save_project_subtitles", { projectId, assetId: asset.id, cues: latestCues });
+        await invoke("save_project_translations", { projectId, assetId: asset.id, translations: latestTranslations });
+        setSaved(true); setDirty(false); setTranslationDirty(false);
+      } catch (e) { setError("Falha ao salvar traduções antes do export: " + String(e)); }
+      await runProductionSteps(prod, remaining);
+    } else {
+      updateProduction({ stage: "done", status: "completed", percent: 100, error: null,
+        message: "Produção concluída: cues e tradução prontas." });
+      setJob({ kind: "production", status: "completed", percent: 100, message: "Produção concluída.", error: null });
+    }
   }
 
   async function approveEditorial() {
@@ -947,54 +990,115 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
     return saved;
   }
 
-  // Pipeline da produção IA: transcrever → alinhar → traduzir → exportar,
-  // pelos mesmos handlers dos botões, publicando etapa/progresso/erro.
-  useEffect(() => {
-    const prod = loadProduction();
-    if (!prod || prod.status !== "running" || prod.projectId !== projectId || prod.assetId !== asset.id) return;
-    if (!prod.steps.length || productionRan.current === prod.id || loading) return;
-    productionRan.current = prod.id;
-    (async () => {
-      try {
-        for (const step of prod.steps) {
-          updateProduction({ stage: step, percent: null, error: null,
-            message: { transcribe: "Transcrevendo…", align: "Alinhando palavras…",
-              translate: "Traduzindo…", export: "Exportando pacote…" }[step] });
-          setJob({ kind: step, status: "running", percent: null, message: "Executando pela IA…", error: null });
-          if (step === "transcribe") {
-            const ok = await transcribe({ skipConfirm: true, language: prod.language });
-            if (!ok) throw new Error("A transcrição não gerou legendas.");
-            const stored = await invoke<Cue[]>("load_project_subtitles", { projectId, assetId: asset.id }).catch(() => []);
-            updateProduction({ cuesCount: stored.length });
-          } else if (step === "align") {
-            const ok = await alignWords({ language: prod.language });
-            if (!ok) throw new Error("Nada para alinhar (sem cues ou idioma).");
-          } else if (step === "translate") {
-            const ok = await translateAll({ skipConfirm: true });
-            if (!ok) throw new Error("Nada para traduzir (sem cues).");
-            const stored = await invoke<TranslationCue[]>("load_project_translations", { projectId, assetId: asset.id }).catch(() => []);
-            updateProduction({ translationsCount: stored.length });
-          } else if (step === "export") {
-            const path = await exportPackageViaAi(prod.exportPath);
-            if (!path) throw new Error("Exportação cancelada (sem caminho).");
-            updateProduction({ artifacts: [...(loadProduction()?.artifacts ?? []), { kind: "package", path }] });
-          }
+  // Pipeline da produção IA: transcrever → alinhar → traduzir (pedido ao
+  // agente: pausa em waiting_agent, sem erro) → exportar. Retomável: ao
+  // reabrir o editor, continua da etapa salva; tradução concluída retoma
+  // daqui via completeTranslationFlow.
+  async function runProductionSteps(prod: AiProduction, steps: ProductionStep[]) {
+    if (productionRunning.current || !steps.length) return;
+    productionRunning.current = true;
+    try {
+      for (const step of steps) {
+        if (step === "translate") {
+          const currentCues = await invoke<Cue[]>("load_project_subtitles", { projectId, assetId: asset.id })
+            .catch(() => cues);
+          if (!currentCues.length) throw new Error("Nada para traduzir (sem cues).");
+          const asked = await requestAgentTranslation({
+            source: "production", productionId: prod.id, skipConfirm: true, currentCues });
+          if (!asked) throw new Error("Nada para traduzir (sem cues).");
+          updateProduction(productionWaitingAgentPatch(asked.request.id,
+            currentCues.length, asked.reused ? translations.length : 0));
+          return; // pausa esperando o agente — não é falha
         }
-        const [storedCues, storedTranslations] = await Promise.all([
-          invoke<Cue[]>("load_project_subtitles", { projectId, assetId: asset.id }).catch(() => []),
-          invoke<TranslationCue[]>("load_project_translations", { projectId, assetId: asset.id }).catch(() => []),
-        ]);
-        updateProduction({ stage: "done", status: "completed", percent: 100, error: null,
-          cuesCount: storedCues.length, translationsCount: storedTranslations.length,
-          message: "Produção concluída: cues e tradução prontas." });
-        setJob({ kind: "production", status: "completed", percent: 100, message: "Produção concluída.", error: null });
-      } catch (e) {
-        updateProduction({ stage: "failed", status: "failed", error: String(e), message: "Falha na produção." });
-        setJob({ kind: "production", status: "failed", percent: null, message: "Falha na produção.", error: String(e) });
+        updateProduction({ stage: step, status: "running", percent: null, error: null,
+          message: { transcribe: "Transcrevendo…", align: "Alinhando palavras…",
+            export: "Exportando pacote…" }[step as "transcribe" | "align" | "export"] });
+        setJob({ kind: step, status: "running", percent: null, message: "Executando pela IA…", error: null });
+        if (step === "transcribe") {
+          const ok = await transcribe({ skipConfirm: true, language: prod.language });
+          if (!ok) throw new Error("A transcrição não gerou legendas.");
+          const stored = await invoke<Cue[]>("load_project_subtitles", { projectId, assetId: asset.id }).catch(() => []);
+          updateProduction({ cuesCount: stored.length, translationsCount: 0 });
+        } else if (step === "align") {
+          const ok = await alignWords({ language: prod.language });
+          if (!ok) throw new Error("Nada para alinhar (sem cues ou idioma).");
+        } else if (step === "export") {
+          const path = await exportPackageViaAi(prod.exportPath);
+          if (!path) throw new Error("Exportação cancelada (sem caminho).");
+          updateProduction({ artifacts: [...(loadProduction()?.artifacts ?? []), { kind: "package", path }] });
+        }
       }
-    })();
+      const [storedCues, storedTranslations] = await Promise.all([
+        invoke<Cue[]>("load_project_subtitles", { projectId, assetId: asset.id }).catch(() => []),
+        invoke<TranslationCue[]>("load_project_translations", { projectId, assetId: asset.id }).catch(() => []),
+      ]);
+      updateProduction({ stage: "done", status: "completed", percent: 100, error: null, agentRequestId: null,
+        cuesCount: storedCues.length, translationsCount: storedTranslations.length,
+        message: "Produção concluída: cues e tradução prontas." });
+      setJob({ kind: "production", status: "completed", percent: 100, message: "Produção concluída.", error: null });
+    } catch (e) {
+      updateProduction({ stage: "failed", status: "failed", error: String(e), message: "Falha na produção." });
+      setJob({ kind: "production", status: "failed", percent: null, message: "Falha na produção.", error: String(e) });
+    } finally { productionRunning.current = false; }
+  }
+
+  useEffect(() => {
+    if (loading) return;
+    const prod = loadProduction();
+    if (!prod || prod.projectId !== projectId || prod.assetId !== asset.id) return;
+    // Esperando o agente: só reflete no job; quem retoma é a conclusão.
+    if (prod.status === "waiting_agent") {
+      const pending = pendingAgentRequests(projectId, asset.id)[0];
+      setJob({ kind: "translation", status: "waiting_agent", percent: null,
+        message: WAITING_AGENT_MESSAGE, error: null,
+        agentRequestId: pending?.id ?? prod.agentRequestId });
+      return;
+    }
+    if (prod.status !== "running" || !prod.steps.length) return;
+    // Reinício no meio da espera (status ainda "running" na etapa translate
+    // com pedido pendente): volta para waiting_agent sem recriar o pedido.
+    if (prod.stage === "translate") {
+      const pending = pendingAgentRequests(projectId, asset.id)[0];
+      if (pending) {
+        updateProduction(productionWaitingAgentPatch(pending.id, cues.length, translations.length));
+        setJob({ kind: "translation", status: "waiting_agent", percent: null,
+          message: WAITING_AGENT_MESSAGE, error: null, agentRequestId: pending.id });
+        return;
+      }
+    }
+    if (productionRan.current === prod.id) return;
+    productionRan.current = prod.id;
+    const startAt = prod.steps.indexOf(prod.stage as ProductionStep);
+    void runProductionSteps(prod, startAt > 0 ? prod.steps.slice(startAt) : prod.steps);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, projectId, asset.id]);
+
+  // Job avulso/manual pendente ao (re)abrir o editor: reflete waiting_agent.
+  useEffect(() => {
+    if (loading || !waitingAgent) return;
+    setJob(current => current?.status === "waiting_agent" ? current : {
+      kind: "translation", status: "waiting_agent", percent: null,
+      message: WAITING_AGENT_MESSAGE, error: null,
+      agentRequestId: pendingRequests[0]?.id ?? null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, waitingAgent]);
+
+  // Conclusão automática: todas as cues do pedido traduzidas
+  // (translationsCount == cuesCount, sem texto vazio) ⇒ pedido completed e
+  // produção/job seguem. Também mantém as contagens da produção em dia
+  // enquanto o agente preenche.
+  useEffect(() => {
+    if (loading || !cues.length || !pendingRequests.length) return;
+    const prod = loadProduction();
+    if (prod?.status === "waiting_agent" && prod.projectId === projectId
+      && (prod.translationsCount !== translations.length || prod.cuesCount !== cues.length))
+      updateProduction({ translationsCount: translations.length, cuesCount: cues.length });
+    const ready = pendingRequests.filter(r => isRequestTranslated(r, translations));
+    if (!ready.length) return;
+    const completed = ready.flatMap(r => completeAgentRequests({ id: r.id }));
+    if (completed.length) void completeTranslationFlow(completed, translations, cues);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, cues, translations, agentRequests]);
 
   // Modo "Editar como IA" (contexto cues, por projeto+mídia): autosave pelos
   // mesmos comandos do botão Salvar; playhead não se move (seek só se pedido).
@@ -1003,6 +1107,9 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
     contextId: `${projectId}-${asset.id}`,
     state: { version: "1.0", context: "cues", projectId, assetId: asset.id, assetName: asset.name,
       production, job, cuesCount: cues.length, translationsCount: translations.length,
+      // Pedidos ao agente com as cues completas: traduzir direto daqui via
+      // ops set_translation e fechar com complete_agent_request.
+      agentRequests: pendingRequests,
       alignedCues: cues.filter(c => c.wordAlignment === "whisperx").length,
       durationMs: Math.round(duration), playheadMs: Math.round(current), selectedCueId: selected,
       cues: cues.map(c => ({ id: c.id, startMs: c.startMs, endMs: c.endMs, text: c.text,
@@ -1034,9 +1141,21 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
             const ok = await alignWords({ language: action.language as string | null });
             setJob({ kind: "alignment", status: ok ? "completed" : "failed", percent: ok ? 100 : null, message: ok ? "Alinhamento concluído." : "Nada alinhado.", error: null });
           } else if (action.type === "start_translation") {
-            setJob({ kind: "translation", status: "running", percent: null, message: "Traduzindo pela IA…", error: null });
-            const ok = await translateAll({ skipConfirm: true });
-            setJob({ kind: "translation", status: ok ? "completed" : "failed", percent: ok ? 100 : null, message: ok ? "Tradução concluída." : "Nada traduzido.", error: null });
+            // Job avulso: cria o pedido ao agente e fica waiting_agent;
+            // conclui quando as traduções completarem (ou complete_agent_request).
+            const asked = await requestAgentTranslation({ source: "job", skipConfirm: true,
+              currentCues: result.state.cues as Cue[] });
+            if (!asked) {
+              errors.push("start_translation: sem cues para traduzir.");
+              setJob({ kind: "translation", status: "failed", percent: null, message: "Nada para traduzir.", error: null });
+            }
+          } else if (action.type === "complete_agent_request") {
+            const completed = completeAgentRequests({
+              id: action.id as string | null, projectId, assetId: asset.id });
+            if (!completed.length && action.id)
+              errors.push(`complete_agent_request: pedido "${String(action.id)}" não encontrado ou já concluído.`);
+            else if (completed.length)
+              await completeTranslationFlow(completed, result.state.translations, result.state.cues as Cue[]);
           } else if (action.type === "export_package") {
             await exportPackageViaAi(action.path as string | null);
           }
@@ -1066,7 +1185,7 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
         </div>
       </header>
       {error && <div className="media-editor-error">{error}</div>}
-      <div style={{ padding: "0 16px" }}><AiEditPanel title="Cues da lição" hint="A IA edita cues, timing, speaker e tradução em JSON, com autosave. Editar texto/timing invalida o alinhamento de palavras da cue." ai={cueAi}/></div>
+      <div style={{ padding: "0 16px", flex: "none" }}><AiEditPanel agentRequests={pendingRequests} title="Cues da lição" hint="A IA edita cues, timing, speaker e tradução em JSON, com autosave. Editar texto/timing invalida o alinhamento de palavras da cue." ai={cueAi}/></div>
       <div className="media-editor-main media-editor-main-v2">
         <main className="media-editor-workarea">
           <section className="media-editor-preview-v2">
@@ -1175,26 +1294,20 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
           {activeTrack === "translation" && <div className="media-editor-inspector-content">
             <div className="media-editor-inspector-section">
               <div className="media-editor-section-title"><strong>Tradução para PT-BR</strong><span className="media-editor-translation-count">{translations.length}/{cues.length}</span></div>
-              <p className="media-editor-translation-help">A Groq recebe um trecho pequeno por vez em streaming. O Nova Generator reconstrói e valida localmente o contrato editorial 1.3.</p>
+              <p className="media-editor-translation-help">A tradução é feita pelo agente (Jokeborg) no modo IA: o app publica o pedido com as cues (agentRequests no estado) e as traduções voltam por ops set_translation. Sem modo IA, use o pacote externo abaixo (baixar TXT / importar JSON).</p>
               <div className="media-editor-inspector-note" style={{ marginTop: 6 }}>
-                <strong>Modelos por etapa</strong><br/>
-                Tradução + marcações de palavras e expressões: <code>{groqChatModel}</code><br/>
+                <strong>Quem faz cada etapa</strong><br/>
+                Tradução PT-BR: <code>agente (Jokeborg) via modo IA</code><br/>
                 Transcrição local: <code>Faster-Whisper {transcriptionModel}</code><br/>
                 Alinhamento palavra por palavra: <code>WhisperX</code> (runtime local do Nova Generator)<br/>
+                Marcações de palavras/expressões: <code>pacote externo (TXT/JSON)</code><br/>
               </div>
               <div className="media-editor-contract-options">
                 <label><input type="checkbox" checked={includeWordTranslations} disabled={Boolean(editorialResult)} onChange={e => { setIncludeWordTranslations(e.target.checked); if (!e.target.checked) setIncludeSemanticUnits(false); }}/> Traduções palavra por palavra</label>
                 <label><input type="checkbox" checked={includeSemanticUnits} disabled={!includeWordTranslations || Boolean(editorialResult)} onChange={e => setIncludeSemanticUnits(e.target.checked)}/> Agrupamentos de sentido para tradução</label>
                 {editorialResult && <button className="media-editor-inline-link" onClick={() => void resetEditorialDraft()}>Reconfigurar predições</button>}
               </div>
-              <button className="primary-button media-editor-transcribe-button" onClick={() => void translateAll().catch(() => undefined)} disabled={loading || translating || cues.length === 0}><Languages size={15}/>{translating ? "Traduzindo..." : translations.length ? "Gerar tradução novamente" : "Traduzir com Groq"}</button>
-              {translationStream && <div style={{ marginTop: 10, padding: 10, borderRadius: 8, border: "1px solid var(--border-subtle, #343a46)", background: "var(--panel-muted, rgba(127,127,127,.06))" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, marginBottom: 6, fontSize: 12, fontWeight: 700 }}>
-                  <span>{translating ? "Groq · resposta em streaming" : "Último trecho recebido"}</span>
-                  <span>{translationStream.cueId}</span>
-                </div>
-                <pre style={{ margin: 0, maxHeight: 150, overflow: "auto", whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 11, lineHeight: 1.45 }}>{translationStream.text}</pre>
-              </div>}
+              <button className="primary-button media-editor-transcribe-button" onClick={() => void manualTranslate()} disabled={loading || waitingAgent || cues.length === 0}><Languages size={15}/>{waitingAgent ? WAITING_AGENT_MESSAGE : translations.length ? "Pedir nova tradução ao agente" : "Traduzir (agente Jokeborg)"}</button>
               <button className="media-editor-secondary-action" onClick={() => void downloadExternalPackage()} disabled={loading || preparingExternalPackage || cues.length === 0}><Download size={14}/>{preparingExternalPackage ? "Preparando pacote..." : "Baixar TXT para IA externa"}</button>
               {editorialResult && <div className="media-editor-editorial-status">
                 <span>{editorialResult.approval === "approved" ? "Resultado aprovado" : "Resultado aguardando revisão humana"}</span>

@@ -289,6 +289,14 @@ export function applyCueOps(initial: CueAiState, content: string): AiOpResult<Cu
         actions.push({ type: "export_package", path: str(op.path) ?? str(op.exportPath) ?? null });
         return null;
       }
+      // Fecha um pedido ao agente (agentRequests do estado publicado) depois
+      // de traduzir via set_translation. id opcional: sem id, fecha o(s)
+      // pendente(s) deste projeto+mídia. Também conclui sozinho quando todas
+      // as cues ganham tradução — esta op é o fechamento explícito.
+      case "complete_agent_request": {
+        actions.push({ type: "complete_agent_request", id: str(op.id) ?? str(op.requestId) ?? null });
+        return null;
+      }
       default: return "op desconhecida neste contexto.";
     }
   });

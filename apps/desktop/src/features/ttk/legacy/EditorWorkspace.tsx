@@ -278,7 +278,11 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
     });
   };
   const [aiEditPaths, setAiEditPaths] = useState<{ editPath: string; statePath: string } | null>(null);
-  const [aiEditStatus, setAiEditStatus] = useState("Ligando o watcher…");
+  const [aiEditStatus, setAiEditStatus] = useState(() => {
+    try { return localStorage.getItem("nova-ai-edit:ttk") === "off" ? "Desligado." : "Ligando o watcher…"; }
+    catch { return "Ligando o watcher…"; }
+  });
+  const [aiEditDetailsOpen, setAiEditDetailsOpen] = useState(false);
   // Snapshots síncronos para o handler assíncrono do modo IA (importação de
   // mídia pode demorar; aplicar sobre o estado mais recente, não o do render).
   const clipsRef = useRef<TimelineClip[]>(clips);
@@ -1425,8 +1429,6 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
       try {
         const paths = await desktopApi.aiEditWatchStart(projectId);
         if (cancelled) return;
-        setAiEditPaths(paths);
-        setAiEditStatus("Aguardando operações da IA…");
         unlisten = await desktopApi.subscribeToAiEditOps(payload => {
           if (payload.projectId !== projectId) return;
           void (async () => {
@@ -1524,9 +1526,12 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
             setAiEditStatus(parts.join(" "));
           })();
         });
-        if (cancelled) unlisten();
+        if (cancelled) { unlisten(); return; }
+        // LIGADO só com watcher de pé + listener registrado (badge real).
+        setAiEditPaths(paths);
+        setAiEditStatus("Aguardando operações da IA…");
       } catch (error) {
-        if (!cancelled) setAiEditStatus("Não foi possível ligar: " + String(error));
+        if (!cancelled) { setAiEditPaths(null); setAiEditStatus("Não foi possível ligar: " + String(error)); }
       }
     })();
     return () => {
@@ -2159,19 +2164,26 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
         {sceneSpecMessage && <div className="sound-library-message" role="status">{sceneSpecMessage}</div>}
       </>}
       {activeTool === "ai" && <>
-        <div className="editor-panel-head"><div><b>Editar como IA</b><small>A IA edita a timeline escrevendo JSON — você vê acontecer aqui, sem cliques.</small></div><span className="preview-live">{aiEditOn ? "LIGADO" : "DESLIGADO"}</span></div>
-        <div className="ai-edit-panel">
-          <button type="button" className={aiEditOn ? "secondary-action" : "primary"} onClick={() => { setAiEditOn(current => !current); if (aiEditOn) setAiEditStatus("Desligado."); }}>
-            <Bot size={14}/> {aiEditOn ? "Desligar modo IA" : "Ligar modo IA"}
-          </button>
-          <p>Com o modo ligado, a IA escreve operações em <b>ai-edit.json</b> na pasta deste projeto e elas são aplicadas na hora nos textos, clipes de mídia e elementos animados. O resumo atual da timeline fica em <b>ai-edit-state.json</b> para ela ler.</p>
+        <div className="ttk-ai-bar">
+          <Bot size={14}/>
+          <b>Editar como IA</b>
+          <span className="preview-live">{aiEditOn ? (aiEditPaths ? "LIGADO" : "LIGANDO…") : "DESLIGADO"}</span>
+          <span className="ttk-ai-bar-status" role="status" title={aiEditStatus}>{aiEditStatus}</span>
+          <button type="button" className="secondary-action" aria-expanded={aiEditDetailsOpen} onClick={() => setAiEditDetailsOpen(v => !v)}>{aiEditDetailsOpen ? "Recolher" : "Detalhes"}</button>
+          <button type="button" className={aiEditOn ? "secondary-action" : "primary"} onClick={() => {
+            if (aiEditOn) { setAiEditOn(false); setAiEditPaths(null); setAiEditStatus("Desligado."); }
+            else { setAiEditOn(true); setAiEditStatus("Ligando o watcher…"); }
+          }}>{aiEditOn ? "Desligar" : "Ligar modo IA"}</button>
+        </div>
+        {aiEditDetailsOpen && <div className="ai-edit-panel ttk-ai-details">
+          <p>A IA edita a timeline escrevendo JSON — você vê acontecer aqui, sem cliques. Com o modo ligado, as operações em <b>ai-edit.json</b> na pasta deste projeto são aplicadas na hora nos textos, clipes de mídia e elementos animados. O resumo atual da timeline fica em <b>ai-edit-state.json</b> para ela ler.</p>
           {aiEditPaths && <div className="ai-edit-paths">
             <label>Operações (a IA escreve)<code>{aiEditPaths.editPath}</code></label>
             <label>Estado (a IA lê)<code>{aiEditPaths.statePath}</code></label>
           </div>}
           <div className="sound-library-message" role="status">{aiEditStatus}</div>
           <small>Operações: add_text, update, remove, clear_texts, import_scene_spec, move_clip, trim_clip, set_clip, remove_clip, add_media, add_element, update_element, remove_element, clear_elements, set_keyframes, clear_keyframes, set_effects, add_effect, clear_effects, set_parent, define_precomp, add_precomp_instance, remove_precomp_instance, set_expressions, clear_expressions, set_color_grade e clear_color_grade. Formato completo em docs/ai-edit.md. Legendas acompanham o clipe movido/aparado, como no arrastar manual.</small>
-        </div>
+        </div>}
       </>}
       {activeTool === "effects" && <>
         <div className="editor-panel-head"><div><b>Transições e sons</b><small>Posicione o marcador na timeline, escolha uma transição e insira.</small></div></div>

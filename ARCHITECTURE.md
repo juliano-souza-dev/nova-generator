@@ -58,7 +58,7 @@ A tradução das legendas usa o contrato editorial versionado 1.3. Esse contrato
 - Entrada: `nova-generator-editorial-input/1.3`.
 - Saída: `nova-generator-editorial-suggestions/1.3`.
 - Dados editoriais selecionáveis: `word_translations` e `semantic_units`. `semantic_units` existem exclusivamente para orientar a tradução contextual de grupos de palavras nas legendas. Não são marcações de vocabulário para o aluno.
-- A tradução via Groq mantém o contrato editorial interno 1.3. Para IA externa, o Generator exporta um único TXT enumerado (`entrada-editorial.txt`) e espera um JSON no contrato `nova-generator-external-editorial-output/1.0`.
+- Não há tradução automática via provedor externo. No modo IA, o agente traduz a partir dos pedidos; para IA externa, o Generator exporta um único TXT enumerado (`entrada-editorial.txt`) e espera um JSON no contrato `nova-generator-external-editorial-output/1.0`. Nos dois casos o resultado é convertido para o contrato editorial interno 1.3.
 - O TXT expõe números temporários de cues e palavras, texto EN, campos PT a preencher e até duas cues anteriores/posteriores como contexto. Não expõe UUIDs internos nem timestamps.
 - O JSON externo devolve a tradução integral de cada cue, a tradução contextual de cada palavra e grupos semânticos com os números das palavras inglesas, a expressão EN e sua tradução PT.
 - Na importação, o Generator valida a cobertura, restaura os IDs e timestamps originais e converte a resposta externa para o contrato editorial interno 1.3. O resultado é material técnico de legenda, não uma aula ou unidade de aprendizagem.
@@ -66,7 +66,7 @@ A tradução das legendas usa o contrato editorial versionado 1.3. Esse contrato
 - A resposta permanece como `draft` e exige revisão humana. O Nova Generator não cria marcações pedagógicas, mini-aulas, exercícios, shadowing, Anki ou jornadas de aprendizagem.
 - O resultado editorial é salvo separadamente das traduções de linha, com revisão incremental e hash da entrada para invalidar predições desatualizadas.
 
-O contrato é a fonte das instruções e do formato de resposta, não o provedor. Trocar Groq por IA externa não altera o contrato.
+O contrato é a fonte das instruções e do formato de resposta, não quem traduz. Trocar o agente/IA externa não altera o contrato.
 
 ## Fronteira de responsabilidade com o iHub
 

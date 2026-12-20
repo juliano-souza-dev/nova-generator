@@ -389,6 +389,17 @@ fn write_application_config(nova_root: &Path, app_id: &str, app: &Application) -
     )?;
     nova = template_config["nova"].clone();
 
+    // Declarations for providers removed from the catalog are dropped
+    // silently so configs written by older versions keep loading.
+    if let Some(known) = super::api::catalog_provider_ids() {
+        if let Some(providers) = nova.get_mut("providers").and_then(serde_json::Value::as_array_mut) {
+            providers.retain(|entry| match entry.get("id").and_then(serde_json::Value::as_str) {
+                Some(id) => known.contains(id),
+                None => true,
+            });
+        }
+    }
+
     validate_declarations(&nova, "dependencies")?;
     validate_declarations(&nova, "providers")?;
 
@@ -1026,7 +1037,7 @@ mod tests {
             "dependencies": [
                 {"id": "ffmpeg", "required": true, "version": ">=7"}
             ],
-            "providers": [{"id": "groq", "required": false}]
+            "providers": [{"id": "openai", "required": false}]
         });
         assert!(validate_declarations(&valid, "dependencies").is_ok());
         assert!(validate_declarations(&valid, "providers").is_ok());
