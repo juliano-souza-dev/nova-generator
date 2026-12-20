@@ -242,6 +242,20 @@ export function textAnimatorDefaults(item: Pick<MotionGraphic, "preset" | "stagg
  * palavra/letra com transform/opacity. Preview (DOM) e export (FFmpeg,
  * espelhado em export.rs) usam exatamente estas curvas/tempos.
  */
+/** Largura estimada (px do canvas 1080) da linha mais larga, sem *destaque*. */
+export function estimateTextLineWidth(text: string, fontSize: number): number {
+  const plain = parseAccentSegments(text).map(seg => seg.text).join("");
+  return Math.max(1, ...plain.split("\n").map(line => Array.from(line).reduce((sum, ch) => {
+    const factor = ch === " " ? 0.32 : "iljI|.,:;!'".includes(ch) ? 0.30 : "mwMW".includes(ch) ? 0.92 : ch === ch.toUpperCase() && ch !== ch.toLowerCase() ? 0.72 : 0.58;
+    return sum + factor * fontSize;
+  }, 0)));
+}
+
+/** Escala p/ caber em 92% da largura do canvas sem quebrar a linha. */
+export function textFitScale(text: string, fontSize: number): number {
+  return Math.min(1, (1080 * 0.92) / estimateTextLineWidth(text, fontSize));
+}
+
 export function textAnimatorUnits(item: MotionGraphic, playheadMs: number): TextAnimatorUnit[] {
   const { staggerMs, unitDurationMs, easing, risePx } = textAnimatorDefaults(item);
   const byLetter = item.preset === "letters";

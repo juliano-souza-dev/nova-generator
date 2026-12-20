@@ -1002,6 +1002,9 @@ pub async fn export_timeline(
                     format!("0x{}", &item.accent[1..])
                 } else { color.clone() };
                 let lines = animator_units(&item.text, by_letter);
+                // Uma linha só: se estourar 92% do canvas, reduz a fonte.
+                let widest = lines.iter().map(|line| line.iter().map(|(t, _)| animator_text_width(t, font_size)).sum::<f64>()).fold(1.0f64, f64::max);
+                let font_size = font_size * (1080.0 * 0.92 / widest).min(1.0);
                 let line_height = font_size * 1.25;
                 let total_height = line_height * lines.len().max(1) as f64;
                 let mut current = chain_start.clone();
