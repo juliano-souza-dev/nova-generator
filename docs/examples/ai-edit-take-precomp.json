@@ -1,0 +1,105 @@
+{
+  "ops": [
+    {
+      "id": "card-expressao",
+      "layers": [
+        {
+          "color": "#111827",
+          "durationMs": 3000,
+          "entrance": "pop",
+          "entranceDurationMs": 450,
+          "height": 420,
+          "id": "fundo",
+          "kind": "shape",
+          "opacity": 0.92,
+          "shape": "rounded-rect",
+          "startMs": 0,
+          "type": "element",
+          "width": 860,
+          "x": 50,
+          "y": 62
+        },
+        {
+          "color": "#65d6c0",
+          "durationMs": 2400,
+          "entrance": "none",
+          "height": 64,
+          "id": "sublinhado",
+          "kind": "shape",
+          "shape": "underline",
+          "startMs": 350,
+          "type": "element",
+          "vector": {
+            "curve": 16,
+            "strokeWidth": 12,
+            "trimDurationMs": 700,
+            "trimEasing": "easeOut"
+          },
+          "width": 560,
+          "x": 50,
+          "y": 70
+        },
+        {
+          "accent": "#65d6c0",
+          "color": "#ffffff",
+          "durationMs": 2600,
+          "exitFade": true,
+          "fontSize": 84,
+          "id": "expressao",
+          "preset": "words",
+          "staggerMs": 110,
+          "startMs": 200,
+          "text": "TAKE A *PICTURE*",
+          "type": "text",
+          "x": 50,
+          "y": 60
+        }
+      ],
+      "name": "Card de expressão",
+      "op": "define_precomp"
+    },
+    {
+      "id": "take-picture",
+      "op": "add_precomp_instance",
+      "precompId": "card-expressao",
+      "startMs": 1000,
+      "textOverrides": {
+        "expressao": "TAKE A *PICTURE*"
+      }
+    },
+    {
+      "id": "take-break",
+      "op": "add_precomp_instance",
+      "precompId": "card-expressao",
+      "startMs": 5000,
+      "textOverrides": {
+        "expressao": "TAKE A *BREAK*"
+      }
+    },
+    {
+      "id": "take-care",
+      "keyframes": {
+        "opacity": [
+          {
+            "easing": "easeOut",
+            "timeMs": 0,
+            "value": 0
+          },
+          {
+            "easing": "linear",
+            "timeMs": 400,
+            "value": 1
+          }
+        ]
+      },
+      "op": "add_precomp_instance",
+      "precompId": "card-expressao",
+      "scale": 1.08,
+      "startMs": 9000,
+      "textOverrides": {
+        "expressao": "TAKE *CARE*"
+      }
+    }
+  ],
+  "version": "1.0"
+}

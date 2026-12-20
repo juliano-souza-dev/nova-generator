@@ -1,0 +1,17 @@
+{
+  "version": "1.0",
+  "ops": [
+    { "op": "update", "id": "m01", "preset": "letters", "staggerMs": 70, "unitDurationMs": 520, "textEasing": "easeOutBack", "exitFade": true },
+    { "op": "update", "id": "m02", "preset": "words", "staggerMs": 90, "exitFade": true },
+    { "op": "update", "id": "s0a", "preset": "words", "staggerMs": 110, "exitFade": true },
+    { "op": "update", "id": "s1a", "preset": "words", "staggerMs": 110, "exitFade": true },
+    { "op": "update", "id": "s2a", "preset": "words-slide", "staggerMs": 110, "exitFade": true },
+    { "op": "update", "id": "s3a", "preset": "words", "staggerMs": 110, "exitFade": true },
+    { "op": "update", "id": "s4a", "preset": "words", "staggerMs": 110, "exitFade": true },
+    { "op": "update", "id": "s5a", "preset": "words", "staggerMs": 130, "exitFade": true },
+    { "op": "update", "id": "s6a", "preset": "words-slide", "staggerMs": 130, "exitFade": true },
+    { "op": "update", "id": "m17", "preset": "words", "staggerMs": 120 },
+    { "op": "update", "id": "m18", "preset": "words", "staggerMs": 120 },
+    { "op": "update", "id": "m19", "preset": "letters", "staggerMs": 70, "unitDurationMs": 520, "textEasing": "easeOutBack" }
+  ]
+}

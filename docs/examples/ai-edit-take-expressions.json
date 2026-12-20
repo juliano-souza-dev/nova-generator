@@ -1,0 +1,79 @@
+{
+  "ops": [
+    {
+      "expressions": [
+        {
+          "amplitude": 0.8,
+          "enabled": true,
+          "freqHz": 1.6,
+          "property": "y",
+          "seed": 42,
+          "type": "wiggle"
+        }
+      ],
+      "id": "m01",
+      "op": "set_expressions"
+    },
+    {
+      "color": "#65d6c0",
+      "entrance": "pop",
+      "height": 140,
+      "id": "icone-take",
+      "kind": "shape",
+      "op": "add_element",
+      "opacity": 0.95,
+      "shape": "circle",
+      "startMs": 0,
+      "width": 140,
+      "x": 82,
+      "y": 18,
+      "durationMs": 4000
+    },
+    {
+      "expressions": [
+        {
+          "amount": 0.22,
+          "assetName": "narracao.mp3",
+          "enabled": true,
+          "property": "scale",
+          "smoothing": 0.5,
+          "type": "pulse-audio"
+        }
+      ],
+      "id": "icone-take",
+      "op": "set_expressions"
+    },
+    {
+      "color": "#65a30d",
+      "entrance": "none",
+      "height": 24,
+      "id": "sublinhado-take",
+      "kind": "shape",
+      "op": "add_element",
+      "opacity": 1,
+      "shape": "underline",
+      "startMs": 0,
+      "width": 640,
+      "x": 50,
+      "y": 62,
+      "durationMs": 4000
+    },
+    {
+      "expressions": [
+        {
+          "easing": "easeInOut",
+          "enabled": true,
+          "from": 0.96,
+          "periodMs": 1400,
+          "pingpong": true,
+          "property": "scale",
+          "to": 1.04,
+          "type": "loop"
+        }
+      ],
+      "id": "sublinhado-take",
+      "op": "set_expressions"
+    }
+  ],
+  "version": "1.0"
+}

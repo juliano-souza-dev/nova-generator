@@ -771,6 +771,8 @@
 .mg-lower-third{display:flex;align-items:center;justify-content:center;text-align:center;font-family:Arial,sans-serif;font-weight:800;line-height:1.15;overflow:hidden}
 .mg-lower-third>span{white-space:pre-wrap;overflow-wrap:anywhere}
 .mg-progress-bar{left:0;width:100%;z-index:7}
+.mg-background{overflow:hidden}
+.mg-background-canvas{pointer-events:none}
 .mg-progress-bar.mg-element-selected{outline:1px dashed #d8b9ff;outline-offset:2px}
 .mg-timeline-clip{background:linear-gradient(120deg,#14532d,#1d3a2a);border-color:#4ade80}
 .mg-glow-pulse-text{animation:mgGlowPulseText 1.6s ease-in-out infinite;will-change:filter}
@@ -788,3 +790,18 @@
 .ai-edit-paths label{display:flex;flex-direction:column;gap:4px;font-size:9px;color:#9992a2}
 .ai-edit-paths code{display:block;padding:7px 9px;border:1px solid #322d3d;border-radius:7px;background:#17151d;color:#d9cafa;font-size:9px;line-height:1.5;word-break:break-all;user-select:all}
 .ai-edit-panel .sound-library-message{margin-bottom:0}
+
+/* Objeto nulo (parenting): marcador só do preview, nunca exportado. */
+.mg-null-marker{position:absolute;z-index:9;width:34px;height:34px;pointer-events:none;transform-origin:center}
+.mg-null-cross{position:absolute;inset:0;border:1.5px dashed #f0abfc;border-radius:50%;opacity:.9}
+.mg-null-cross:before,.mg-null-cross:after{content:"";position:absolute;background:#f0abfc;opacity:.9}
+.mg-null-cross:before{left:50%;top:-7px;width:1.5px;height:calc(100% + 14px);transform:translateX(-50%)}
+.mg-null-cross:after{top:50%;left:-7px;height:1.5px;width:calc(100% + 14px);transform:translateY(-50%)}
+.mg-null-label{position:absolute;left:50%;top:calc(100% + 10px);transform:translateX(-50%);white-space:nowrap;font:700 10px/1.2 'DM Sans',sans-serif;letter-spacing:.04em;color:#f0abfc;background:#2a1033cc;padding:2px 7px;border-radius:999px}
+.mg-null-marker-selected .mg-null-cross{border-color:#fff;box-shadow:0 0 0 1px #f0abfc66,0 0 14px #f0abfc55}
+.mg-null-marker-selected .mg-null-label{color:#fff}
+
+/* Color grading (color-grade.ts): preset ativo + véu frio/vinheta do preview. */
+.secondary-action.selected{border-color:#b99be7;background:#30263e;box-shadow:inset 0 0 0 1px #b99be755;color:#fff}
+.color-grade-tint{position:absolute;inset:0;pointer-events:none;mix-blend-mode:soft-light}
+.color-grade-vignette{position:absolute;inset:0;pointer-events:none}

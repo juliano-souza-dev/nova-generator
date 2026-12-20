@@ -14,7 +14,17 @@
 //! Text goes through `textfile=` + `expansion=none`, so accents, `:`, quotes
 //! and `%` in pt-BR text are rendered literally with no escaping pitfalls.
 
+use super::backgrounds::{
+    gradient_lum_expr, gradient_lut_exprs, grid_overlay_xy, grid_tile_mask_expr,
+    particle_disc_alpha_expr, particle_overlay_xy, particle_params, ExportBackground,
+    MAX_EXPORT_PARTICLES,
+};
 use super::captions::{estimate_text_width, ffmpeg_escape_expression, ffmpeg_escape_filter_path};
+use super::effects::{apply_effects, effective_stroke, effects_padding, EffectsContext, ExportEffect};
+use super::expressions::{expression_value, has_enabled_expression, ExportExpression};
+use super::keyframes::{keyframe_expression, ExportKeyframes};
+use super::parenting::{chain_has_rotation, parent_expressions, ExportParentNull};
+use super::shapes::{vector_geq_expressions, ExportVectorShape};
 use std::path::PathBuf;
 
 #[derive(serde::Deserialize, Clone)]
@@ -64,14 +74,43 @@ pub(super) struct ExportMotionElement {
     glow_intensity: f64,
     #[serde(default)]
     glow_pulse: bool,
+    /// Keyframes com easing (relativos ao início); barra de progresso ignora.
+    #[serde(default)]
+    keyframes: ExportKeyframes,
+    /// Efeitos empilháveis (effects.ts/effects.rs); barra ignora.
+    #[serde(default)]
+    effects: Vec<ExportEffect>,
+    /// Shape layer vetorial + trim paths (shapes.ts/shapes.rs); só "shape".
+    #[serde(default)]
+    vector: Option<ExportVectorShape>,
+    /// Parenting (parenting.ts/parenting.rs): cadeia de nulos do pai.
+    #[serde(default)]
+    parent_chain: Vec<ExportParentNull>,
+    /// Expressões (expressions.ts/expressions.rs); barra ignora.
+    #[serde(default)]
+    expressions: Vec<ExportExpression>,
+    /// Fundo animado (backgrounds.ts/backgrounds.rs); só "background".
+    #[serde(default)]
+    background: Option<ExportBackground>,
 }
 
 impl ExportMotionElement {
     pub(super) fn is_progress_bar(&self) -> bool { self.kind == "progress-bar" }
+    pub(super) fn is_null(&self) -> bool { self.kind == "null" }
+    pub(super) fn has_rotation_keyframes(&self) -> bool {
+        self.keyframes.has_rotation()
+            || has_enabled_expression(&self.expressions, "rotation")
+            || chain_has_rotation(&self.parent_chain)
+    }
     pub(super) fn end_ms(&self) -> u64 { self.end_ms }
 }
 
 fn default_center() -> f64 { 50.0 }
+
+/// Posição base do elemento em % (clampada como o centro em px).
+fn fmt_pct(value: f64) -> String {
+    format!("{:.6}", value.clamp(0.0, 100.0))
+}
 fn default_opacity() -> f64 { 1.0 }
 fn default_entrance_duration() -> u64 { 600 }
 
@@ -100,7 +139,7 @@ pub(super) fn resolve_element_font_file() -> String {
     ffmpeg_escape_filter_path(std::path::Path::new(candidates[0]))
 }
 
-fn hex_rgb(color: &str, fallback: (u8, u8, u8)) -> (u8, u8, u8) {
+pub(super) fn hex_rgb_pub(color: &str, fallback: (u8, u8, u8)) -> (u8, u8, u8) {
     let raw = color.trim().trim_start_matches('#');
     if raw.len() == 6 {
         if let Ok(value) = u32::from_str_radix(raw, 16) {
@@ -110,8 +149,8 @@ fn hex_rgb(color: &str, fallback: (u8, u8, u8)) -> (u8, u8, u8) {
     fallback
 }
 
-fn hex_ffmpeg(color: &str, fallback: (u8, u8, u8)) -> String {
-    let (red, green, blue) = hex_rgb(color, fallback);
+pub(super) fn hex_ffmpeg(color: &str, fallback: (u8, u8, u8)) -> String {
+    let (red, green, blue) = hex_rgb_pub(color, fallback);
     format!("0x{red:02x}{green:02x}{blue:02x}")
 }
 
@@ -262,6 +301,14 @@ impl<'a> Builder<'a> {
         center_y: f64,
         line_height_factor: f64,
     ) -> String {
+        // Contorno (stroke) só no título; faixa não aceita (ops/UI barram).
+        let stroke_part = if element.kind == "title" {
+            effective_stroke(&element.effects)
+                .map(|(width, color)| format!(":borderw={width:.1}:bordercolor={color}"))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         let font_size = element.font_size.clamp(18, 180);
         let line_height = font_size as f64 * line_height_factor;
         let total_height = line_height * lines.len() as f64;
@@ -284,7 +331,7 @@ impl<'a> Builder<'a> {
                 let next = self.label("mgtext");
                 self.require("drawtext");
                 self.parts.push(format!(
-                    "[{current}]drawtext=fontfile='{font}':textfile='{text_file}':expansion=none:fontcolor={color}:fontsize={font_size}:x={cursor:.1}:y='{line_top:.1}+({line_height:.1}-text_h)/2'[{next}]",
+                    "[{current}]drawtext=fontfile='{font}':textfile='{text_file}':expansion=none:fontcolor={color}:fontsize={font_size}{stroke_part}:x={cursor:.1}:y='{line_top:.1}+({line_height:.1}-text_h)/2'[{next}]",
                     font = self.font_file,
                 ));
                 current = next;
@@ -304,8 +351,9 @@ impl<'a> Builder<'a> {
         box_width: u32,
         box_height: u32,
         anchor_x_fraction: f64,
-        center_x: f64,
-        center_y: f64,
+        _center_x: f64,
+        _center_y: f64,
+        mask_box: (f64, f64, f64, f64),
     ) -> String {
         let start = element.start_ms as f64 / 1000.0;
         let end = element.end_ms as f64 / 1000.0;
@@ -357,36 +405,252 @@ impl<'a> Builder<'a> {
             current = combined;
         }
 
-        // Entrance on the source (its timestamps start at 0).
+        // Efeitos empilháveis depois do glow legado, antes da
+        // entrada/keyframes (escala/rotação transformam o resultado,
+        // como o filter+transform do preview).
+        if !element.effects.is_empty() {
+            let ctx = EffectsContext {
+                box_width,
+                box_height,
+                duration_seconds: (end - start).max(0.001),
+                time_offset_seconds: 0.0,
+                mask_box,
+                label_prefix: "mgfx".into(),
+            };
+            current = apply_effects(
+                &mut self.parts, &mut self.required, &current,
+                &element.effects, &ctx, &mut self.counter,
+            );
+        }
+
+        // Entrance + keyframes on the source (its timestamps start at 0, so
+        // keyframe times are already relative). Composition mirrors the
+        // preview: pop scale and fade opacity multiply the keyframe
+        // scale/opacity, slide displacement adds to the keyframe x/y.
+        // Filter order matters: geq (opacity) and rotate reject input size
+        // changes, so they run before the per-frame scale.
         let eased_source = format!("(1-pow(1-clip(t/{duration:.6},0,1),3))");
         let animated = self.label("mganim");
-        let entrance_filter = match element.entrance.as_str() {
-            "fade" => {
-                self.require("fade");
-                format!("fade=t=in:st=0:d={duration:.6}:alpha=1,")
-            }
-            "pop" => {
-                self.require("scale");
-                let scale = ffmpeg_escape_expression(&format!("0.35+0.65*{eased_source}"));
-                format!(
-                    "scale=w='max(2\\,{box_width}*({scale}))':h='max(2\\,{box_height}*({scale}))':eval=frame,"
+        let mut source_filter = String::new();
+        if element.entrance == "fade" {
+            self.require("fade");
+            source_filter.push_str(&format!("fade=t=in:st=0:d={duration:.6}:alpha=1,"));
+        }
+        // Parenting: a fonte começa em 0, então o tempo absoluto é
+        // t + start (offset). Opacidade/escala/rotação do pai compõem com
+        // as do elemento; o centro/slide compõem no overlay (tempo main).
+        let parent_source = parent_expressions(&element.parent_chain, "t", start);
+        let parent_source_geq = parent_expressions(&element.parent_chain, "T", start);
+        let own_opacity = if element.keyframes.opacity.is_empty()
+            && !has_enabled_expression(&element.expressions, "opacity")
+        {
+            None
+        } else {
+            Some(format!(
+                "clip({},0,1)",
+                expression_value(
+                    &element.expressions,
+                    "opacity",
+                    keyframe_expression(&element.keyframes.opacity, "T", 0.0)
+                        .unwrap_or_else(|| "1".to_string()),
+                    "T",
+                    0.0,
                 )
-            }
-            _ => String::new(),
+            ))
         };
+        let total_opacity = match (own_opacity, parent_source_geq.as_ref()) {
+            (Some(own), Some(parent)) => Some(format!("({own})*({})", parent.opacity)),
+            (Some(own), None) => Some(own),
+            (None, Some(parent)) => Some(parent.opacity.clone()),
+            (None, None) => None,
+        };
+        if let Some(opacity) = total_opacity {
+            self.require("geq");
+            let opacity = ffmpeg_escape_expression(&opacity);
+            source_filter.push_str(&format!(
+                "format=rgba,geq=r='r(X\\,Y)':g='g(X\\,Y)':b='b(X\\,Y)':a='alpha(X\\,Y)*({opacity})',"
+            ));
+        }
+        let own_rotation_source = if element.keyframes.rotation.is_empty()
+            && !has_enabled_expression(&element.expressions, "rotation")
+        {
+            None
+        } else {
+            Some(expression_value(
+                &element.expressions,
+                "rotation",
+                keyframe_expression(&element.keyframes.rotation, "t", 0.0)
+                    .unwrap_or_else(|| "0".to_string()),
+                "t",
+                0.0,
+            ))
+        };
+        let rotation_deg = match (
+            own_rotation_source,
+            parent_source.as_ref().and_then(|parent| parent.rotation.clone()),
+        ) {
+            (Some(own), Some(parent)) => Some(format!("({own})+({parent})")),
+            (Some(own), None) => Some(own),
+            (None, parent) => parent,
+        };
+        let (mut scale_box_width, mut scale_box_height) = (box_width, box_height);
+        if let Some(rotation) = &rotation_deg {
+            self.require("rotate");
+            let angle = ffmpeg_escape_expression(&format!("({rotation})*PI/180"));
+            let diagonal = ((box_width as f64).powi(2) + (box_height as f64).powi(2)).sqrt().ceil() as u32;
+            source_filter.push_str(&format!(
+                "format=rgba,rotate=a='{angle}':ow={diagonal}:oh={diagonal}:c=0x00000000,"
+            ));
+            scale_box_width = diagonal;
+            scale_box_height = diagonal;
+        }
+        let entrance_scale = if element.entrance == "pop" {
+            Some(format!("0.35+0.65*{eased_source}"))
+        } else {
+            None
+        };
+        let keyframe_scale = if element.keyframes.scale.is_empty()
+            && !has_enabled_expression(&element.expressions, "scale")
+        {
+            None
+        } else {
+            Some(format!(
+                "max(0,{})",
+                expression_value(
+                    &element.expressions,
+                    "scale",
+                    keyframe_expression(&element.keyframes.scale, "t", 0.0)
+                        .unwrap_or_else(|| "1".to_string()),
+                    "t",
+                    0.0,
+                )
+            ))
+        };
+        let parent_scale = parent_source.as_ref().map(|parent| parent.scale.clone());
+        if entrance_scale.is_some() || keyframe_scale.is_some() || parent_scale.is_some() {
+            self.require("scale");
+            let mut factor = match (entrance_scale, keyframe_scale) {
+                (Some(entrance), Some(keyframe)) => format!("({entrance})*({keyframe})"),
+                (Some(entrance), None) => format!("({entrance})"),
+                (None, Some(keyframe)) => format!("({keyframe})"),
+                (None, None) => "1".to_string(),
+            };
+            if let Some(parent) = parent_scale {
+                factor = format!("({factor})*({parent})");
+            }
+            let factor = ffmpeg_escape_expression(&factor);
+            source_filter.push_str(&format!(
+                "scale=w='max(2\\,{scale_box_width}*({factor}))':h='max(2\\,{scale_box_height}*({factor}))':eval=frame,"
+            ));
+        }
         self.parts.push(format!(
-            "[{current}]{entrance_filter}setpts=PTS-STARTPTS+{start:.6}/TB[{animated}]"
+            "[{current}]{source_filter}setpts=PTS-STARTPTS+{start:.6}/TB[{animated}]"
         ));
 
-        // Timed overlay; slide offsets use main-timeline time.
+        // Timed overlay; slide offsets and keyframe x/y use main-timeline
+        // time. Keyframe x/y replace the anchor center; with rotation the
+        // anchor point offset from the box center rotates with the content,
+        // so the overlay position compensates it (scaled by keyframe scale).
         let eased_main = format!("(1-pow(1-clip((t-{start:.6})/{duration:.6},0,1),3))");
         let slide = slide_distance_px(element);
-        let mut x_expr = format!("{center_x:.1}-overlay_w*{anchor_x_fraction:.4}");
-        let mut y_expr = format!("{center_y:.1}-overlay_h/2");
-        match element.entrance.as_str() {
-            "slide-left" => x_expr = format!("({x_expr})-(1-{eased_main})*{slide:.0}"),
-            "slide-up" => y_expr = format!("({y_expr})+(1-{eased_main})*{slide:.0}"),
-            _ => {}
+        let design_center_x_expr = format!(
+            "({})*10.8",
+            expression_value(
+                &element.expressions,
+                "x",
+                keyframe_expression(&element.keyframes.x, "t", start)
+                    .unwrap_or_else(|| fmt_pct(element.x)),
+                "t",
+                start,
+            )
+        );
+        let design_center_y_expr = format!(
+            "({})*19.2",
+            expression_value(
+                &element.expressions,
+                "y",
+                keyframe_expression(&element.keyframes.y, "t", start)
+                    .unwrap_or_else(|| fmt_pct(element.y)),
+                "t",
+                start,
+            )
+        );
+        // Centro final = transform dos pais sobre o centro de design.
+        let parent_main = parent_expressions(&element.parent_chain, "t", 0.0);
+        let (center_x_expr, center_y_expr) = match &parent_main {
+            Some(parent) => parent.transform_point(&design_center_x_expr, &design_center_y_expr),
+            None => (design_center_x_expr, design_center_y_expr),
+        };
+        let (mut x_expr, mut y_expr) = if rotation_deg.is_some() {
+            let own_rotation = if element.keyframes.rotation.is_empty()
+                && !has_enabled_expression(&element.expressions, "rotation")
+            {
+                None
+            } else {
+                Some(expression_value(
+                    &element.expressions,
+                    "rotation",
+                    keyframe_expression(&element.keyframes.rotation, "t", start)
+                        .unwrap_or_else(|| "0".to_string()),
+                    "t",
+                    start,
+                ))
+            };
+            let parent_rotation = parent_main
+                .as_ref()
+                .and_then(|parent| parent.rotation.clone());
+            let total_rotation = match (own_rotation, parent_rotation) {
+                (Some(own), Some(parent)) => format!("({own})+({parent})"),
+                (Some(own), None) => own,
+                (None, Some(parent)) => parent,
+                (None, None) => "0".to_string(),
+            };
+            let theta = format!("({total_rotation})*PI/180");
+            let anchor_offset_x = (anchor_x_fraction - 0.5) * box_width as f64;
+            let keyframe_factor = format!(
+                "max(0,{})",
+                expression_value(
+                    &element.expressions,
+                    "scale",
+                    keyframe_expression(&element.keyframes.scale, "t", start)
+                        .unwrap_or_else(|| "1".to_string()),
+                    "t",
+                    start,
+                )
+            );
+            // The anchor offset scales with entrance pop too, not only
+            // keyframes — and with the parent scale.
+            let mut scale_factor = if element.entrance == "pop" {
+                format!("(0.35+0.65*{eased_main})*({keyframe_factor})")
+            } else {
+                keyframe_factor
+            };
+            if let Some(parent) = &parent_main {
+                scale_factor = format!("({scale_factor})*({})", parent.scale);
+            }
+            (
+                format!("({center_x_expr})-overlay_w/2-({anchor_offset_x:.1})*({scale_factor})*cos({theta})"),
+                format!("({center_y_expr})-overlay_h/2-({anchor_offset_x:.1})*({scale_factor})*sin({theta})"),
+            )
+        } else {
+            (
+                format!("({center_x_expr})-overlay_w*{anchor_x_fraction:.4}"),
+                format!("({center_y_expr})-overlay_h/2"),
+            )
+        };
+        // Slide de entrada é deslocamento local: gira/escala com o pai.
+        let slide_vector = match element.entrance.as_str() {
+            "slide-left" => Some((format!("-(1-{eased_main})*{slide:.0}"), "0".to_string())),
+            "slide-up" => Some(("0".to_string(), format!("(1-{eased_main})*{slide:.0}"))),
+            _ => None,
+        };
+        if let Some((slide_x, slide_y)) = slide_vector {
+            let (slide_x, slide_y) = match &parent_main {
+                Some(parent) => parent.transform_vector(&slide_x, &slide_y),
+                None => (slide_x, slide_y),
+            };
+            x_expr = format!("({x_expr})+({slide_x})");
+            y_expr = format!("({y_expr})+({slide_y})");
         }
         let next = self.label("mgel");
         self.require("overlay");
@@ -418,11 +682,12 @@ impl<'a> Builder<'a> {
     }
 
     fn glow_padding(&self, element: &ExportMotionElement) -> u32 {
-        if element.glow_enabled && element.glow_radius > 0 {
+        let legacy = if element.glow_enabled && element.glow_radius > 0 {
             ((element.glow_radius as f64 * 1.6).ceil() as u32 + 8).min(160)
         } else {
             8
-        }
+        };
+        legacy.max(effects_padding(&element.effects))
     }
 
     fn opacity_filter(&mut self, element: &ExportMotionElement) -> String {
@@ -454,7 +719,8 @@ impl<'a> Builder<'a> {
         let opacity = self.opacity_filter(element);
         self.parts.push(format!("[{drawn}]format=rgba{opacity}[{faded}]"));
         let frozen = self.freeze_static(&faded, element);
-        self.composite(previous, &frozen, element, box_width, box_height, center_x / 1080.0, center_x, center_y)
+        let mask_box = (center_x - element.width.clamp(40, 1080) as f64 / 2.0, pad as f64, element.width.clamp(40, 1080) as f64, text_height as f64);
+        self.composite(previous, &frozen, element, box_width, box_height, center_x / 1080.0, center_x, center_y, mask_box)
     }
 
     fn lower_third(&mut self, previous: &str, element: &ExportMotionElement) -> String {
@@ -465,7 +731,7 @@ impl<'a> Builder<'a> {
         let box_height = height + pad * 2;
         let center_x = element.x.clamp(0.0, 100.0) / 100.0 * 1080.0;
         let center_y = element.y.clamp(0.0, 100.0) / 100.0 * 1920.0;
-        let (red, green, blue) = hex_rgb(&element.background_color, (0x6D, 0x28, 0xD9));
+        let (red, green, blue) = hex_rgb_pub(&element.background_color, (0x6D, 0x28, 0xD9));
         let radius = 18.0f64.min(height as f64 / 2.0);
         let inside = rounded_rect_test(pad as f64, pad as f64, width as f64, height as f64, radius);
         let source = self.label("mglower");
@@ -491,10 +757,14 @@ impl<'a> Builder<'a> {
             "[{drawn}]geq=r='r(X\\,Y)':g='g(X\\,Y)':b='b(X\\,Y)':a='if({inside}\\,alpha(X\\,Y)\\,0)'{opacity}[{clipped}]"
         ));
         let frozen = self.freeze_static(&clipped, element);
-        self.composite(previous, &frozen, element, box_width, box_height, 0.5, center_x, center_y)
+        let mask_box = (pad as f64, pad as f64, width as f64, height as f64);
+        self.composite(previous, &frozen, element, box_width, box_height, 0.5, center_x, center_y, mask_box)
     }
 
     fn shape(&mut self, previous: &str, element: &ExportMotionElement) -> String {
+        if let Some(vector) = &element.vector {
+            return self.vector_shape(previous, element, vector);
+        }
         let width = element.width.clamp(8, 1080);
         let height = element.height.clamp(4, 1920);
         let pad = self.glow_padding(element);
@@ -502,7 +772,7 @@ impl<'a> Builder<'a> {
         let box_height = height + pad * 2;
         let center_x = element.x.clamp(0.0, 100.0) / 100.0 * 1080.0;
         let center_y = element.y.clamp(0.0, 100.0) / 100.0 * 1920.0;
-        let (red, green, blue) = hex_rgb(&element.color, (0x65, 0xD6, 0xC0));
+        let (red, green, blue) = hex_rgb_pub(&element.color, (0x65, 0xD6, 0xC0));
         let (x0, y0, w, h) = (pad as f64, pad as f64, width as f64, height as f64);
         let (cx, cy) = (x0 + w / 2.0, y0 + h / 2.0);
         let inside = match element.shape.as_str() {
@@ -510,7 +780,7 @@ impl<'a> Builder<'a> {
                 "lte(pow(X-{cx:.1}\\,2)/{:.1}+pow(Y-{cy:.1}\\,2)/{:.1}\\,1)",
                 (w / 2.0).powi(2), (h / 2.0).powi(2),
             ),
-            "line" => format!(
+            "line" | "underline" => format!(
                 "lte(pow(max(abs(X-{cx:.1})-{:.1}\\,0)\\,2)+pow(Y-{cy:.1}\\,2)\\,{:.1})",
                 (w / 2.0 - h / 2.0).max(0.0), (h / 2.0).powi(2),
             ),
@@ -534,7 +804,226 @@ impl<'a> Builder<'a> {
             "color=c=0x00000000:s={box_width}x{box_height}:r=30:d=0.033,format=rgba,geq=r={red}:g={green}:b={blue}:a='if({inside}\\,255\\,0)'{opacity}[{source}]",
         ));
         let frozen = self.freeze_static(&source, element);
-        self.composite(previous, &frozen, element, box_width, box_height, 0.5, center_x, center_y)
+        let mask_box = (pad as f64, pad as f64, width as f64, height as f64);
+        self.composite(previous, &frozen, element, box_width, box_height, 0.5, center_x, center_y, mask_box)
+    }
+
+    /// Shape layer vetorial + trim paths (shapes.rs): fonte geq com a
+    /// janela de trim em função de T. Trim animado roda geq só até o fim
+    /// do desenho e clona o último frame (tpad) pelo resto da janela —
+    /// sem isso o geq reavalia por pixel a 30 fps o elemento inteiro.
+    /// Trim estático congela um frame, como as formas legadas. Glow,
+    /// efeitos, entrada e keyframes compõem depois, sem mudança.
+    fn vector_shape(
+        &mut self,
+        previous: &str,
+        element: &ExportMotionElement,
+        vector: &ExportVectorShape,
+    ) -> String {
+        let width = element.width.clamp(8, 1080);
+        let height = element.height.clamp(4, 1920);
+        let pad = self.glow_padding(element).max(vector.required_padding());
+        let box_width = width + pad * 2;
+        let box_height = height + pad * 2;
+        let center_x = element.x.clamp(0.0, 100.0) / 100.0 * 1080.0;
+        let center_y = element.y.clamp(0.0, 100.0) / 100.0 * 1920.0;
+        let (red, green, blue, alpha) = vector_geq_expressions(
+            &element.shape,
+            vector,
+            pad as f64,
+            pad as f64,
+            width as f64,
+            height as f64,
+        );
+        let escape = ffmpeg_escape_expression;
+        let source = self.label("mgvector");
+        self.require("geq");
+        let opacity = self.opacity_filter(element);
+        let element_seconds = ((element.end_ms - element.start_ms) as f64 / 1000.0).max(0.034);
+        let source_seconds = if vector.animated() {
+            vector.animated_window_seconds(element_seconds)
+        } else {
+            0.033
+        };
+        self.parts.push(format!(
+            "color=c=0x00000000:s={box_width}x{box_height}:r=30:d={source_seconds:.3},format=rgba,geq=r='{}':g='{}':b='{}':a='{}'{opacity}[{source}]",
+            escape(&red), escape(&green), escape(&blue), escape(&alpha),
+        ));
+        let ready = if vector.animated() {
+            let padded = self.label("mgvectorpad");
+            self.require("trim");
+            self.require("setpts");
+            let clone = if source_seconds < element_seconds - 0.001 {
+                self.require("tpad");
+                format!("tpad=stop_mode=clone:stop_duration={:.3},", element_seconds - source_seconds)
+            } else {
+                String::new()
+            };
+            self.parts.push(format!(
+                "[{source}]{clone}trim=duration={element_seconds:.3},setpts=N/(30*TB)[{padded}]"
+            ));
+            padded
+        } else {
+            self.freeze_static(&source, element)
+        };
+        let mask_box = (pad as f64, pad as f64, width as f64, height as f64);
+        self.composite(previous, &ready, element, box_width, box_height, 0.5, center_x, center_y, mask_box)
+    }
+
+    /// Fundo animado (backgrounds.rs): estratégias baratas medidas no
+    /// FFmpeg real (overlay por partícula, tile de grade deslizando,
+    /// gradiente lum em 1/4 de resolução + lutrgb), base sólida
+    /// opcional embaixo e composite comum (entrada, keyframes,
+    /// efeitos, pai). Glow não se aplica ao fundo. Tempos das fontes
+    /// começam em 0 = relativo ao elemento, igual ao preview.
+    fn background(&mut self, previous: &str, element: &ExportMotionElement) -> String {
+        let spec = element
+            .background
+            .clone()
+            .unwrap_or_else(|| serde_json::from_value(serde_json::json!({})).expect("background default"))
+            .normalized();
+        let width = element.width.clamp(8, 1080);
+        let height = element.height.clamp(4, 1920);
+        let pad = effects_padding(&element.effects);
+        let box_width = width + pad * 2;
+        let box_height = height + pad * 2;
+        let center_x = element.x.clamp(0.0, 100.0) / 100.0 * 1080.0;
+        let center_y = element.y.clamp(0.0, 100.0) / 100.0 * 1920.0;
+        let duration = ((element.end_ms - element.start_ms) as f64 / 1000.0).max(0.034);
+        let escape = ffmpeg_escape_expression;
+
+        // Canvas da caixa: base sólida (baseOpacity > 0) ou
+        // transparente (o clipe/quadro atrás aparece).
+        let canvas = |builder: &mut Self| -> String {
+            let label = builder.label("mgcanvas");
+            let color = if spec.base_opacity > 0.001 {
+                format!(
+                    "{}@{:.3}",
+                    hex_ffmpeg(&spec.base_color, (0xFF, 0xFF, 0xFF)),
+                    spec.base_opacity.clamp(0.0, 1.0),
+                )
+            } else {
+                "0x00000000".to_string()
+            };
+            builder.parts.push(format!(
+                "color=c={color}:s={box_width}x{box_height}:r=30:d={duration:.3},format=rgba[{label}]"
+            ));
+            label
+        };
+
+        let ready = match spec.variant.as_str() {
+            "gradient" => {
+                // lum em 1/4 de resolução + lutrgb + scale (geometria
+                // exata do preview, custo ~1,3 s por segundo de vídeo).
+                let quarter_w = (width / 4).max(2);
+                let quarter_h = (height / 4).max(2);
+                let lum = gradient_lum_expr(&spec, quarter_w as f64, quarter_h as f64);
+                let (lut_r, lut_g, lut_b) = gradient_lut_exprs(&spec);
+                let alpha = if spec.gradient_opacity < 0.999 {
+                    self.require("colorchannelmixer");
+                    format!(",colorchannelmixer=aa={:.3}", spec.gradient_opacity.clamp(0.0, 1.0))
+                } else {
+                    String::new()
+                };
+                let mark = self.label("mggrad");
+                self.require("geq");
+                self.require("lutrgb");
+                self.require("scale");
+                self.require("pad");
+                self.parts.push(format!(
+                    "color=c=black:s={quarter_w}x{quarter_h}:r=30:d={duration:.3},format=gray,geq=lum='{}',format=rgb24,lutrgb=r='{}':g='{}':b='{}',scale={width}:{height},format=rgba{alpha},pad={box_width}:{box_height}:{pad}:{pad}:color=0x00000000[{mark}]",
+                    escape(&lum), escape(&lut_r), escape(&lut_g), escape(&lut_b),
+                ));
+                if spec.base_opacity > 0.001 {
+                    let base = canvas(self);
+                    let combined = self.label("mgwithbase");
+                    self.require("overlay");
+                    self.parts.push(format!(
+                        "[{base}][{mark}]overlay=0:0:format=auto:eof_action=pass:shortest=0[{combined}]"
+                    ));
+                    combined
+                } else {
+                    mark
+                }
+            }
+            "grid" => {
+                // Tile estático (caixa + um espaçamento) deslizando.
+                let spacing = spec.grid_spacing.ceil() as u32;
+                let tile_w = box_width + spacing;
+                let tile_h = box_height + spacing;
+                let mask_label = self.label("mggridmask");
+                self.require("geq");
+                self.require("loop");
+                self.require("trim");
+                self.require("setpts");
+                self.parts.push(format!(
+                    "color=c=black:s={tile_w}x{tile_h}:r=30:d=0.033,format=gray,geq=lum='{}',loop=loop=-1:size=1:start=0,trim=duration={duration:.3},setpts=N/(30*TB)[{mask_label}]",
+                    escape(&grid_tile_mask_expr(&spec)),
+                ));
+                let color_label = self.label("mggridcolor");
+                self.parts.push(format!(
+                    "color=c={}:s={tile_w}x{tile_h}:r=30:d={duration:.3},format=rgba[{color_label}]",
+                    hex_ffmpeg(&spec.grid_color, (0xFF, 0xFF, 0xFF)),
+                ));
+                let tile = self.label("mggridtile");
+                self.require("alphamerge");
+                self.parts.push(format!("[{color_label}][{mask_label}]alphamerge[{tile}]"));
+                let base = canvas(self);
+                let (x, y) = grid_overlay_xy(&spec);
+                // O tile nasce com linhas em múltiplos do espaçamento;
+                // desloca pelo pad para alinhar com a caixa do elemento.
+                let combined = self.label("mggrid");
+                self.require("overlay");
+                self.parts.push(format!(
+                    "[{base}][{tile}]overlay=x='{}+{pad}':y='{}+{pad}':format=auto:eof_action=pass:shortest=0[{combined}]",
+                    escape(&x), escape(&y),
+                ));
+                combined
+            }
+            _ => {
+                // Partículas: disco estático por partícula + overlay
+                // com posição em função de t (teto do export).
+                let mut current = canvas(self);
+                let count = (spec.particle_count.round() as usize).min(MAX_EXPORT_PARTICLES);
+                let (red, green, blue) = hex_rgb_pub(&spec.particle_color, (0x65, 0xA3, 0x0D));
+                for index in 0..count {
+                    let params = particle_params(&spec, index, width as f64, height as f64);
+                    if params.alpha < 0.5 {
+                        continue;
+                    }
+                    let disc = ((params.radius * 2.0).ceil() as u32).max(2);
+                    let disc_label = self.label("mgparticle");
+                    self.require("geq");
+                    self.require("loop");
+                    self.require("trim");
+                    self.require("setpts");
+                    self.parts.push(format!(
+                        "color=c=0x00000000:s={disc}x{disc}:r=30:d=0.033,format=rgba,geq=r={red}:g={green}:b={blue}:a='{}',loop=loop=-1:size=1:start=0,trim=duration={duration:.3},setpts=N/(30*TB)[{disc_label}]",
+                        escape(&particle_disc_alpha_expr(params.radius, params.alpha, disc as f64)),
+                    ));
+                    let (x, y) = particle_overlay_xy(
+                        &spec, index, width as f64, height as f64, pad as f64,
+                    );
+                    let next = self.label("mgparticles");
+                    self.require("overlay");
+                    self.parts.push(format!(
+                        "[{current}][{disc_label}]overlay=x='{}':y='{}':format=auto:eof_action=pass:shortest=0[{next}]",
+                        escape(&x), escape(&y),
+                    ));
+                    current = next;
+                }
+                current
+            }
+        };
+
+        let faded = self.label("mgbackgroundop");
+        let opacity = self.opacity_filter(element);
+        self.parts.push(format!("[{ready}]format=rgba{opacity}[{faded}]"));
+        let mask_box = (pad as f64, pad as f64, width as f64, height as f64);
+        // Glow desligado no fundo (normalize do TS já desliga; defesa).
+        let mut element = element.clone();
+        element.glow_enabled = false;
+        self.composite(previous, &faded, &element, box_width, box_height, 0.5, center_x, center_y, mask_box)
     }
 
     fn progress_bar(&mut self, previous: &str, element: &ExportMotionElement, total_ms: u64) -> String {
@@ -588,11 +1077,12 @@ pub(super) fn motion_element_filters(
     for element in elements {
         previous = match element.kind.as_str() {
             "progress-bar" => builder.progress_bar(&previous, element, total_ms),
-            "title" | "lower-third" | "shape" => {
+            "title" | "lower-third" | "shape" | "background" => {
                 if element.end_ms <= element.start_ms { continue; }
                 match element.kind.as_str() {
                     "title" => builder.title(&previous, element),
                     "lower-third" => builder.lower_third(&previous, element),
+                    "background" => builder.background(&previous, element),
                     _ => builder.shape(&previous, element),
                 }
             }
@@ -672,6 +1162,307 @@ mod tests {
         for filter in ["drawtext", "drawbox", "geq", "gblur", "alphamerge", "alphaextract"] {
             assert!(output.required_filters.contains(&filter), "requires {filter}");
         }
+    }
+
+    #[test]
+    fn ffmpeg_renders_keyframed_elements() {
+        // Título com escala easeOutBack + rotação + opacidade + y, forma com
+        // pop de entrada composto com rotação/escala de keyframe: o grafo
+        // precisa renderizar no FFmpeg real (geq -> rotate -> scale).
+        let font = resolve_element_font_file();
+        let font_path = font.replace("\\:", ":");
+        if !std::path::Path::new(&font_path).is_file() { return; }
+        let keyframes = |json: serde_json::Value| {
+            serde_json::from_value(json).expect("keyframes json")
+        };
+        let mut title = element("title");
+        title.keyframes = keyframes(serde_json::json!({
+            "scale": [
+                { "timeMs": 0, "value": 0.8, "easing": "easeOutBack" },
+                { "timeMs": 350, "value": 1.05, "easing": "easeOut" },
+                { "timeMs": 600, "value": 1, "easing": "linear" }
+            ],
+            "rotation": [
+                { "timeMs": 0, "value": -6, "easing": "easeInOut" },
+                { "timeMs": 600, "value": 0, "easing": "linear" }
+            ],
+            "opacity": [
+                { "timeMs": 0, "value": 0, "easing": "easeOutExpo" },
+                { "timeMs": 400, "value": 1, "easing": "linear" }
+            ],
+            "y": [
+                { "timeMs": 0, "value": 36, "easing": "easeOutExpo" },
+                { "timeMs": 500, "value": 30, "easing": "linear" }
+            ]
+        }));
+        let mut shape = element("shape");
+        shape.keyframes = keyframes(serde_json::json!({
+            "scale": [
+                { "timeMs": 0, "value": 0.5, "easing": "easeOut" },
+                { "timeMs": 500, "value": 1.2, "easing": "linear" }
+            ],
+            "rotation": [
+                { "timeMs": 0, "value": 0, "easing": "easeIn" },
+                { "timeMs": 800, "value": 45, "easing": "linear" }
+            ],
+            "x": [
+                { "timeMs": 0, "value": 30, "easing": "easeInOut" },
+                { "timeMs": 800, "value": 70, "easing": "linear" }
+            ]
+        }));
+        let output = motion_element_filters(&[title, shape], 1200, "base0", &font);
+        let graph = output.parts.join(";\n");
+        assert!(graph.contains("rotate=a='"), "rotação de keyframe: {graph}");
+        assert!(graph.contains("geq="), "opacidade de keyframe via geq");
+        for (path, content) in &output.text_files {
+            std::fs::write(path, content).expect("write text file");
+        }
+        let mut parts = vec!["color=c=black:s=1080x1920:r=30:d=1.2[base0]".to_string()];
+        parts.extend(output.parts.iter().cloned());
+        parts.push(format!("[{}]format=yuv420p[vout]", output.label));
+        let result = std::process::Command::new("ffmpeg")
+            .args(["-y", "-hide_banner", "-loglevel", "error", "-filter_complex"])
+            .arg(parts.join(";\n"))
+            .args(["-map", "[vout]", "-frames:v", "36", "-f", "null", "-"])
+            .output();
+        for (path, _) in &output.text_files { let _ = std::fs::remove_file(path); }
+        let output = match result {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => panic!("ffmpeg spawn failed: {error}"),
+        };
+        assert!(
+            output.status.success(),
+            "ffmpeg failed: {}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
+    #[test]
+    fn ffmpeg_renders_parented_elements_and_skips_null() {
+        // Filho de um nulo "câmera" (x/y/escala/rotação/opacidade com
+        // keyframes) + o próprio nulo na lista (nunca renderiza): o grafo
+        // precisa renderizar no FFmpeg real.
+        let font = resolve_element_font_file();
+        let font_path = font.replace("\\:", ":");
+        if !std::path::Path::new(&font_path).is_file() { return; }
+        let parent_chain: Vec<ExportParentNull> = serde_json::from_value(serde_json::json!([{
+            "id": "cam", "x": 50, "y": 50, "startMs": 0,
+            "scale": 1, "rotation": 0, "opacity": 1,
+            "keyframes": {
+                "x": [
+                    { "timeMs": 0, "value": 50, "easing": "easeInOut" },
+                    { "timeMs": 1000, "value": 42, "easing": "linear" }
+                ],
+                "y": [
+                    { "timeMs": 0, "value": 50, "easing": "easeInOut" },
+                    { "timeMs": 1000, "value": 54, "easing": "linear" }
+                ],
+                "scale": [
+                    { "timeMs": 0, "value": 1, "easing": "easeOut" },
+                    { "timeMs": 1000, "value": 1.15, "easing": "linear" }
+                ],
+                "rotation": [
+                    { "timeMs": 0, "value": 0, "easing": "easeInOut" },
+                    { "timeMs": 1000, "value": -4, "easing": "linear" }
+                ],
+                "opacity": [
+                    { "timeMs": 0, "value": 0.6, "easing": "easeOut" },
+                    { "timeMs": 500, "value": 1, "easing": "linear" }
+                ]
+            }
+        }])).expect("parent chain json");
+        let mut title = element("title");
+        title.parent_chain = parent_chain.clone();
+        let mut shape = element("shape");
+        shape.parent_chain = parent_chain;
+        let null = element("null");
+        let output = motion_element_filters(&[title, shape, null], 1200, "base0", &font);
+        let graph = output.parts.join(";\n");
+        assert!(graph.contains("rotate=a='"), "rotação do pai: {graph}");
+        assert!(graph.contains("42.000000"), "keyframe x do pai no overlay: {graph}");
+        for filter in ["rotate", "geq", "scale", "overlay"] {
+            assert!(output.required_filters.contains(&filter), "requires {filter}");
+        }
+        for (path, content) in &output.text_files {
+            std::fs::write(path, content).expect("write text file");
+        }
+        let mut parts = vec!["color=c=black:s=1080x1920:r=30:d=1.2[base0]".to_string()];
+        parts.extend(output.parts.iter().cloned());
+        parts.push(format!("[{}]format=yuv420p[vout]", output.label));
+        let result = std::process::Command::new("ffmpeg")
+            .args(["-y", "-hide_banner", "-loglevel", "error", "-filter_complex"])
+            .arg(parts.join(";\n"))
+            .args(["-map", "[vout]", "-frames:v", "36", "-f", "null", "-"])
+            .output();
+        for (path, _) in &output.text_files { let _ = std::fs::remove_file(path); }
+        let output = match result {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => panic!("ffmpeg spawn failed: {error}"),
+        };
+        assert!(
+            output.status.success(),
+            "ffmpeg failed: {}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
+    fn background_element(background: serde_json::Value) -> ExportMotionElement {
+        serde_json::from_value(serde_json::json!({
+            "kind": "background", "text": "Fundo animado", "startMs": 0, "endMs": 2000,
+            "x": 50, "y": 50, "width": 1080, "height": 1920, "fontSize": 64,
+            "color": "#ffffff", "accentColor": "#ffd23f", "backgroundColor": "#6d28d9",
+            "opacity": 1, "shape": "rounded-rect", "entrance": "none",
+            "entranceDurationMs": 600, "progressPosition": "bottom",
+            "glowEnabled": true, "glowColor": "#22d3ee", "glowRadius": 36,
+            "glowIntensity": 1, "glowPulse": false,
+            "background": background,
+        })).expect("background element json")
+    }
+
+    #[test]
+    fn ffmpeg_renders_animated_backgrounds() {
+        // Gradiente vivo (meia resolução) + partículas sobre base +
+        // grade em movimento, empilhados na ordem da lista: o grafo
+        // precisa renderizar no FFmpeg real. Glow ligado no payload é
+        // ignorado no fundo.
+        let font = resolve_element_font_file();
+        let gradient = background_element(serde_json::json!({
+            "variant": "gradient",
+            "gradientColors": ["#0b1026", "#3b0764", "#0f766e"],
+            "gradientAngle": 135, "gradientSpeed": 4, "gradientOpacity": 1,
+            "baseOpacity": 0
+        }));
+        let particles = background_element(serde_json::json!({
+            "variant": "particles", "particleCount": 60, "particleSize": 7,
+            "particleColor": "#b8f34a", "particleOpacity": 0.55,
+            "particleSpeed": 55, "particleSpread": 0.7, "seed": 42,
+            "baseColor": "#ffffff", "baseOpacity": 0
+        }));
+        let grid = background_element(serde_json::json!({
+            "variant": "grid", "gridSpacing": 90, "gridColor": "#ffffff",
+            "gridOpacity": 0.18, "gridThickness": 2, "gridSpeed": 30,
+            "gridDirection": 90, "baseOpacity": 0
+        }));
+        let output = motion_element_filters(&[gradient, particles, grid], 2000, "base0", &font);
+        let graph = output.parts.join(";\n");
+        assert!(graph.contains("geq=lum='"), "máscara alfa das partículas/grade");
+        assert!(graph.contains("alphamerge"), "marca sobre a base");
+        assert!(graph.contains("s=270x480"), "gradiente em 1/4 de resolução: {graph}");
+        assert!(!graph.contains("gblur"), "glow não se aplica ao fundo");
+        for filter in ["geq", "alphamerge", "overlay", "scale", "pad", "lutrgb", "loop"] {
+            assert!(output.required_filters.contains(&filter), "requires {filter}");
+        }
+        let mut parts = vec!["color=c=white:s=1080x1920:r=30:d=2[base0]".to_string()];
+        parts.extend(output.parts.iter().cloned());
+        parts.push(format!("[{}]format=yuv420p[vout]", output.label));
+        let result = std::process::Command::new("ffmpeg")
+            .args(["-y", "-hide_banner", "-loglevel", "error", "-filter_complex"])
+            .arg(parts.join(";\n"))
+            .args(["-map", "[vout]", "-frames:v", "60", "-f", "null", "-"])
+            .output();
+        let output = match result {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => panic!("ffmpeg spawn failed: {error}"),
+        };
+        assert!(
+            output.status.success(),
+            "ffmpeg failed: {}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
+    fn vector_element(shape: &str, vector: serde_json::Value) -> ExportMotionElement {
+        vector_element_sized(shape, 640, 360, vector)
+    }
+
+    fn vector_element_sized(shape: &str, width: u32, height: u32, vector: serde_json::Value) -> ExportMotionElement {
+        serde_json::from_value(serde_json::json!({
+            "kind": "shape", "text": "", "startMs": 0, "endMs": 2000,
+            "x": 50, "y": 50, "width": width, "height": height, "fontSize": 64,
+            "color": "#65a30d", "accentColor": "#ffd23f", "backgroundColor": "#6d28d9",
+            "opacity": 1, "shape": shape, "entrance": "none", "entranceDurationMs": 600,
+            "progressPosition": "bottom",
+            "glowEnabled": false, "glowColor": "#22d3ee", "glowRadius": 36,
+            "glowIntensity": 1, "glowPulse": false,
+            "vector": vector,
+        })).expect("vector element json")
+    }
+
+    #[test]
+    fn vector_trim_filters_animate_only_the_draw_window() {
+        let animated = vector_element("underline", serde_json::json!({
+            "strokeColor": "#65a30d", "strokeWidth": 12, "curve": 16,
+            "trimStart": 0, "trimEnd": 1, "trimFromStart": 0, "trimFromEnd": 0,
+            "trimDelayMs": 0, "trimDurationMs": 700, "trimEasing": "easeOut",
+        }));
+        let output = motion_element_filters(&[animated], 2000, "base0", "font.ttf");
+        let graph = output.parts.join(";");
+        assert!(graph.contains("geq="), "máscara vetorial via geq");
+        assert!(graph.contains("clip((T-"), "trim em função de T: {graph}");
+        assert!(graph.contains("tpad=stop_mode=clone"), "clone após desenhar");
+        assert!(output.required_filters.contains(&"tpad"));
+
+        // Trim estático congela um frame (loop), sem tpad nem T.
+        let static_trim = vector_element_sized("circle", 320, 320, serde_json::json!({
+            "strokeColor": "#65a30d", "strokeWidth": 10,
+            "trimStart": 0.1, "trimEnd": 0.6, "trimDurationMs": 0,
+        }));
+        let output = motion_element_filters(&[static_trim], 2000, "base0", "font.ttf");
+        let graph = output.parts.join(";");
+        assert!(graph.contains("loop=loop=-1"), "estático congela: {graph}");
+        assert!(!graph.contains("tpad"), "estático sem tpad");
+    }
+
+    #[test]
+    fn ffmpeg_renders_vector_trim_shapes() {
+        // Sublinhado desenhando + círculo trim com preenchimento + linha
+        // com seta reverse + retângulo trim: o grafo inteiro no FFmpeg real.
+        let elements = vec![
+            vector_element_sized("underline", 640, 64, serde_json::json!({
+                "strokeColor": "#65a30d", "strokeWidth": 12, "curve": 16,
+                "trimDurationMs": 700, "trimEasing": "easeOut",
+            })),
+            vector_element_sized("circle", 320, 320, serde_json::json!({
+                "strokeColor": "#ffd23f", "strokeWidth": 10,
+                "fillEnabled": true, "fillColor": "#ffd23f", "fillOpacity": 0.25,
+                "trimDurationMs": 900, "trimEasing": "easeInOut",
+            })),
+            vector_element_sized("line", 480, 120, serde_json::json!({
+                "strokeColor": "#ffffff", "strokeWidth": 10, "arrowHead": true,
+                "arrowHeadSize": 48, "direction": "reverse",
+                "trimDurationMs": 600, "trimEasing": "linear",
+            })),
+            vector_element_sized("rounded-rect", 560, 240, serde_json::json!({
+                "strokeColor": "#22d3ee", "strokeWidth": 8, "cornerRadius": 40,
+                "trimStart": 0.05, "trimEnd": 0.85, "trimFromStart": 0.05,
+                "trimFromEnd": 0.05, "trimDurationMs": 800, "trimEasing": "easeOutExpo",
+            })),
+        ];
+        let output = motion_element_filters(&elements, 2000, "base0", "font.ttf");
+        let mut parts = vec!["color=c=black:s=1080x1920:r=30:d=2[base0]".to_string()];
+        parts.extend(output.parts.iter().cloned());
+        parts.push(format!("[{}]format=yuv420p[vout]", output.label));
+        let script = std::env::temp_dir().join(format!("framelab-vector-test-{}.txt", uuid::Uuid::new_v4()));
+        std::fs::write(&script, parts.join(";\n")).expect("write filter script");
+        let result = std::process::Command::new("ffmpeg")
+            .args(["-y", "-hide_banner", "-loglevel", "error", "-/filter_complex"])
+            .arg(&script)
+            .args(["-map", "[vout]", "-frames:v", "60", "-f", "null", "-"])
+            .output();
+        let _ = std::fs::remove_file(&script);
+        let output = match result {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => panic!("ffmpeg spawn failed: {error}"),
+        };
+        assert!(
+            output.status.success(),
+            "ffmpeg failed: {}",
+            String::from_utf8_lossy(&output.stderr),
+        );
     }
 
     #[test]

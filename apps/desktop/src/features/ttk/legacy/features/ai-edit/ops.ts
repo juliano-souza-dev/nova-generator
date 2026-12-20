@@ -8,6 +8,18 @@ import {
   createMotionElement,
   normalizeStoredMotionElements,
 } from "../motion-graphics/elements";
+import {
+  KEYFRAME_EASINGS,
+  KEYFRAME_PROPERTIES,
+  MAX_KEYFRAMES_PER_TRACK,
+  normalizeKeyframes,
+} from "../motion-graphics/keyframes";
+import type {
+  KeyframeEasing,
+  KeyframeProperty,
+  LayerKeyframe,
+  LayerKeyframes,
+} from "../motion-graphics/keyframes";
 import type {
   MotionElement,
   MotionElementEntrance,
@@ -15,6 +27,33 @@ import type {
   MotionElementProgressPosition,
   MotionElementShape,
 } from "../motion-graphics/elements";
+import {
+  MAX_EFFECTS_PER_LAYER,
+  normalizeEffects,
+  validateEffects,
+} from "../motion-graphics/effects";
+import type { LayerEffect } from "../motion-graphics/effects";
+import { applyColorGradePatch } from "../motion-graphics/color-grade";
+import type { ColorGrade } from "../motion-graphics/color-grade";
+import { normalizeVectorShape } from "../motion-graphics/shapes";
+import { normalizeBackground } from "../motion-graphics/backgrounds";
+import {
+  normalizeExpressions,
+  validateExpressions,
+} from "../motion-graphics/expressions";
+import type { ImageOverlay } from "../image-overlays/model";
+import { normalizeParentLinks, nullParentsById, validateParentAssignment } from "../motion-graphics/parenting";
+import {
+  normalizePrecompInstance,
+  normalizeStoredPrecomps,
+  precompDurationMs,
+  validatePrecompDefinition,
+} from "../motion-graphics/precomp";
+import type {
+  PrecompDefinition,
+  PrecompInstance,
+  PrecompLayer,
+} from "../motion-graphics/precomp";
 
 /**
  * Modo "Editar como IA": operações de texto que a IA escreve em
@@ -24,8 +63,27 @@ import type {
  * exceção que derrube o editor.
  *
  * Escopo: camadas de texto (textLayers), clipes de mídia da timeline
- * (move/trim/remove/add) e elementos animados (motionElements:
- * add_element/update_element/remove_element/clear_elements). Legendas
+ * (move/trim/remove/add), elementos animados (motionElements:
+ * add_element/update_element/remove_element/clear_elements), keyframes
+ * com easing de textos/elementos (set_keyframes/clear_keyframes, tempos
+ * relativos ao início da camada — ver features/motion-graphics/keyframes.ts)
+ * efeitos empilháveis de texto/elemento/clipe visual/imagem sobreposta
+ * (set_effects/add_effect/clear_effects — ver
+ * features/motion-graphics/effects.ts) e null objects + parenting
+ * (add_element kind "null", set_parent — ver
+ * features/motion-graphics/parenting.ts; pai só pode ser um nulo) e
+ * fundo animado (add_element kind "background" + campo background —
+ * ver features/motion-graphics/backgrounds.ts; ordem na lista manda
+ * no z-order, fundo primeiro = atrás dos outros elementos),
+ * pré-composições (define_precomp/add_precomp_instance/
+ * remove_precomp_instance — ver features/motion-graphics/precomp.ts;
+ * set_keyframes também aceita o id de uma instância) e expressões
+ * (set_expressions/clear_expressions — wiggle/loop/pulse-audio/drift,
+ * ver features/motion-graphics/expressions.ts; também aceita instância) e
+ * color grading de clipe visual/imagem sobreposta
+ * (set_color_grade/clear_color_grade — presets, ajustes e LUT .cube, ver
+ * features/motion-graphics/color-grade.ts).
+ * Legendas
  * (isCaption) nunca são criadas/alteradas/
  * removidas diretamente por aqui — o editor realinha as legendas de um clipe
  * movido/aparado usando `clipChanges`, como faz no arrastar manual.
@@ -39,6 +97,12 @@ export type AiEditClipContext = {
   assets: MediaAsset[];
   /** Elementos animados atuais (título/faixa/forma/barra); opcional p/ compat. */
   elements?: MotionElement[];
+  /** Imagens sobrepostas atuais; opcional p/ compat. (efeitos por id). */
+  overlays?: ImageOverlay[];
+  /** Definições de pré-composição atuais; opcional p/ compat. */
+  precomps?: PrecompDefinition[];
+  /** Instâncias de pré-composição atuais; opcional p/ compat. */
+  precompInstances?: PrecompInstance[];
 };
 
 export type AiEditResult = {
@@ -61,9 +125,24 @@ export type AiEditResult = {
   lastTouchedElementId: string | null;
   /** Elementos removidos (limpar seleção no editor). */
   removedElementIds: string[];
+  /** Imagens sobrepostas após as ops (efeitos; igual ao contexto se nada aplicou). */
+  nextOverlays: ImageOverlay[];
+  /** Última imagem sobreposta alterada, para seleção no editor. */
+  lastTouchedOverlayId: string | null;
+  /** Definições de pré-composição após as ops. */
+  nextPrecomps: PrecompDefinition[];
+  /** Instâncias de pré-composição após as ops. */
+  nextPrecompInstances: PrecompInstance[];
+  /** Última definição criada/alterada. */
+  lastTouchedPrecompId: string | null;
+  /** Última instância criada/alterada, para seleção no editor. */
+  lastTouchedPrecompInstanceId: string | null;
+  /** Instâncias removidas (limpar seleção no editor). */
+  removedPrecompInstanceIds: string[];
 };
 
-const PRESETS = ["pop", "slide", "zoom", "typewriter", "impact", "composition"] as const;
+const PRESETS = ["pop", "slide", "zoom", "typewriter", "impact", "composition", "words", "letters", "words-slide"] as const;
+const TEXT_EASINGS = ["easeOutExpo", "easeOutBack", "linear"] as const;
 const SOUNDS = ["pop", "whoosh", "impact", "click", "none"] as const;
 const ALIGNS = ["left", "center", "right"] as const;
 
@@ -123,6 +202,16 @@ function readPatch(raw: Record<string, unknown>): Partial<MotionGraphic> {
   const entrance = asNumber(raw.entranceDurationMs);
   if (entrance !== undefined) patch.entranceDurationMs = clamp(Math.round(entrance), 100, 10000);
   if (typeof raw.visible === "boolean") patch.visible = raw.visible;
+  const stagger = asNumber(raw.staggerMs);
+  if (stagger !== undefined) patch.staggerMs = clamp(Math.round(stagger), 0, 2000);
+  const unitDuration = asNumber(raw.unitDurationMs);
+  if (unitDuration !== undefined) patch.unitDurationMs = clamp(Math.round(unitDuration), 50, 5000);
+  if (TEXT_EASINGS.includes(raw.textEasing as (typeof TEXT_EASINGS)[number])) {
+    patch.textEasing = raw.textEasing as MotionGraphic["textEasing"];
+  }
+  const rise = asNumber(raw.risePx);
+  if (rise !== undefined) patch.risePx = clamp(Math.round(rise), 0, 600);
+  if (typeof raw.exitFade === "boolean") patch.exitFade = raw.exitFade;
   return patch;
 }
 
@@ -157,6 +246,11 @@ function newTextLayer(id: string, raw: Record<string, unknown>): MotionGraphic {
     soundId: "",
     soundVolume: 80,
     visible: patch.visible ?? true,
+    staggerMs: patch.staggerMs,
+    unitDurationMs: patch.unitDurationMs,
+    textEasing: patch.textEasing,
+    risePx: patch.risePx,
+    exitFade: patch.exitFade,
   });
 }
 
@@ -230,8 +324,8 @@ function readClipPatch(raw: Record<string, unknown>, clip: TimelineClip): Partia
   return patch;
 }
 
-const ELEMENT_KINDS: MotionElementKind[] = ["title", "lower-third", "shape", "progress-bar"];
-const ELEMENT_SHAPES: MotionElementShape[] = ["rounded-rect", "circle", "line", "arrow"];
+const ELEMENT_KINDS: MotionElementKind[] = ["title", "lower-third", "shape", "progress-bar", "null", "background"];
+const ELEMENT_SHAPES: MotionElementShape[] = ["rounded-rect", "circle", "line", "arrow", "underline"];
 const ELEMENT_ENTRANCES: MotionElementEntrance[] = ["none", "fade", "slide-left", "slide-up", "pop"];
 const ELEMENT_PROGRESS_POSITIONS: MotionElementProgressPosition[] = ["top", "bottom"];
 
@@ -244,6 +338,7 @@ const ELEMENT_PROGRESS_POSITIONS: MotionElementProgressPosition[] = ["top", "bot
 function readElementPatch(
   raw: Record<string, unknown>,
   fallbackStartMs: number,
+  existing?: MotionElement,
 ): Partial<MotionElement> {
   const patch: Partial<MotionElement> = {};
   if (ELEMENT_KINDS.includes(raw.kind as MotionElementKind)) {
@@ -261,6 +356,8 @@ function readElementPatch(
   const numeric = [
     "x", "y", "width", "height", "fontSize", "opacity",
     "entranceDurationMs", "glowRadius", "glowIntensity",
+    // Transform base do objeto nulo (outros kinds ignoram no normalize).
+    "scale", "rotation",
   ] as const;
   for (const field of numeric) {
     const value = asNumber(raw[field]);
@@ -284,15 +381,58 @@ function readElementPatch(
   if (ELEMENT_PROGRESS_POSITIONS.includes(raw.progressPosition as MotionElementProgressPosition)) {
     patch.progressPosition = raw.progressPosition as MotionElementProgressPosition;
   }
+  // Shape layer vetorial + trim paths (shapes.ts): objeto parcial mescla
+  // com o vector atual (update) e completa com os defaults (add); null
+  // desliga e volta para a forma sólida legada. O normalize final (com a
+  // shape resultante) roda em normalizeStoredMotionElements.
+  if (raw.vector === null) {
+    patch.vector = undefined;
+  } else if (raw.vector && typeof raw.vector === "object" && !Array.isArray(raw.vector)) {
+    const shape = patch.shape ?? existing?.shape ?? "rounded-rect";
+    patch.vector = normalizeVectorShape(
+      { ...(existing?.vector ?? {}), ...(raw.vector as Record<string, unknown>) },
+      shape,
+      patch.color ?? existing?.color,
+    );
+  }
+  // Shape layer vetorial + trim paths (shapes.ts): objeto parcial mescla
+  // com o vector atual (update) e completa com os defaults (add); null
+  // desliga e volta para a forma sólida legada. O normalize final (com a
+  // shape resultante) roda em normalizeStoredMotionElements.
+  if (raw.vector === null) {
+    patch.vector = undefined;
+  } else if (raw.vector && typeof raw.vector === "object" && !Array.isArray(raw.vector)) {
+    const shape = patch.shape ?? existing?.shape ?? "rounded-rect";
+    patch.vector = normalizeVectorShape(
+      { ...(existing?.vector ?? {}), ...(raw.vector as Record<string, unknown>) },
+      shape,
+      patch.color ?? existing?.color,
+    );
+  }
   if (typeof raw.visible === "boolean") patch.visible = raw.visible;
   if (typeof raw.glowEnabled === "boolean") patch.glowEnabled = raw.glowEnabled;
   if (typeof raw.glowPulse === "boolean") patch.glowPulse = raw.glowPulse;
+  // Fundo animado (backgrounds.ts): objeto parcial mescla com o
+  // background atual (update) e completa com os padrões (add);
+  // null reseta para a spec padrão. O normalize final roda em
+  // normalizeStoredMotionElements (só kind "background" guarda).
+  if (raw.background === null) {
+    patch.background = undefined;
+  } else if (raw.background && typeof raw.background === "object" && !Array.isArray(raw.background)) {
+    patch.background = normalizeBackground({
+      ...(existing?.background ?? {}),
+      ...(raw.background as Record<string, unknown>),
+    });
+  }
   return patch;
 }
 
 /** Clampa um elemento candidato com as mesmas regras da persistência. */
 function normalizeElement(candidate: MotionElement): MotionElement {
-  return normalizeStoredMotionElements([candidate])[0] ?? candidate;
+  const normalized = normalizeStoredMotionElements([candidate])[0] ?? candidate;
+  // O normalize isolado não enxerga o nulo pai (outro elemento) e droparia
+  // o parentId; preserva aqui e valida contra a coleção no fim das ops.
+  return candidate.parentId ? { ...normalized, parentId: candidate.parentId } : normalized;
 }
 
 /** Texto comparável: sem `*` de destaque, minúsculas e sem acentos. */
@@ -303,6 +443,95 @@ function normalizeElementText(text: string): string {
     .replace(/[\u0300-\u036f]/g, "")
     .trim()
     .toLowerCase();
+}
+
+
+/**
+ * Valida a track crua de um set_keyframes. Estrutura inválida (não-array,
+ * vazio, tempo negativo/não numérico, valor não numérico, easing
+ * desconhecido, mais de MAX_KEYFRAMES_PER_TRACK) vira erro e nada aplica;
+ * valores fora da faixa da propriedade são clampados pelo normalize, como
+ * na persistência. `easing` ausente assume "easeOut".
+ */
+function readKeyframeTrack(
+  raw: unknown,
+  property: KeyframeProperty,
+  label: string,
+  errors: string[],
+): LayerKeyframe[] | null {
+  if (!Array.isArray(raw) || !raw.length) {
+    errors.push(`${label} (set_keyframes): "keyframes" precisa ser um array com pelo menos 1 keyframe.`);
+    return null;
+  }
+  if (raw.length > MAX_KEYFRAMES_PER_TRACK) {
+    errors.push(`${label} (set_keyframes): no máximo ${MAX_KEYFRAMES_PER_TRACK} keyframes por propriedade.`);
+    return null;
+  }
+  const track: LayerKeyframe[] = [];
+  for (const [index, rawKeyframe] of raw.entries()) {
+    if (!isRecord(rawKeyframe)) {
+      errors.push(`${label} (set_keyframes): keyframe ${index + 1} inválido (esperado { timeMs, value, easing }).`);
+      return null;
+    }
+    const timeMs = asNumber(rawKeyframe.timeMs);
+    if (timeMs === undefined || timeMs < 0) {
+      errors.push(`${label} (set_keyframes): keyframe ${index + 1} com "timeMs" inválido (ms >= 0, relativo ao início da camada).`);
+      return null;
+    }
+    const value = asNumber(rawKeyframe.value);
+    if (value === undefined) {
+      errors.push(`${label} (set_keyframes): keyframe ${index + 1} sem "value" numérico.`);
+      return null;
+    }
+    const easing = rawKeyframe.easing === undefined ? "easeOut" : rawKeyframe.easing;
+    if (!KEYFRAME_EASINGS.includes(easing as KeyframeEasing)) {
+      errors.push(`${label} (set_keyframes): easing "${String(rawKeyframe.easing)}" desconhecido (use ${KEYFRAME_EASINGS.join("|")}).`);
+      return null;
+    }
+    track.push({ timeMs: Math.round(timeMs), value, easing: easing as KeyframeEasing });
+  }
+  // Ordena/dedupe/clampa com as mesmas regras da persistência.
+  return normalizeKeyframes({ [property]: track })?.[property] ?? null;
+}
+
+
+/** Patch de instância de pré-composição a partir de campos crus da IA. */
+function readPrecompInstancePatch(
+  raw: Record<string, unknown>,
+  existing?: PrecompInstance,
+): Partial<PrecompInstance> {
+  const patch: Partial<PrecompInstance> = {};
+  const startMs = asNumber(raw.startMs);
+  if (startMs !== undefined) patch.startMs = Math.max(0, Math.round(startMs));
+  const x = asNumber(raw.x);
+  if (x !== undefined) patch.x = clamp(x, -100, 200);
+  const y = asNumber(raw.y);
+  if (y !== undefined) patch.y = clamp(y, -100, 200);
+  const scale = asNumber(raw.scale);
+  if (scale !== undefined) patch.scale = clamp(scale, 0, 10);
+  const rotation = asNumber(raw.rotation);
+  if (rotation !== undefined) patch.rotation = clamp(rotation, -3600, 3600);
+  const opacity = asNumber(raw.opacity);
+  if (opacity !== undefined) patch.opacity = clamp(opacity, 0, 1);
+  if (typeof raw.visible === "boolean") patch.visible = raw.visible;
+  if (raw.keyframes !== undefined) {
+    patch.keyframes = raw.keyframes === null ? undefined : normalizeKeyframes(raw.keyframes);
+  }
+  if (raw.expressions !== undefined) {
+    patch.expressions = raw.expressions === null
+      ? undefined
+      : normalizeExpressions(raw.expressions);
+  }
+  if (raw.textOverrides !== undefined) {
+    if (raw.textOverrides === null) patch.textOverrides = undefined;
+    else if (isRecord(raw.textOverrides)) {
+      const entries = Object.entries(raw.textOverrides)
+        .filter((entry): entry is [string, string] => typeof entry[1] === "string");
+      patch.textOverrides = entries.length ? Object.fromEntries(entries) : undefined;
+    }
+  }
+  void existing;
+  return patch;
 }
 
 export function applyAiEditOps(
@@ -319,6 +548,13 @@ export function applyAiEditOps(
     nextElements: clipContext?.elements ?? [],
     lastTouchedElementId: null,
     removedElementIds: [] as string[],
+    nextOverlays: clipContext?.overlays ?? [],
+    lastTouchedOverlayId: null,
+    nextPrecomps: clipContext?.precomps ?? [],
+    nextPrecompInstances: clipContext?.precompInstances ?? [],
+    lastTouchedPrecompId: null,
+    lastTouchedPrecompInstanceId: null,
+    removedPrecompInstanceIds: [] as string[],
   };
   let parsed: unknown;
   try {
@@ -350,6 +586,13 @@ export function applyAiEditOps(
   let nextElements = [...(clipContext?.elements ?? [])];
   let lastTouchedElementId: string | null = null;
   const removedElementIds: string[] = [];
+  let nextOverlays = [...(clipContext?.overlays ?? [])];
+  let lastTouchedOverlayId: string | null = null;
+  let nextPrecomps = [...(clipContext?.precomps ?? [])];
+  let nextPrecompInstances = [...(clipContext?.precompInstances ?? [])];
+  let lastTouchedPrecompId: string | null = null;
+  let lastTouchedPrecompInstanceId: string | null = null;
+  const removedPrecompInstanceIds: string[] = [];
 
   const upsertElement = (item: MotionElement) => {
     const index = nextElements.findIndex(existing => existing.id === item.id);
@@ -534,7 +777,7 @@ export function applyAiEditOps(
         const existing = nextElements.find(item => item.id === id);
         if (existing) {
           // add com id existente = update (idempotente para reenvios da IA).
-          const patch = readElementPatch(rawOp, existing.startMs);
+          const patch = readElementPatch(rawOp, existing.startMs, existing);
           upsertElement(normalizeElement({ ...existing, ...patch, id }));
           applied += 1;
           break;
@@ -563,7 +806,7 @@ export function applyAiEditOps(
           break;
         }
         const rawPatch = isRecord(rawOp.patch) ? rawOp.patch : rawOp;
-        const patch = readElementPatch(rawPatch, existing.startMs);
+        const patch = readElementPatch(rawPatch, existing.startMs, existing);
         upsertElement(normalizeElement({ ...existing, ...patch, id }));
         applied += 1;
         break;
@@ -607,14 +850,586 @@ export function applyAiEditOps(
         applied += 1;
         break;
       }
+      case "set_keyframes":
+      case "clear_keyframes": {
+        const id = asString(rawOp.id);
+        if (!id) {
+          errors.push(`${label} (${rawOp.op}): falta o "id" do texto ou elemento.`);
+          break;
+        }
+        let property: KeyframeProperty | undefined;
+        if (rawOp.property !== undefined) {
+          if (!KEYFRAME_PROPERTIES.includes(rawOp.property as KeyframeProperty)) {
+            errors.push(`${label} (${rawOp.op}): "property" inválida (use ${KEYFRAME_PROPERTIES.join("|")}).`);
+            break;
+          }
+          property = rawOp.property as KeyframeProperty;
+        }
+        if (rawOp.op === "set_keyframes" && !property) {
+          errors.push(`${label} (set_keyframes): falta a "property" (${KEYFRAME_PROPERTIES.join("|")}).`);
+          break;
+        }
+        const text = next.find(item => item.id === id && !item.isCaption);
+        const element = nextElements.find(item => item.id === id);
+        const instance = nextPrecompInstances.find(item => item.id === id);
+        if ([text, element, instance].filter(Boolean).length > 1) {
+          errors.push(`${label} (${rawOp.op}): id "${id}" existe em mais de uma coleção (texto/elemento/instância de pré-composição); renomeie um deles.`);
+          break;
+        }
+        if (!text && !element && !instance) {
+          errors.push(`${label} (${rawOp.op}): nenhum texto, elemento ou instância de pré-composição com id "${id}".`);
+          break;
+        }
+        if (element?.kind === "progress-bar") {
+          errors.push(`${label} (${rawOp.op}): a barra de progresso não aceita keyframes.`);
+          break;
+        }
+        const current: LayerKeyframes = { ...((text ?? element ?? instance)!.keyframes ?? {}) };
+        if (rawOp.op === "set_keyframes") {
+          const track = readKeyframeTrack(rawOp.keyframes, property!, label, errors);
+          if (!track) break;
+          current[property!] = track;
+        } else if (property) {
+          delete current[property];
+        }
+        const keyframes = rawOp.op === "clear_keyframes" && !property
+          ? undefined
+          : normalizeKeyframes(current);
+        if (text) upsert({ ...text, keyframes });
+        else if (element) upsertElement(normalizeElement({ ...element, keyframes }));
+        else if (instance) {
+          nextPrecompInstances = nextPrecompInstances.map(item =>
+            item.id === instance.id ? { ...item, keyframes } : item);
+          lastTouchedPrecompInstanceId = instance.id;
+        }
+        applied += 1;
+        break;
+      }
+      case "set_expressions":
+      case "clear_expressions": {
+        const id = asString(rawOp.id);
+        if (!id) {
+          errors.push(`${label} (${rawOp.op}): falta o "id" do texto, elemento ou instância de pré-composição.`);
+          break;
+        }
+        const text = next.find(item => item.id === id && !item.isCaption);
+        const caption = next.find(item => item.id === id && item.isCaption);
+        const element = nextElements.find(item => item.id === id);
+        const instance = nextPrecompInstances.find(item => item.id === id);
+        if ([text, element, instance].filter(Boolean).length > 1) {
+          errors.push(`${label} (${rawOp.op}): id "${id}" existe em mais de uma coleção (texto/elemento/instância de pré-composição); renomeie um deles.`);
+          break;
+        }
+        if (!text && !element && !instance) {
+          errors.push(caption
+            ? `${label} (${rawOp.op}): legendas não aceitam expressões.`
+            : `${label} (${rawOp.op}): nenhum texto, elemento ou instância de pré-composição com id "${id}" (veja ai-edit-state.json).`);
+          break;
+        }
+        if (element?.kind === "progress-bar") {
+          errors.push(`${label} (${rawOp.op}): a barra de progresso não aceita expressões.`);
+          break;
+        }
+        let expressions = undefined as ReturnType<typeof normalizeExpressions>;
+        if (rawOp.op === "set_expressions") {
+          const validated = validateExpressions(rawOp.expressions);
+          if ("error" in validated) {
+            errors.push(`${label} (set_expressions): ${validated.error}`);
+            break;
+          }
+          // pulse-audio precisa apontar p/ um clipe/asset existente,
+          // senão o pulso seria silenciosamente 0.
+          const badPulse = validated.expressions.find(expression =>
+            expression.type === "pulse-audio" && (
+              (expression.audioClipId
+                && !nextClips.some(clip => clip.id === expression.audioClipId))
+              || (expression.assetName && !assets.some(asset =>
+                asset.name.toLowerCase() === expression.assetName!.toLowerCase()
+                || asset.originalName.toLowerCase()
+                  === expression.assetName!.toLowerCase()))
+            ));
+          if (badPulse && badPulse.type === "pulse-audio") {
+            errors.push(badPulse.audioClipId
+              ? `${label} (set_expressions): pulse-audio com "audioClipId" "${badPulse.audioClipId}" não é um clipe da timeline (veja clips no ai-edit-state.json).`
+              : `${label} (set_expressions): pulse-audio com "assetName" "${badPulse.assetName}" não está na biblioteca (veja assets no ai-edit-state.json).`);
+            break;
+          }
+          expressions = validated.expressions.length
+            ? validated.expressions
+            : undefined;
+        }
+        if (text) upsert({ ...text, expressions });
+        else if (element) upsertElement(normalizeElement({ ...element, expressions }));
+        else if (instance) {
+          nextPrecompInstances = nextPrecompInstances.map(item =>
+            item.id === instance.id ? { ...item, expressions } : item);
+          lastTouchedPrecompInstanceId = instance.id;
+        }
+        applied += 1;
+        break;
+      }
+      case "set_effects":
+      case "add_effect":
+      case "clear_effects": {
+        const id = asString(rawOp.id);
+        if (!id) {
+          errors.push(`${label} (${rawOp.op}): falta o "id" do texto, elemento, clipe ou imagem sobreposta.`);
+          break;
+        }
+        const text = next.find(item => item.id === id && !item.isCaption);
+        const caption = next.find(item => item.id === id && item.isCaption);
+        const element = nextElements.find(item => item.id === id);
+        const clip = nextClips.find(item => item.id === id);
+        const overlay = nextOverlays.find(item => item.id === id);
+        const found = [text, element, clip, overlay].filter(Boolean).length;
+        if (found > 1) {
+          errors.push(`${label} (${rawOp.op}): id "${id}" existe em mais de uma coleção (texto/elemento/clipe/imagem); renomeie um deles.`);
+          break;
+        }
+        if (!found) {
+          errors.push(caption
+            ? `${label} (${rawOp.op}): legendas não aceitam efeitos.`
+            : `${label} (${rawOp.op}): nenhum texto, elemento, clipe ou imagem sobreposta com id "${id}" (veja ai-edit-state.json).`);
+          break;
+        }
+        if (element?.kind === "progress-bar") {
+          errors.push(`${label} (${rawOp.op}): a barra de progresso não aceita efeitos.`);
+          break;
+        }
+        if (element?.kind === "null") {
+          errors.push(`${label} (${rawOp.op}): objeto nulo é invisível e não aceita efeitos.`);
+          break;
+        }
+        if (clip && assetOf(clip)?.kind === "audio") {
+          errors.push(`${label} (${rawOp.op}): clipe de áudio não aceita efeitos visuais.`);
+          break;
+        }
+        let incoming: LayerEffect[] = [];
+        if (rawOp.op === "set_effects") {
+          const validated = validateEffects(rawOp.effects);
+          if ("error" in validated) {
+            errors.push(`${label} (set_effects): ${validated.error}`);
+            break;
+          }
+          incoming = validated.effects;
+        } else if (rawOp.op === "add_effect") {
+          if (!isRecord(rawOp.effect)) {
+            errors.push(`${label} (add_effect): falta o "effect" (ex.: { "type": "glow", "color": "#65d6c0", "radius": 36 }).`);
+            break;
+          }
+          const validated = validateEffects([rawOp.effect]);
+          if ("error" in validated) {
+            errors.push(`${label} (add_effect): ${validated.error}`);
+            break;
+          }
+          incoming = validated.effects;
+        }
+        const strokeAllowed = !!text || element?.kind === "title";
+        if (!strokeAllowed && incoming.some(effect => effect.type === "stroke")) {
+          errors.push(`${label} (${rawOp.op}): contorno (stroke) só vale para camada de texto ou elemento título.`);
+          break;
+        }
+        const currentEffects = normalizeEffects((text ?? element ?? clip ?? overlay)!.effects) ?? [];
+        if (rawOp.op === "add_effect" && currentEffects.length >= MAX_EFFECTS_PER_LAYER) {
+          errors.push(`${label} (add_effect): a camada já tem ${MAX_EFFECTS_PER_LAYER} efeitos (máximo).`);
+          break;
+        }
+        const nextEffects = rawOp.op === "clear_effects"
+          ? undefined
+          : rawOp.op === "add_effect"
+            ? [...currentEffects, ...incoming]
+            : incoming.length ? incoming : undefined;
+        if (text) upsert({ ...text, effects: nextEffects });
+        else if (element) upsertElement(normalizeElement({ ...element, effects: nextEffects }));
+        else if (clip) {
+          nextClips = nextClips.map(item => item.id === clip.id ? { ...item, effects: nextEffects } : item);
+          lastTouchedClipId = clip.id;
+        } else if (overlay) {
+          nextOverlays = nextOverlays.map(item => item.id === overlay.id ? { ...item, effects: nextEffects } : item);
+          lastTouchedOverlayId = overlay.id;
+        }
+        applied += 1;
+        break;
+      }
+      case "set_color_grade":
+      case "clear_color_grade": {
+        const id = asString(rawOp.id);
+        if (!id) {
+          errors.push(`${label} (${rawOp.op}): falta o "id" do clipe ou imagem sobreposta.`);
+          break;
+        }
+        const text = next.find(item => item.id === id && !item.isCaption);
+        const caption = next.find(item => item.id === id && item.isCaption);
+        const element = nextElements.find(item => item.id === id);
+        const clip = nextClips.find(item => item.id === id);
+        const overlay = nextOverlays.find(item => item.id === id);
+        const found = [text, element, clip, overlay].filter(Boolean).length;
+        if (found > 1) {
+          errors.push(`${label} (${rawOp.op}): id "${id}" existe em mais de uma coleção (texto/elemento/clipe/imagem); renomeie um deles.`);
+          break;
+        }
+        if (!clip && !overlay) {
+          errors.push(caption
+            ? `${label} (${rawOp.op}): legendas não aceitam color grading.`
+            : text || element
+              ? `${label} (${rawOp.op}): color grading vale para clipe de vídeo/imagem ou imagem sobreposta, não para texto/elemento.`
+              : `${label} (${rawOp.op}): nenhum clipe ou imagem sobreposta com id "${id}" (veja ai-edit-state.json).`);
+          break;
+        }
+        if (clip && assetOf(clip)?.kind === "audio") {
+          errors.push(`${label} (${rawOp.op}): clipe de áudio não aceita color grading.`);
+          break;
+        }
+        let colorGrade: ColorGrade | undefined;
+        if (rawOp.op === "set_color_grade") {
+          // Aceita { grade: {...} }, { preset: "quente" } ou os campos
+          // direto na op; grade e preset podem vir juntos (preset é a
+          // base, grade ajusta por cima).
+          const patch: Record<string, unknown> = {};
+          if (rawOp.preset !== undefined) patch.preset = rawOp.preset;
+          if (rawOp.grade !== undefined) {
+            if (!isRecord(rawOp.grade)) {
+              errors.push(`${label} (set_color_grade): "grade" precisa ser um objeto (ex.: { "contrast": 12 } ou { "preset": "quente" }).`);
+              break;
+            }
+            Object.assign(patch, rawOp.grade);
+            if (rawOp.preset !== undefined && rawOp.grade.preset === undefined) {
+              patch.preset = rawOp.preset;
+            }
+          }
+          for (const field of ["enabled", "brightness", "contrast", "saturation",
+            "temperature", "hue", "gamma", "vignette", "lutPath", "lutName",
+            "lutIntensity"]) {
+            if (rawOp[field] !== undefined) patch[field] = rawOp[field];
+          }
+          if (!Object.keys(patch).length) {
+            errors.push(`${label} (set_color_grade): informe "grade" ({ "contrast": 12, ... }) ou "preset" ("vivido"|"cinema"|"quente"|"frio"|"preto-e-branco"|"vintage").`);
+            break;
+          }
+          const validated = applyColorGradePatch(
+            (clip ?? overlay)!.colorGrade, patch,
+          );
+          if ("error" in validated) {
+            errors.push(`${label} (set_color_grade): ${validated.error}`);
+            break;
+          }
+          colorGrade = validated.grade;
+        }
+        if (clip) {
+          nextClips = nextClips.map(item =>
+            item.id === clip.id ? { ...item, colorGrade } : item);
+          lastTouchedClipId = clip.id;
+        } else if (overlay) {
+          nextOverlays = nextOverlays.map(item =>
+            item.id === overlay.id ? { ...item, colorGrade } : item);
+          lastTouchedOverlayId = overlay.id;
+        }
+        applied += 1;
+        break;
+      }
+      case "set_parent": {
+        const id = asString(rawOp.id);
+        if (!id) {
+          errors.push(`${label} (set_parent): falta o "id" do texto, elemento ou imagem sobreposta.`);
+          break;
+        }
+        if (rawOp.parentId !== null && typeof rawOp.parentId !== "string") {
+          errors.push(`${label} (set_parent): "parentId" precisa ser o id de um objeto nulo ou null (desvincular).`);
+          break;
+        }
+        const parentId = rawOp.parentId as string | null;
+        const text = next.find(item => item.id === id && !item.isCaption);
+        const caption = next.find(item => item.id === id && item.isCaption);
+        const element = nextElements.find(item => item.id === id);
+        const overlay = nextOverlays.find(item => item.id === id);
+        const found = [text, element, overlay].filter(Boolean).length;
+        if (found > 1) {
+          errors.push(`${label} (set_parent): id "${id}" existe em mais de uma coleção (texto/elemento/imagem); renomeie um deles.`);
+          break;
+        }
+        if (!found) {
+          errors.push(caption
+            ? `${label} (set_parent): legendas não aceitam pai.`
+            : `${label} (set_parent): nenhum texto, elemento ou imagem sobreposta com id "${id}" (veja ai-edit-state.json).`);
+          break;
+        }
+        if (element?.kind === "progress-bar") {
+          errors.push(`${label} (set_parent): a barra de progresso não aceita pai.`);
+          break;
+        }
+        const validation = validateParentAssignment(
+          id, parentId, nullParentsById(nextElements),
+        );
+        if (!validation.ok) {
+          errors.push(`${label} (set_parent): ${validation.error}`);
+          break;
+        }
+        const nextParentId = parentId ?? undefined;
+        if (text) upsert({ ...text, parentId: nextParentId });
+        else if (element) upsertElement(normalizeElement({ ...element, parentId: nextParentId }));
+        else if (overlay) {
+          nextOverlays = nextOverlays.map(item =>
+            item.id === overlay.id ? { ...item, parentId: nextParentId } : item);
+          lastTouchedOverlayId = overlay.id;
+        }
+        applied += 1;
+        break;
+      }
+
+      case "define_precomp": {
+        const id = asString(rawOp.id) ?? crypto.randomUUID();
+        const existingDef = nextPrecomps.find(item => item.id === id);
+        const name = asString(rawOp.name) ?? existingDef?.name ?? id;
+        if (!Array.isArray(rawOp.layers) || !rawOp.layers.length) {
+          errors.push(`${label} (define_precomp): "layers" precisa ser um array com pelo menos 1 camada (id existente ou definição inline).`);
+          break;
+        }
+        // Referências a camadas existentes são copiadas e rebased pelo
+        // menor startMs entre elas; camadas inline já nascem com tempos
+        // relativos ao início da pré-composição.
+        const findReferenced = (refId: string) => {
+          const text = next.find(item => item.id === refId && !item.isCaption);
+          const element = nextElements.find(item => item.id === refId);
+          const overlay = nextOverlays.find(item => item.id === refId);
+          return { text, element, overlay, count: [text, element, overlay].filter(Boolean).length };
+        };
+        const isReference = (raw: unknown): raw is string | Record<string, unknown> => {
+          if (typeof raw === "string") return true;
+          if (!isRecord(raw) || raw.type !== undefined) return false;
+          if (typeof raw.precompId === "string" || typeof raw.kind === "string"
+            || typeof raw.assetId === "string" || typeof raw.text === "string") return false;
+          return typeof raw.id === "string";
+        };
+        let offsetMs = Number.POSITIVE_INFINITY;
+        for (const rawLayer of rawOp.layers) {
+          if (!isReference(rawLayer)) continue;
+          const refId = typeof rawLayer === "string" ? rawLayer : String(rawLayer.id);
+          const found = findReferenced(refId);
+          const layer = found.text ?? found.element ?? found.overlay;
+          if (layer) offsetMs = Math.min(offsetMs, layer.startMs);
+        }
+        if (!Number.isFinite(offsetMs)) offsetMs = 0;
+        const layers: PrecompLayer[] = [];
+        let layerError: string | null = null;
+        const inlineId = (raw: Record<string, unknown>, index: number) =>
+          asString(raw.id) ?? `camada-${index + 1}`;
+        const readInlineExtras = (raw: Record<string, unknown>) => ({
+          keyframes: raw.keyframes === undefined ? undefined : normalizeKeyframes(raw.keyframes),
+          effects: raw.effects === undefined ? undefined : normalizeEffects(raw.effects),
+          expressions: raw.expressions === undefined
+            ? undefined
+            : normalizeExpressions(raw.expressions),
+          parentId: asString(raw.parentId),
+        });
+        for (const [index, rawLayer] of rawOp.layers.entries()) {
+          if (layerError) break;
+          if (isReference(rawLayer)) {
+            const refId = typeof rawLayer === "string" ? rawLayer : String(rawLayer.id);
+            const found = findReferenced(refId);
+            if (found.count > 1) {
+              layerError = `id "${refId}" existe em mais de uma coleção (texto/elemento/imagem); renomeie um deles.`;
+              break;
+            }
+            if (!found.count) {
+              layerError = `nenhuma camada com id "${refId}" para copiar (veja ai-edit-state.json).`;
+              break;
+            }
+            if (found.element?.kind === "progress-bar") {
+              layerError = "a barra de progresso não entra em pré-composição.";
+              break;
+            }
+            const shift = <T extends { startMs: number; endMs: number }>(item: T): T => ({
+              ...JSON.parse(JSON.stringify(item)) as T,
+              startMs: Math.round(item.startMs - offsetMs),
+              endMs: Math.round(item.endMs - offsetMs),
+            });
+            if (found.text) {
+              const layer = shift(found.text);
+              layers.push({ type: "text", layer: { ...layer, durationMs: layer.endMs - layer.startMs } });
+            } else if (found.element) layers.push({ type: "element", layer: shift(found.element) });
+            else if (found.overlay) layers.push({ type: "image", layer: shift(found.overlay) });
+            continue;
+          }
+          if (!isRecord(rawLayer)) {
+            layerError = `camada ${index + 1} inválida (esperado id existente ou objeto inline).`;
+            break;
+          }
+          const type = typeof rawLayer.type === "string" ? rawLayer.type
+            : typeof rawLayer.precompId === "string" ? "precomp"
+            : typeof rawLayer.kind === "string" ? "element"
+            : typeof rawLayer.assetId === "string" ? "image"
+            : "text";
+          const layerId = inlineId(rawLayer, index);
+          if (type === "text") {
+            const extras = readInlineExtras(rawLayer);
+            layers.push({
+              type: "text",
+              layer: { ...newTextLayer(layerId, rawLayer), ...extras },
+            });
+          } else if (type === "element") {
+            if (!ELEMENT_KINDS.includes(rawLayer.kind as MotionElementKind)) {
+              layerError = `camada ${index + 1}: "kind" inválido ou ausente (use ${ELEMENT_KINDS.join("|")}).`;
+              break;
+            }
+            if (rawLayer.kind === "progress-bar") {
+              layerError = "a barra de progresso não entra em pré-composição.";
+              break;
+            }
+            const kind = rawLayer.kind as MotionElementKind;
+            const patch = readElementPatch(rawLayer, 0);
+            const base = createMotionElement(kind, patch.startMs ?? 0, patch.endMs ?? 10000);
+            const extras = readInlineExtras(rawLayer);
+            layers.push({
+              type: "element",
+              layer: normalizeElement({
+                ...base, ...patch, id: layerId, kind,
+                keyframes: extras.keyframes, effects: extras.effects,
+                expressions: extras.expressions, parentId: extras.parentId,
+              }),
+            });
+          } else if (type === "image") {
+            const assetId = asString(rawLayer.assetId);
+            if (!assetId) {
+              layerError = `camada ${index + 1}: imagem inline precisa de "assetId" (veja assets no ai-edit-state.json).`;
+              break;
+            }
+            if (assets.length && !assets.some(asset => asset.id === assetId)) {
+              layerError = `camada ${index + 1}: nenhum asset com id "${assetId}" na biblioteca.`;
+              break;
+            }
+            const startMs = Math.max(0, Math.round(asNumber(rawLayer.startMs) ?? 0));
+            const endMs = Math.max(startMs + 100, Math.round(
+              asNumber(rawLayer.endMs) ?? startMs + (asNumber(rawLayer.durationMs) ?? 3000)));
+            const extras = readInlineExtras(rawLayer);
+            layers.push({
+              type: "image",
+              layer: {
+                id: layerId, assetId, startMs, endMs,
+                x: clamp(asNumber(rawLayer.x) ?? 50, -100, 200),
+                y: clamp(asNumber(rawLayer.y) ?? 50, -100, 200),
+                width: clamp(asNumber(rawLayer.width) ?? 420, 8, 2160),
+                height: clamp(asNumber(rawLayer.height) ?? 420, 8, 3840),
+                soundId: asString(rawLayer.soundId) ?? "",
+                soundVolume: clamp(asNumber(rawLayer.soundVolume) ?? 80, 0, 100),
+                visible: rawLayer.visible !== false,
+                entranceAnimation: "fade",
+                entranceDurationMs: 600,
+                effects: extras.effects,
+                parentId: extras.parentId,
+              },
+            });
+          } else if (type === "precomp") {
+            const instance = normalizePrecompInstance({ ...rawLayer, id: layerId });
+            if (!instance) {
+              layerError = `camada ${index + 1}: instância aninhada precisa de "precompId".`;
+              break;
+            }
+            layers.push({ type: "precomp", instance });
+          } else {
+            layerError = `camada ${index + 1}: "type" desconhecido "${type}" (use text|element|image|precomp).`;
+          }
+        }
+        if (layerError) {
+          errors.push(`${label} (define_precomp): ${layerError}`);
+          break;
+        }
+        const candidate: PrecompDefinition = { id, name, durationMs: 0, layers };
+        const others = nextPrecomps.filter(item => item.id !== id);
+        const validation = validatePrecompDefinition(candidate, others);
+        if (!validation.ok) {
+          errors.push(`${label} (define_precomp): ${validation.error}`);
+          break;
+        }
+        // Normalize com as mesmas regras da persistência (pai interno,
+        // clamps, duração derivada). Definir de novo com o mesmo id
+        // substitui a definição — as instâncias refletem na hora.
+        const normalized = normalizeStoredPrecomps([...others, candidate])
+          .find(item => item.id === id);
+        if (!normalized) {
+          errors.push(`${label} (define_precomp): nenhuma camada válida sobrou no normalize.`);
+          break;
+        }
+        const byId = new Map([...others, normalized].map(item => [item.id, item]));
+        const definition = { ...normalized, durationMs: precompDurationMs(normalized, byId) };
+        nextPrecomps = existingDef
+          ? nextPrecomps.map(item => item.id === id ? definition : item)
+          : [...nextPrecomps, definition];
+        lastTouchedPrecompId = id;
+        applied += 1;
+        break;
+      }
+      case "add_precomp_instance": {
+        const id = asString(rawOp.id) ?? crypto.randomUUID();
+        const existing = nextPrecompInstances.find(item => item.id === id);
+        const precompId = asString(rawOp.precompId) ?? existing?.precompId;
+        if (!precompId) {
+          errors.push(`${label} (add_precomp_instance): falta o "precompId".`);
+          break;
+        }
+        if (!nextPrecomps.some(item => item.id === precompId)) {
+          errors.push(`${label} (add_precomp_instance): nenhuma pré-composição com id "${precompId}" (defina antes com define_precomp).`);
+          break;
+        }
+        if (rawOp.textOverrides !== undefined && rawOp.textOverrides !== null
+          && !isRecord(rawOp.textOverrides)) {
+          errors.push(`${label} (add_precomp_instance): "textOverrides" precisa ser um objeto { idDaCamada: "texto" }.`);
+          break;
+        }
+        const base: PrecompInstance = existing ?? {
+          id, precompId, startMs: 0, x: 50, y: 50,
+          scale: 1, rotation: 0, opacity: 1, visible: true,
+        };
+        const instance = normalizePrecompInstance({
+          ...base, ...readPrecompInstancePatch(rawOp, existing), id, precompId,
+        });
+        if (!instance) {
+          errors.push(`${label} (add_precomp_instance): instância inválida.`);
+          break;
+        }
+        nextPrecompInstances = existing
+          ? nextPrecompInstances.map(item => item.id === id ? instance : item)
+          : [...nextPrecompInstances, instance];
+        lastTouchedPrecompInstanceId = id;
+        applied += 1;
+        break;
+      }
+      case "remove_precomp_instance": {
+        const id = asString(rawOp.id);
+        if (!id) {
+          errors.push(`${label} (remove_precomp_instance): falta o "id" da instância.`);
+          break;
+        }
+        if (!nextPrecompInstances.some(item => item.id === id)) {
+          errors.push(`${label} (remove_precomp_instance): nenhuma instância com id "${id}".`);
+          break;
+        }
+        nextPrecompInstances = nextPrecompInstances.filter(item => item.id !== id);
+        removedPrecompInstanceIds.push(id);
+        if (lastTouchedPrecompInstanceId === id) lastTouchedPrecompInstanceId = null;
+        applied += 1;
+        break;
+      }
       default:
         errors.push(`${label}: operação desconhecida "${rawOp.op}".`);
     }
   });
 
+  // Remover um nulo (remove_element/clear_elements) desvincula os filhos
+  // em vez de deixar parentId pendurado; ciclo criado por update também cai.
+  nextElements = normalizeParentLinks(nextElements, nextElements);
+  next = normalizeParentLinks(
+    next.map(item => item.isCaption && item.parentId ? { ...item, parentId: undefined } : item),
+    nextElements,
+  );
+  nextOverlays = normalizeParentLinks(nextOverlays, nextElements);
+
   return {
     next, applied, errors, lastTouchedId,
     nextClips, lastTouchedClipId, clipChanges, removedClipIds,
     nextElements, lastTouchedElementId, removedElementIds,
+    nextOverlays, lastTouchedOverlayId,
+    nextPrecomps, nextPrecompInstances,
+    lastTouchedPrecompId, lastTouchedPrecompInstanceId,
+    removedPrecompInstanceIds,
   };
 }

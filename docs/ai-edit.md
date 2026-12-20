@@ -27,8 +27,10 @@ leitura completa é aplicada. Limite: 5 MB por arquivo.
 { "version": "1.0", "ops": [ /* operações em ordem */ ] }
 ```
 
-Escopo: **camadas de texto, clipes de mídia e elementos animados** da
-timeline. Legendas nunca
+Escopo: **camadas de texto, clipes de mídia, elementos animados,
+keyframes com easing, efeitos empilháveis, shape layers vetoriais com
+trim paths, fundo animado, null objects + parenting, pré-composições,
+expressões e color grading** da timeline. Legendas nunca
 são criadas/removidas diretamente por este modo; as legendas de um clipe
 movido/aparado acompanham o clipe, como no arrastar manual, e remover um
 clipe remove as legendas dele. IDs são estáveis: se a IA manda `id`, ele é
@@ -155,17 +157,143 @@ mandar; com `id` já existente, vira update.
 { "op": "update_element", "id": "titulo-take", "patch": { "y": 24, "visible": false } }
 ```
 
-`kind`: `title|lower-third|shape|progress-bar`. Campos opcionais: `id`
+`kind`: `title|lower-third|shape|progress-bar|null|background` (objeto nulo, ver parenting abaixo; fundo animado, ver seção própria abaixo). Campos opcionais: `id`
 (gerado se ausente), `text` (`*palavra*` = destaque em `accentColor`),
 `startMs`, `endMs`/`durationMs`, `x`/`y` (% do canvas 1080×1920, centro do
 elemento), `width`/`height`/`fontSize` (px do canvas), `color`,
 `accentColor` (alias `accent`), `backgroundColor` (faixa/barra), `opacity`
-(0–1), `shape` (`rounded-rect|circle|line|arrow`, p/ `shape`), `entrance`
+(0–1), `shape` (`rounded-rect|circle|line|arrow|underline`, p/ `shape`),
+`vector` (shape layer vetorial + trim paths, ver abaixo), `background` (fundo animado, ver abaixo), `entrance`
 (`none|fade|slide-left|slide-up|pop`), `entranceDurationMs`,
 `progressPosition` (`top|bottom`, p/ `progress-bar`), `glowEnabled`,
-`glowColor`, `glowRadius`, `glowIntensity`, `glowPulse`, `visible`.
+`glowColor`, `glowRadius`, `glowIntensity`, `glowPulse`, `visible`,
+`scale`/`rotation` (transform base, só p/ `null`; `text` do nulo é o nome
+dele).
 Valores fora da faixa são clampados como na persistência (ex.: `fontSize`
 18–180, cores `#rrggbb`).
+
+### Shape layers vetoriais + Trim Paths (`vector`)
+
+Um elemento `kind: "shape"` com o campo `vector` vira uma **forma
+vetorial desenhável** estilo After Effects: em vez da forma sólida, um
+traço que pode se **desenhar no tempo** (Trim Paths). Sem `vector`, a
+forma legada continua exatamente como antes. `vector: null` num
+`update_element` desliga e volta para a forma sólida; um objeto parcial
+**mescla** com o `vector` atual (update) e completa com os defaults
+(add). No editor, a seção **Traço e trim paths** das propriedades faz o
+mesmo, e o botão **Sublinhado animado** cria um pronto.
+
+Formas (`shape`): `line` (reta; seta opcional com `arrowHead`),
+`underline` (sublinhado com leve curva para baixo), `circle` (elipse se
+`width != height`), `rounded-rect` (cantos `cornerRadius`) e `arrow`
+(com `vector`, vira linha + ponta de seta). `width`/`height` são a caixa
+do desenho **incluindo** o traço; `x`/`y` são o centro, como nos outros
+elementos. Use `entrance: "none"` — quem anima é o trim.
+
+Campos de `vector` (todos opcionais):
+
+- `strokeColor` (`#rrggbb`), `strokeWidth` (px do canvas, 1–120)
+- `fillEnabled`, `fillColor`, `fillOpacity` (0–1) — preenchimento, só
+  `circle`/`rounded-rect`; é independente do trim (aparece inteiro,
+  como no After Effects)
+- `cornerRadius` (px, `rounded-rect`), `curve` (px de flecha da curva
+  no meio, `underline`; 0 = reto)
+- `arrowHead`, `arrowHeadSize` (px) — ponta de seta na borda dianteira
+  do trecho visível, só formas abertas (`line`/`underline`/`arrow`)
+- `roundCap` (ponta do traço arredondada, default `true`)
+- `direction`: `forward` (esquerda→direita; formas fechadas em sentido
+  horário a partir do topo) ou `reverse` (da outra ponta)
+- `trimStart`/`trimEnd` (0–1): trecho visível do comprimento do caminho
+- `trimFromStart`/`trimFromEnd` (0–1), `trimDelayMs`, `trimDurationMs`,
+  `trimEasing`: com `trimDurationMs > 0`, o trim anima de *from* até
+  `trimStart`/`trimEnd` ao longo da duração (após o atraso), tempos
+  **relativos ao `startMs`** do elemento. O padrão from 0/0 → 0/1 é o
+  desenho clássico 0→100%. `trimDurationMs: 0` = trim estático.
+  `trimEasing`: `linear|easeIn|easeOut|easeInOut|easeOutExpo|easeOutBack`
+  (as curvas dos keyframes). Não há wrap: `trimStart <= trimEnd` sempre.
+
+Exemplos aplicados ao Take (sublinhado verde desenhando sob
+TAKE A PICTURE, círculo trim ao redor do ícone, seta apontando para ele
+— ajuste tempos/posições à cena): arquivo pronto em
+[`docs/examples/ai-edit-take-trim-paths.json`](examples/ai-edit-take-trim-paths.json).
+
+```json
+{ "op": "add_element", "id": "sublinhado-take", "kind": "shape", "shape": "underline", "startMs": 8100, "durationMs": 3000, "x": 50, "y": 78, "width": 760, "height": 64, "entrance": "none", "vector": { "strokeColor": "#65a30d", "strokeWidth": 12, "curve": 16, "trimDurationMs": 700, "trimEasing": "easeOut" } }
+{ "op": "add_element", "id": "circulo-icone", "kind": "shape", "shape": "circle", "startMs": 8400, "durationMs": 2700, "x": 50, "y": 42, "width": 340, "height": 340, "entrance": "none", "vector": { "strokeColor": "#ffd23f", "strokeWidth": 10, "trimDurationMs": 900, "trimEasing": "easeInOut" } }
+{ "op": "add_element", "id": "seta-icone", "kind": "shape", "shape": "line", "startMs": 8700, "durationMs": 2400, "x": 74, "y": 42, "width": 340, "height": 120, "entrance": "none", "vector": { "strokeColor": "#ffffff", "strokeWidth": 10, "arrowHead": true, "arrowHeadSize": 48, "direction": "reverse", "trimDurationMs": 500, "trimEasing": "easeOut" } }
+```
+
+Preview (SVG com dash de trim) e exportação FFmpeg (máscara `geq` com
+distância ao caminho + janela de trim em função do tempo) usam a mesma
+geometria; glow, efeitos, entrada e keyframes compõem por cima como nos
+outros elementos. Divergências pequenas e documentadas: na elipse o
+export parametriza o trim pelo ângulo (exato no círculo), no sublinhado
+mede o arco proporcional a X, e a ponta arredondada do export segue a
+curvatura do caminho. No export, o desenho animado custa `geq` por
+pixel só durante `trimDelayMs + trimDurationMs` — mantenha a caixa
+justa ao redor do desenho (nada de caixa gigante para um traço fino).
+
+### Fundo animado (`kind: "background"`)
+
+Um elemento `kind: "background"` é uma camada de fundo animado em tela
+cheia por padrão (1080×1920, vídeo inteiro): **partículas** subindo,
+**gradiente vivo** girando devagar ou **grade em movimento**. É uma
+camada como as outras — a **ordem na lista de elementos manda no
+z-order**: mande o fundo **primeiro** (antes dos títulos/formas que
+ficam por cima). Textos, imagens e clipes vivem abaixo da pilha de
+elementos, então um gradiente opaco cobre camadas de texto: para
+"gradiente escuro atrás do TAKE", crie o TAKE como elemento `title`
+depois do fundo, ou use `gradientOpacity` parcial. Partículas e grade
+têm base transparente por padrão (`baseOpacity: 0`), então funcionam
+sobre o quadro branco sem esconder nada. No editor, o botão **Fundo
+animado** cria um já primeiro na lista e a seção **Fundo animado** das
+propriedades edita a variante/parâmetros.
+
+O campo `background` é um objeto parcial que **mescla** com o atual
+(update) e completa com os padrões (add); `background: null` reseta
+para a spec padrão. Campos (todos opcionais):
+
+- `variant`: `particles|gradient|grid`
+- `baseColor` (`#rrggbb`), `baseOpacity` (0–1) — cor sólida atrás do
+  efeito; 0 = transparente (mostra o clipe/quadro atrás)
+- Partículas: `particleCount` (0–300 no preview; **o export usa no
+  máximo 120** — custo do FFmpeg), `particleSize` (raio em px, 1–40),
+  `particleColor`, `particleOpacity` (0–1), `particleSpeed` (subida
+  em px/s, 0–400), `particleSpread` (dispersão 0–1: variação de
+  tamanho/velocidade/opacidade/deriva lateral), `seed` (inteiro;
+  mesma semente = mesmas partículas no preview e no MP4 — tudo é
+  função determinística do tempo, scrub bate com o export)
+- Gradiente: `gradientColors` (2–3 cores `#rrggbb`, paradas
+  igualmente espaçadas), `gradientAngle` (graus no padrão CSS:
+  0 = cima, 90 = direita), `gradientSpeed` (giro do ângulo em
+  graus/s, pode ser negativo; lento = 2–6), `gradientOpacity` (0–1)
+- Grade: `gridSpacing` (px entre linhas, 24–400), `gridColor`,
+  `gridOpacity` (0–1), `gridThickness` (px, 1–12), `gridSpeed`
+  (px/s), `gridDirection` (graus de tela: 0 = direita, 90 = baixo,
+  270 = cima)
+
+Exemplo aplicado ao Take (partículas verde-limão suaves subindo sobre
+o quadro branco, o vídeo inteiro — ajuste `durationMs` ao projeto):
+arquivo pronto em
+[`docs/examples/ai-edit-take-background.json`](examples/ai-edit-take-background.json).
+Alternativa de cena escura: troque a variante por gradiente atrás de
+um título.
+
+```json
+{ "op": "add_element", "id": "fundo-take", "kind": "background", "startMs": 0, "durationMs": 39000, "entrance": "fade", "entranceDurationMs": 800, "background": { "variant": "particles", "particleCount": 45, "particleSize": 7, "particleColor": "#84cc16", "particleOpacity": 0.35, "particleSpeed": 55, "particleSpread": 0.7, "seed": 7, "baseOpacity": 0 } }
+{ "op": "update_element", "id": "fundo-take", "patch": { "background": { "variant": "gradient", "gradientColors": ["#0b1026", "#3b0764", "#0f766e"], "gradientAngle": 135, "gradientSpeed": 4, "gradientOpacity": 1, "baseOpacity": 0 } } }
+{ "op": "add_element", "id": "titulo-take", "kind": "title", "text": "TAKE", "startMs": 0, "durationMs": 3000, "x": 50, "y": 30, "fontSize": 120, "color": "#ffffff", "entrance": "pop" }
+```
+
+Preview (canvas função do playhead) e exportação FFmpeg usam as
+mesmas fórmulas (partículas: um overlay por disco com posição em
+função do tempo; grade: tile deslizando; gradiente: luminância em
+1/4 de resolução + lutrgb). Entrada, keyframes, efeitos, expressões e
+pai compõem como nos outros elementos; glow não se aplica ao fundo.
+Custo no export medido em 1080×1920/30 fps: perto de tempo real
+(~0,7 s por segundo de vídeo com 60 partículas, ~0,8 s/s grade,
+~1,3 s/s gradiente); partículas custam proporcional à quantidade
+(teto de 120 no export).
 
 ### `remove_element` / `clear_elements`
 
@@ -185,10 +313,384 @@ Exemplo pronto (tirar o título padrão "Aprenda inglês de verdade"):
 `clear_elements` remove todos os elementos animados (textos, legendas e
 clipes ficam).
 
+
+### `set_keyframes` / `clear_keyframes`
+
+Keyframes animam uma camada de texto ou elemento ao longo do tempo, por
+cima do preset/entrada (escala e opacidade multiplicam, deslocamento soma).
+`id` é o do texto **ou** do elemento; `property` é
+`x|y|scale|rotation|opacity` e `keyframes` substitui a track inteira
+daquela propriedade (as outras ficam).
+
+```json
+{ "op": "set_keyframes", "id": "m01", "property": "scale", "keyframes": [
+  { "timeMs": 0,   "value": 0.8,  "easing": "easeOutBack" },
+  { "timeMs": 350, "value": 1.05, "easing": "easeOut" },
+  { "timeMs": 600, "value": 1,    "easing": "linear" }
+] }
+{ "op": "clear_keyframes", "id": "m01", "property": "scale" }
+{ "op": "clear_keyframes", "id": "m01" }
+```
+
+- `timeMs` é **relativo ao início da camada** (mover a camada move os
+  keyframes junto). Antes do primeiro/depois do último, o valor segura.
+- `easing` é a curva do trecho que **sai** daquele keyframe até o próximo:
+  `linear|easeIn|easeOut|easeInOut|easeOutExpo|easeOutBack` (overshoot;
+  ausente = `easeOut`).
+- Valores: `x`/`y` = posição absoluta em % do canvas (substituem o x/y da
+  camada); `scale` = multiplicador (1 = normal); `rotation` = graus
+  (positivo = horário); `opacity` = multiplicador 0–1. Valores fora da
+  faixa são clampados; estrutura inválida (propriedade/easing
+  desconhecidos, tempo negativo, track vazia) vira erro no painel e nada
+  aplica. A barra de progresso não aceita keyframes.
+- `clear_keyframes` sem `property` limpa todas as tracks da camada.
+- Preview e exportação MP4 usam as mesmas curvas; no editor, a seção
+  **Keyframes** das propriedades grava/lista/remove keyframes no playhead.
+
+Exemplo aplicado ao Take (TAKE gigante com overshoot + expressão subindo):
+[`docs/examples/ai-edit-take-keyframes.json`](examples/ai-edit-take-keyframes.json).
+
+```json
+{ "op": "set_keyframes", "id": "s0a", "property": "y", "keyframes": [
+  { "timeMs": 0,   "value": 78, "easing": "easeOutExpo" },
+  { "timeMs": 500, "value": 68, "easing": "linear" }
+] }
+```
+
+### `set_effects` / `add_effect` / `clear_effects`
+
+Efeitos empilháveis estilo After Effects, numa lista **ordenada** por
+camada (a ordem é a de aplicação). `id` é o do texto, elemento, clipe de
+imagem/vídeo **ou** imagem sobreposta (veja `texts`/`elements`/`clips`/
+`overlays` no `ai-edit-state.json`). `set_effects` substitui a pilha
+inteira, `add_effect` empilha um no fim, `clear_effects` limpa.
+
+```json
+{ "op": "set_effects", "id": "m01", "effects": [
+  { "type": "glow", "color": "#65d6c0", "radius": 42, "intensity": 0.95 },
+  { "type": "stroke", "width": 6, "color": "#06281f" }
+] }
+{ "op": "add_effect", "id": "s0a", "effect": { "type": "shadow", "dx": 0, "dy": 8, "blur": 20, "color": "#000000", "opacity": 0.5 } }
+{ "op": "clear_effects", "id": "m01" }
+```
+
+Tipos e parâmetros (px = px do canvas 1080×1920; parâmetro ausente assume
+o default, valor fora da faixa é clampado; no máximo 12 por camada):
+
+- `blur` — `radius` (0–120)
+- `glow` — `color` (`#rrggbb`), `radius` (0–120), `intensity` (0–1)
+- `shadow` — `dx`/`dy` (−400–400), `blur` (0–120), `color`, `opacity` (0–1)
+- `stroke` — contorno de texto: `width` (0–40), `color`. **Só** camada de
+  texto ou elemento título; se a pilha tiver vários, vale o último ligado
+  (preview/export só têm um contorno).
+- `mask-rect` / `mask-ellipse` — máscara retangular ou circular/elíptica:
+  `x`/`y`/`w`/`h` em **% da caixa da camada** (clipe = canvas inteiro;
+  imagem/elemento = largura×altura; texto = caixa do conteúdo) e
+  `feather` (0–200 px, suavização centrada na borda).
+- Todo efeito aceita `enabled: false` (fica na pilha, desligado).
+
+Legendas, barra de progresso e clipe de áudio não aceitam efeitos (erro
+no painel, nada aplica — idem tipo/parâmetro inválido). O glow legado do
+elemento (`glowEnabled` etc.) continua existindo e é aplicado **antes**
+da pilha. No editor, a seção **Efeitos** das propriedades adiciona,
+liga/desliga, reordena (↑/↓), ajusta e remove.
+
+Preview × export: blur/glow/sombra casam por sigma (`gblur`), máscara
+recorta o alfa nos dois; divergências inevitáveis: a queda do halo não é
+idêntica pixel a pixel; o contorno do preview centra no glifo e o do
+export desenha para fora; a caixa do texto é medida no preview e
+estimada no export (máscara em texto pode deslocar alguns px); o ícone
+Lucide ancorado recebe efeitos no preview, não no export.
+
+Exemplo aplicado ao Take (glow verde + contorno no TAKE gigante, sombra
+suave na expressão, máscara circular com sombra numa imagem — troque o
+id da imagem pelo de `overlays` no estado):
+[`docs/examples/ai-edit-take-effects.json`](examples/ai-edit-take-effects.json).
+
+```json
+{ "op": "set_effects", "id": "TROCAR_PELO_ID_DA_IMAGEM", "effects": [
+  { "type": "mask-ellipse", "x": 5, "y": 5, "w": 90, "h": 90, "feather": 24 },
+  { "type": "shadow", "dx": 0, "dy": 12, "blur": 28, "color": "#000000", "opacity": 0.45 }
+] }
+```
+
+### `set_color_grade` / `clear_color_grade`
+
+Color grading de **clipe de vídeo/imagem ou imagem sobreposta** (`id` de
+`clips`/`overlays` no `ai-edit-state.json`; texto, elemento, legenda e
+clipe de áudio não aceitam). `set_color_grade` aceita `preset`, `grade`
+(objeto de ajustes) ou os dois (o preset é a base, o `grade` ajusta por
+cima). O patch é **parcial**: campo ausente mantém o valor atual, exceto
+com `preset`, que substitui os parâmetros (mantendo a LUT). Ajuste
+manual apaga o marcador de preset. `clear_color_grade` remove tudo.
+
+```json
+{ "op": "set_color_grade", "id": "clip-fundo", "preset": "quente" }
+{ "op": "set_color_grade", "id": "clip-fundo", "grade": { "contrast": 12, "saturation": 10, "vignette": 18 } }
+{ "op": "set_color_grade", "id": "img1", "grade": { "lutPath": "C:/LUTs/cinema.cube", "lutIntensity": 70 } }
+{ "op": "clear_color_grade", "id": "clip-fundo" }
+```
+
+Presets: `vivido` (Vívido), `cinema` (Cinema), `quente` (Quente),
+`frio` (Frio), `preto-e-branco` (Preto e branco; apelidos `pb`/`bw`) e
+`vintage` (Vintage). Parâmetros do `grade` (valor fora da faixa é
+clampado; campo desconhecido ou não numérico é erro e nada aplica):
+
+- `brightness` (brilho), `contrast` (contraste), `saturation`
+  (saturação; −100 = preto e branco) e `temperature` (temperatura;
+  positivo esquenta, negativo esfria): pontos de −100 a 100, 0 neutro.
+- `hue` (matiz): graus, −180 a 180.
+- `gamma` (gama): 0.2 a 3, 1 neutro; maior clareia os meios-tons.
+- `vignette` (vinheta): 0 a 100.
+- `enabled`: `false` desliga mantendo os parâmetros.
+- `lutPath`: caminho absoluto de uma **LUT 3D `.cube`** importada pelo
+  usuário (`null` remove); `lutIntensity`: 0 a 100. No export o arquivo
+  é lido, reamostrado para um Hald CLUT 512×512 e aplicado com
+  `haldclut` antes dos demais ajustes (intensidade < 100 mistura com o
+  original). Se o arquivo sumiu ou é inválido (ex.: LUT 1D), a
+  exportação para com erro claro. **O preview não mostra a LUT** — só os
+  demais ajustes; a seção **Cor (color grading)** das propriedades do
+  clipe/imagem avisa, e é onde ficam os presets, sliders, importar/
+  remover LUT e o reset.
+
+Ordem de aplicação: LUT → temperatura → brilho/contraste/gama/saturação
+→ matiz → vinheta, tudo **antes** da pilha de efeitos (blur/glow/sombra/
+máscara agem sobre a imagem já corrigida).
+
+Preview × export: contraste/saturação usam o mesmo fator nos dois;
+brilho casa no cinza médio (CSS multiplicativo × `eq` aditivo) e diverge
+nos extremos; gama é exata no export e aproximada por `brightness()` no
+preview; temperatura usa `colortemperature` no export e `sepia()` (quente)
+ou véu azul soft-light (frio) no preview; matiz gira em espaços de cor
+diferentes (`hue-rotate` × `hue`); vinheta é gradiente radial no preview
+e filtro `vignette` no export, com cantos aproximadamente iguais; a LUT
+só aparece no export.
+
+Exemplo aplicado ao Take (fundo quadro com preset quente e leve
+contraste/saturação por cima — troque o id pelo do clipe de fundo em
+`clips` no estado):
+[`docs/examples/ai-edit-take-color-grade.json`](examples/ai-edit-take-color-grade.json).
+
+### Null objects + parenting (`set_parent`)
+
+Um **objeto nulo** (`add_element` com `kind: "null"`) é uma camada
+invisível de controle, estilo After Effects: aparece só como marcador
+(cruz + nome) no preview do editor, **nunca no vídeo exportado**. Ele tem
+transform próprio — `x`/`y` (% do canvas, a âncora), `scale` (1 = neutra),
+`rotation` (graus), `opacity` (0–1) — e aceita keyframes nas cinco
+propriedades (`set_keyframes` com o id dele), como qualquer elemento.
+
+`set_parent` vincula uma camada a um nulo; `parentId: null` desvincula:
+
+```json
+{ "op": "add_element", "id": "cam", "kind": "null", "text": "Câmera", "startMs": 0, "durationMs": 5000, "x": 50, "y": 50 }
+{ "op": "set_parent", "id": "titulo-take", "parentId": "cam" }
+{ "op": "set_parent", "id": "titulo-take", "parentId": null }
+```
+
+- `id` é o do **texto, elemento ou imagem sobreposta** (veja
+  `texts`/`elements`/`overlays` no estado). Um nulo pode ter outro nulo
+  como pai (cadeia). Legendas e barra de progresso não aceitam pai.
+- O pai **só pode ser um objeto nulo** (não outra camada qualquer):
+  pai inexistente/não-nulo, a própria camada ou vínculo que cria ciclo
+  viram erro no painel e nada aplica.
+- Semântica: o `x`/`y` (e keyframes de x/y) do filho continuam sendo a
+  posição de design no canvas; o pai compõe por cima ao redor da âncora
+  dele — mover o nulo (keyframe de x/y) desloca os filhos junto, escala e
+  opacidade do pai **multiplicam** as do filho, rotação **soma**. Com o
+  nulo parado (escala 1, rotação 0, sem keyframe de posição) vincular não
+  faz o filho pular. Keyframes de qualquer ancestral animam todos os
+  descendentes; o transform vale durante toda a janela do filho, mesmo
+  fora da janela do nulo ou com o nulo oculto (`visible: false` só esconde
+  o marcador). Remover o nulo desvincula os filhos.
+- No editor: botão **Objeto nulo** no painel de elementos, seção **Pai
+  (objeto nulo)** nas propriedades de texto/elemento/imagem (com
+  desvincular) e transform + keyframes nas propriedades do nulo.
+- Preview e exportação MP4 compõem o mesmo transform final (posição,
+  escala, rotação e opacidade) por camada.
+
+**Truque de parallax / câmera falsa:** dois nulos em "profundidades"
+diferentes — fundo/imagem vinculados ao nulo de trás, textos ao da
+frente — e keyframes de x/y nos dois na mesma direção com amplitudes
+diferentes (fundo anda pouco, frente anda mais). Cada grupo segue o seu
+nulo e a cena ganha profundidade sem mover camada por camada. Um único
+nulo "câmera" com todos os filhos faz o pan/zoom conjunto da cena.
+
+Exemplo aplicado ao Take (câmera com pan + leve zoom movendo título e
+expressão juntos, fundo em parallax mais lento — troque os ids pelos do
+estado): arquivo pronto em
+[`docs/examples/ai-edit-take-parenting.json`](examples/ai-edit-take-parenting.json).
+
+```json
+{ "op": "add_element", "id": "cam-fundo", "kind": "null", "text": "Câmera fundo", "startMs": 0, "durationMs": 11000, "x": 50, "y": 50 }
+{ "op": "add_element", "id": "cam-frente", "kind": "null", "text": "Câmera frente", "startMs": 0, "durationMs": 11000, "x": 50, "y": 50 }
+{ "op": "set_keyframes", "id": "cam-fundo", "property": "x", "keyframes": [
+  { "timeMs": 0, "value": 50, "easing": "easeInOut" },
+  { "timeMs": 4000, "value": 47, "easing": "linear" }
+] }
+{ "op": "set_keyframes", "id": "cam-frente", "property": "x", "keyframes": [
+  { "timeMs": 0, "value": 50, "easing": "easeInOut" },
+  { "timeMs": 4000, "value": 42, "easing": "linear" }
+] }
+{ "op": "set_keyframes", "id": "cam-frente", "property": "scale", "keyframes": [
+  { "timeMs": 0, "value": 1, "easing": "easeOut" },
+  { "timeMs": 4000, "value": 1.08, "easing": "linear" }
+] }
+{ "op": "set_parent", "id": "TROCAR_PELO_ID_DA_IMAGEM_DE_FUNDO", "parentId": "cam-fundo" }
+{ "op": "set_parent", "id": "titulo-take", "parentId": "cam-frente" }
+```
+
+### Pré-composições (`define_precomp` / `add_precomp_instance` / `remove_precomp_instance`)
+
+Uma **pré-composição** agrupa camadas (textos, elementos — inclusive
+objetos nulos, com parenting interno — e imagens sobrepostas) numa
+definição reutilizável com nome, estilo After Effects. Cada **instância**
+coloca a definição na timeline com `startMs` e transform próprios
+(`x`/`y` em % do canvas, `scale`, `rotation` em graus, `opacity` 0–1,
+`visible`, keyframes da instância). A mesma definição pode ser
+instanciada várias vezes; **editar a definição reflete em todas as
+instâncias**, porque preview e exportação renderizam pela expansão
+(flatten) das instâncias em camadas comuns — nenhum caminho de render
+novo. Legendas e barra de progresso não entram.
+
+`define_precomp` cria a definição — ou **substitui** a de mesmo `id`
+(é assim que a IA edita a definição). `layers` aceita, misturável:
+
+- **id de camada existente** (`"fundo"` ou `{ "id": "fundo" }`): a camada
+  é **copiada** para a definição (a original continua na timeline;
+  remova-a explicitamente se quiser o comportamento "precompose" do
+  After Effects). Tempos das copiadas são rebased: o menor `startMs`
+  entre elas vira 0. Pai (nulo) só é preservado se o nulo também entrar
+  na definição.
+- **camada inline** com `type`: `"text"` (mesmos campos de `add_text`),
+  `"element"` (mesmos de `add_element`, inclusive `vector`), `"image"`
+  (`assetId` de um asset da biblioteca + `x`/`y`/`width`/`height`) ou
+  `"precomp"` (instância aninhada de outra definição: `precompId` +
+  transform). Tempos inline são **relativos ao início da
+  pré-composição**. Inline aceita `keyframes`, `effects` e `parentId`
+  (apontando para um nulo da própria definição). Sem `type`, o tipo é
+  inferido (`kind` → elemento, `assetId` → imagem, `precompId` →
+  aninhada, `text` → texto). Sem `id`, a camada ganha `camada-N`.
+
+Uma definição pode conter instâncias de outras (aninhamento), mas
+**nunca de si mesma**, direta ou indiretamente — ciclo vira erro e nada
+aplica. A duração da definição é derivada (maior fim relativo das
+camadas).
+
+```json
+{ "op": "define_precomp", "id": "card-expressao", "name": "Card de expressão", "layers": [
+  { "type": "element", "id": "fundo", "kind": "shape", "shape": "rounded-rect", "startMs": 0, "durationMs": 3000, "x": 50, "y": 62, "width": 860, "height": 420, "color": "#111827", "opacity": 0.92, "entrance": "pop" },
+  { "type": "text", "id": "expressao", "text": "TAKE A *PICTURE*", "startMs": 200, "durationMs": 2600, "x": 50, "y": 60, "fontSize": 84, "preset": "words" }
+] }
+{ "op": "add_precomp_instance", "id": "take-picture", "precompId": "card-expressao", "startMs": 1000 }
+{ "op": "add_precomp_instance", "id": "take-break", "precompId": "card-expressao", "startMs": 5000, "textOverrides": { "expressao": "TAKE A *BREAK*" } }
+{ "op": "remove_precomp_instance", "id": "take-break" }
+```
+
+- `add_precomp_instance` com `id` existente vira **update** dos campos
+  enviados (reposicionar, trocar `textOverrides` etc.). `precompId`
+  inexistente vira erro.
+- **`textOverrides`**: `{ idDaCamada: "novo texto" }` troca o texto de
+  camadas diretas da definição (texto ou título/faixa) só naquela
+  instância — é o template de verdade: mesmo card, expressões
+  diferentes. `null` limpa os overrides.
+- **Transform da instância**: `x: 50, y: 50, scale: 1, rotation: 0` é
+  identidade (camadas onde foram desenhadas). Mover `x`/`y` desloca o
+  conjunto; `scale`/`rotation` ampliam/giram ao redor da âncora
+  (`x`/`y`); escala e opacidade **multiplicam** as das camadas
+  (preset/entrada e keyframes internos inclusos), rotação **soma** — a
+  instância é um pai virtual (ver parenting). Keyframes da instância:
+  no `add_precomp_instance` via `"keyframes": { "scale": [ ... ] }`
+  (tempos relativos ao `startMs` da instância) ou depois com
+  `set_keyframes`/`clear_keyframes` usando o **id da instância**.
+  Keyframes de `x`/`y` são posições absolutas da âncora (substituem
+  `x`/`y`); os de `scale`/`opacity` multiplicam a base e os de
+  `rotation` somam.
+- Na expansão, cada camada vira uma camada comum com id derivado
+  `<instância>::<camada>` e tempos deslocados — preview, exportação
+  MP4, efeitos, trim paths e parenting interno funcionam como sempre.
+- No editor (painel **Texto → Pré-composições**): marcar camadas e
+  **Criar pré-composição da seleção** (as originais saem da timeline e
+  voltam como instância no mesmo lugar; Ctrl+Z desfaz), lista de
+  definições com **Adicionar instância** no cursor, lista de instâncias
+  com visibilidade/exclusão, ajuste numérico do transform da instância
+  selecionada e faixa **PRÉ-COMP.** na timeline. Editar as camadas da
+  definição e keyframes/overrides da instância é via ops da IA
+  (mínimo viável documentado).
+
+Exemplo aplicado ao Take (card de expressão instanciado 3× com textos
+diferentes): arquivo pronto em
+[`docs/examples/ai-edit-take-precomp.json`](examples/ai-edit-take-precomp.json).
+
+### `set_expressions` / `clear_expressions`
+
+Expressões em linguagem simples (sem código arbitrário), numa lista
+**ordenada** por camada — a ordem é a de aplicação. `id` é o do texto,
+elemento (inclusive objeto nulo) ou instância de pré-composição;
+`set_expressions` substitui a lista inteira, `clear_expressions` limpa.
+Legendas e barra de progresso não aceitam. No editor, a seção
+**Expressões** das propriedades adiciona/edita/liga-desliga/remove.
+
+Ordem de composição (preview e MP4 idênticos): base da camada →
+keyframes → **expressões** → preset/entrada (escala/opacidade
+multiplicam, slide soma) → pai. Tempos relativos ao início da camada.
+Propriedades e unidades são as dos keyframes (`x`/`y` em % do canvas,
+`scale`/`opacity` multiplicadores, `rotation` em graus):
+
+- `wiggle { freqHz, amplitude, seed? }` — tremor suave determinístico
+  somado ao valor: `base + amplitude * ruído(t)`, ruído em [-1, 1]
+  (soma de senos com fases da `seed`; mesma seed = mesmo tremor no
+  preview e no export). Amplitude na unidade da propriedade
+  (`y: 0.8` = ±0,8% do canvas; `scale: 0.04` = ±4%).
+- `loop { periodMs, from, to, easing?, pingpong? }` — oscila entre
+  `from` e `to` (**valores absolutos**: substitui o valor dos keyframes
+  naquela propriedade). Com `pingpong` (default), o período é
+  ida+volta; sem, sobe e volta de uma vez. `easing` é curva de keyframe
+  (default `easeInOut`).
+- `pulse-audio { audioClipId | assetName, amount, smoothing? }` — segue
+  a amplitude de um clipe de áudio/vídeo da timeline. O envelope (RMS a
+  cada 50 ms, normalizado 0–1) é calculado no frontend a partir do
+  arquivo (WebAudio) e viaja amostrado no payload de export, virando
+  expressão FFmpeg linear por trechos — preview e MP4 pulsam igual.
+  Em `scale`/`opacity`: `base * (1 + amount * envelope)`; em
+  `x`/`y`/`rotation`: `base + amount * envelope`. `smoothing` 0–1
+  suaviza o envelope. Prefira `audioClipId` (id do clipe no
+  `ai-edit-state.json`); `assetName` vale o primeiro clipe daquele
+  arquivo. Clipe mudo/removido ou arquivo que o WebView não decodifica
+  = pulso 0 (a camada fica no valor base, sem erro).
+- `drift { vx, vy }` — velocidade constante em % do canvas por
+  segundo, só em `x` (usa `vx`) ou `y` (usa `vy`); diagonal = uma
+  expressão em cada propriedade.
+
+```json
+{ "op": "set_expressions", "id": "m01", "expressions": [
+  { "property": "y", "type": "wiggle", "enabled": true, "freqHz": 1.6, "amplitude": 0.8, "seed": 42 }
+] }
+{ "op": "clear_expressions", "id": "m01" }
+```
+
+Exemplo aplicado ao Take (TAKE com wiggle leve, ícone pulsando com a
+narração e sublinhado em loop — ajuste o `assetName` para o arquivo de
+narração do projeto):
+[`docs/examples/ai-edit-take-expressions.json`](examples/ai-edit-take-expressions.json).
+
 ## Estado publicado (`ai-edit-state.json`)
 
-Atualizado (debounce de 600 ms) sempre que textos/clipes/elementos/playhead
-mudam, só com o modo ligado:
+Atualizado (debounce de 600 ms) sempre que textos/clipes/elementos/
+imagens/pré-composições/playhead mudam, só com o modo ligado. As
+definições vêm em `precomps` (`id`, `name`, `durationMs`, `layers` com
+tipo/id/texto/tempos relativos) e as instâncias em `precompInstances`
+(`id`, `precompId`, `startMs`, transform, `keyframes`, `expressions`, `textOverrides`). Cada texto/clipe/elemento/
+imagem traz `effects` (a pilha normalizada) quando tem efeitos; clipes
+e imagens trazem `colorGrade` (o grade normalizado, com preset/LUT)
+quando têm ajuste de cor; textos,
+elementos e instâncias trazem `expressions` (a lista normalizada) quando
+têm expressões; elemento
+`shape` traz `shape` e, quando vetorial, o `vector` normalizado; elemento
+`background` traz o `background` normalizado. Textos,
+elementos e imagens trazem `parentId` (id do objeto nulo pai ou `null`);
+objetos nulos aparecem em `elements` com `kind: "null"` e o transform base
+(`scale`/`rotation`/`opacity`):
 
 ```json
 {
@@ -196,11 +698,12 @@ mudam, só com o modo ligado:
   "projectId": "…",
   "updatedAt": "2026-12-20T20:13:00.000Z",
   "playheadMs": 0,
-  "texts": [{ "id": "b03", "text": "TAKE A *PICTURE*", "startMs": 8100, "endMs": 9700, "x": 50, "y": 72, "fontSize": 84, "color": "#ffffff", "accent": "#B8F34A", "preset": "pop", "visible": true }],
+  "texts": [{ "id": "b03", "text": "TAKE A *PICTURE*", "startMs": 8100, "endMs": 9700, "x": 50, "y": 72, "fontSize": 84, "color": "#ffffff", "accent": "#B8F34A", "preset": "pop", "visible": true, "keyframes": { "scale": [{ "timeMs": 0, "value": 0.8, "easing": "easeOutBack" }] } }],
   "captionsCount": 0,
   "clips": [{ "id": "…", "assetId": "…", "assetName": "cena-01-camera.jpg", "kind": "image", "timelineStartMs": 0, "sourceStartMs": 0, "sourceEndMs": 9800, "durationMs": 9800, "timelineEndMs": 9800 }],
   "assets": [{ "id": "…", "name": "cena-01-camera.jpg", "kind": "image", "durationMs": null }],
-  "elements": [{ "id": "…", "kind": "title", "text": "Aprenda *inglês* de verdade", "startMs": 800, "endMs": 3800, "x": 50, "y": 30, "visible": true }]
+  "elements": [{ "id": "cam", "kind": "null", "text": "Câmera", "startMs": 0, "endMs": 5000, "x": 50, "y": 50, "visible": true, "parentId": null, "scale": 1, "rotation": 0, "opacity": 1, "keyframes": { "x": [{ "timeMs": 0, "value": 50, "easing": "easeInOut" }, { "timeMs": 2000, "value": 42, "easing": "linear" }] } }, { "id": "…", "kind": "title", "text": "Aprenda *inglês* de verdade", "startMs": 800, "endMs": 3800, "x": 50, "y": 30, "visible": true, "parentId": "cam", "keyframes": { "y": [{ "timeMs": 0, "value": 36, "easing": "easeOutExpo" }, { "timeMs": 500, "value": 30, "easing": "linear" }] } }],
+  "overlays": [{ "id": "…", "assetName": "cena-01-camera.jpg", "startMs": 0, "endMs": 3000, "x": 50, "y": 50, "width": 480, "height": 480, "visible": true, "parentId": null, "effects": [{ "type": "mask-ellipse", "enabled": true, "x": 5, "y": 5, "w": 90, "h": 90, "feather": 24 }] }]
 }
 ```
 
@@ -212,10 +715,74 @@ mudam, só com o modo ligado:
   `ai-edit:ops`. `projectId` validado como UUID (sem path traversal), como
   nos demais comandos de projeto.
 - Frontend: `features/ai-edit/ops.ts` (parser/aplicador puro, textos +
-  clipes + elementos) + painel/toggle em `EditorWorkspace.tsx`. Aplicar usa
+  clipes + elementos + keyframes + efeitos) + painel/toggle em
+  `EditorWorkspace.tsx`.
+  Keyframes: modelo/interpolação puros em
+  `features/motion-graphics/keyframes.ts`, UI em `KeyframeProperties.tsx`,
+  exportação espelhada em `ttk/commands/export/keyframes.rs`.
+  Efeitos: modelo/conversões CSS+FFmpeg puros em
+  `features/motion-graphics/effects.ts`, UI em `EffectProperties.tsx`,
+  exportação espelhada em `ttk/commands/export/effects.rs`.
+  Color grading: modelo/presets/conversões CSS+FFmpeg puros em
+  `features/motion-graphics/color-grade.ts`, UI em
+  `ColorGradeProperties.tsx`, exportação espelhada em
+  `ttk/commands/export/color_grade.rs` (parser `.cube` → Hald CLUT
+  512×512 → `haldclut`; LUT só no export).
+  Shape layers/trim paths: geometria/trim puros em
+  `features/motion-graphics/shapes.ts`, UI na seção "Traço e trim paths"
+  de `ElementProperties.tsx`, exportação espelhada em
+  `ttk/commands/export/shapes.rs`.
+  Null objects/parenting: modelo puro em
+  `features/motion-graphics/parenting.ts` (`resolveTransform` reusado no
+  preview), UI em `ParentProperties.tsx` + marcador em
+  `ElementPreview.tsx`, exportação espelhada em
+  `ttk/commands/export/parenting.rs` (a cadeia de nulos viaja no payload
+  de cada filho; o nulo em si não renderiza).
+  Expressões: modelo/amostragem puros em
+  `features/motion-graphics/expressions.ts` (wiggle/loop/pulse-audio/
+  drift, envelope amostrado), envelope de áudio em
+  `features/motion-graphics/audio-envelope.ts` (WebAudio decode + RMS
+  50 ms), UI em `ExpressionProperties.tsx`, exportação espelhada em
+  `ttk/commands/export/expressions.rs` (fórmula fechada no FFmpeg;
+  pulse-audio interpola o envelope que viaja no payload).
+  Pré-composições: modelo/expansão puros em
+  `features/motion-graphics/precomp.ts` (instância = pai virtual
+  invisível sobre o parenting; ids derivados `<instância>::<camada>`,
+  tempos deslocados, ciclo rejeitado), persistidas nos campos
+  `precomps`/`precompInstances` da timeline, expandidas no preview
+  (`EditorWorkspace.tsx`) e no payload de export
+  (`features/export/payload.ts`) — o Rust não muda. UI mínima no painel
+  Texto + faixa PRÉ-COMP. na timeline. Aplicar usa
   os setters existentes (`setMotion`/`setClips`/`setMotionElements`), então
   o autosave persiste
   normalmente; o playhead não se move e o último elemento tocado fica
   selecionado. `add_media` com `path` pré-importa via `import_media_files`
   e atualiza a biblioteca (`onAssetsImported`) antes de aplicar as ops.
 - Desligado = nenhum watcher rodando.
+
+## Animador de texto por palavra/letra
+
+Presets de texto `words` (palavra por palavra: sobe + fade + leve escala),
+`letters` (letra por letra: pop com overshoot) e `words-slide` (palavras
+deslizando da esquerda), estilo After Effects. Valem em `add_text`/`update`
+como qualquer preset; parâmetros opcionais por camada:
+
+- `staggerMs` — atraso entre unidades (default 90 palavras / 45 letras)
+- `unitDurationMs` — duração da entrada de cada unidade (default 450)
+- `textEasing` — `easeOutExpo` (default palavras) | `easeOutBack`
+  (default letras, overshoot) | `linear`
+- `risePx` — distância do deslocamento em px do canvas (default 42)
+- `exitFade` — `true` = fade out nos últimos 250 ms
+
+`*palavra*` continua sendo destaque (accent) unidade a unidade; ícone,
+espaços e quebras de linha são respeitados. Preview e exportação FFmpeg
+usam as mesmas curvas/tempos (`textAnimatorUnits` em
+`features/motion-graphics/model.ts`, espelhado em `export.rs`).
+
+Exemplo aplicado ao Take (expressões em `words`, TAKE gigante em
+`letters`): [`docs/examples/ai-edit-take-animator.json`](examples/ai-edit-take-animator.json).
+
+```json
+{ "op": "update", "id": "s0a", "preset": "words", "staggerMs": 110, "exitFade": true }
+{ "op": "update", "id": "m01", "preset": "letters", "staggerMs": 70, "unitDurationMs": 520 }
+```

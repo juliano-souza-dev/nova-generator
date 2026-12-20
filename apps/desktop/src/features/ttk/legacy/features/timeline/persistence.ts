@@ -4,6 +4,13 @@ import type { MotionGraphic } from "../motion-graphics/model";
 import type { ImageOverlay } from "../image-overlays/model";
 import type { MotionElement } from "../motion-graphics/elements";
 import { normalizeStoredMotionElements } from "../motion-graphics/elements";
+import { normalizeKeyframes } from "../motion-graphics/keyframes";
+import { normalizeEffects } from "../motion-graphics/effects";
+import { normalizeColorGrade } from "../motion-graphics/color-grade";
+import { normalizeExpressions } from "../motion-graphics/expressions";
+import { normalizeParentLinks } from "../motion-graphics/parenting";
+import { normalizeStoredPrecompInstances, normalizeStoredPrecomps } from "../motion-graphics/precomp";
+import type { PrecompDefinition, PrecompInstance } from "../motion-graphics/precomp";
 
 /**
  * Serialized TTK timeline state. This is the payload exchanged with the
@@ -30,6 +37,9 @@ export type TtkTimelinePayload = {
   imageOverlays: ImageOverlay[];
   /** Motion-graphics elements; absent in payloads saved before they existed. */
   motionElements: MotionElement[];
+  /** Pré-composições (precomp.ts); ausentes em payloads antigos. */
+  precomps: PrecompDefinition[];
+  precompInstances: PrecompInstance[];
   captionGlobalStyle: Record<string, unknown> | null;
   session: TtkTimelineSession | null;
 };
@@ -65,6 +75,8 @@ export function normalizeStoredClips(parsed: unknown): TimelineClip[] {
       cameraMotion: ["none", "zoom-in", "zoom-out", "pan-left", "pan-right", "pan-up", "pan-down"].includes(String(record.cameraMotion)) ? record.cameraMotion as TimelineClip["cameraMotion"] : "none",
       transitionMs: Number.isFinite(record.transitionMs) ? Math.max(0, Math.min(2000, Number(record.transitionMs))) : 500,
       transitionType: ["fade-black", "fade-white", "flash"].includes(String(record.transitionType)) ? record.transitionType as TimelineClip["transitionType"] : "fade-black",
+      effects: normalizeEffects(record.effects),
+      colorGrade: normalizeColorGrade(record.colorGrade),
     };
     restored.push(clip);
     if (!isNew) legacyCursor += clipDuration(clip);
@@ -111,18 +123,35 @@ export function normalizeStoredMotion(source: unknown): MotionGraphic[] {
       durationMs: endMs - startMs,
       x: Number.isFinite(item.x) ? item.x : 50,
       y: Number.isFinite(item.y) ? item.y : 50,
+      // Keyframes inválidos são descartados na leitura; legendas não têm.
+      keyframes: item.isCaption ? undefined : normalizeKeyframes(item.keyframes),
+      // Efeitos idem: normalize na leitura, legendas não têm.
+      effects: item.isCaption ? undefined : normalizeEffects(item.effects),
+      // Expressões idem (expressions.ts).
+      expressions: item.isCaption ? undefined : normalizeExpressions(item.expressions),
+      // Pai (nulo) só em texto; validade/ciclo conferidos com os elementos.
+      parentId: !item.isCaption && typeof item.parentId === "string" && item.parentId
+        ? item.parentId
+        : undefined,
     };
   });
 }
 
 export function normalizeStoredOverlays(parsed: unknown): ImageOverlay[] {
   if (!Array.isArray(parsed)) return [];
-  return parsed.filter((item): item is ImageOverlay =>
-    !!item && typeof item === "object"
-    && typeof (item as ImageOverlay).id === "string"
-    && typeof (item as ImageOverlay).assetId === "string"
-    && Number.isFinite((item as ImageOverlay).startMs)
-    && Number.isFinite((item as ImageOverlay).endMs));
+  return parsed
+    .filter((item): item is ImageOverlay =>
+      !!item && typeof item === "object"
+      && typeof (item as ImageOverlay).id === "string"
+      && typeof (item as ImageOverlay).assetId === "string"
+      && Number.isFinite((item as ImageOverlay).startMs)
+      && Number.isFinite((item as ImageOverlay).endMs))
+    .map(item => ({
+      ...item,
+      effects: normalizeEffects(item.effects),
+      colorGrade: normalizeColorGrade(item.colorGrade),
+      parentId: typeof item.parentId === "string" && item.parentId ? item.parentId : undefined,
+    }));
 }
 
 export function normalizeStoredSession(parsed: unknown): TtkTimelineSession | null {
@@ -154,15 +183,22 @@ export function parseTtkTimelinePayload(raw: string): TtkTimelineState | null {
   const motionOrder = Array.isArray(record.motionOrder)
     ? record.motionOrder.filter((id): id is string => typeof id === "string")
     : [...textLayers, ...captions].map(item => item.id);
+  const motionElements = normalizeStoredMotionElements(record.motionElements);
+  // Definição/instância inválida cai no normalize (precomp.ts), sem
+  // quebrar o resto da timeline.
+  const precomps = normalizeStoredPrecomps(record.precomps);
   return {
     clips: normalizeStoredClips(record.clips),
     groups: normalizeStoredGroups(record.groups),
-    textLayers,
+    // Pai inválido/ciclo cai na leitura (parenting.ts).
+    textLayers: normalizeParentLinks(textLayers, motionElements),
     captions,
     motionOrder,
-    imageOverlays: normalizeStoredOverlays(record.imageOverlays),
+    imageOverlays: normalizeParentLinks(normalizeStoredOverlays(record.imageOverlays), motionElements),
     // Safe migration: old payloads have no motionElements field.
-    motionElements: normalizeStoredMotionElements(record.motionElements),
+    motionElements,
+    precomps,
+    precompInstances: normalizeStoredPrecompInstances(record.precompInstances, precomps),
     captionGlobalStyle: record.captionGlobalStyle && typeof record.captionGlobalStyle === "object" && !Array.isArray(record.captionGlobalStyle)
       ? record.captionGlobalStyle as Record<string, unknown>
       : null,

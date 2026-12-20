@@ -24,11 +24,27 @@ import { adjustCaptionsForClipTrim, captionStyleFrom, duplicateCaption, mergeCap
 import { normalizeStoredClips, normalizeStoredGroups, normalizeStoredMotion, normalizeStoredOverlays, normalizeStoredSession, parseTtkTimelinePayload, serializeTtkTimeline } from "./features/timeline/persistence";
 import type { TtkTimelineState } from "./features/timeline/persistence";
 import { captionBackgroundRgba } from "./features/motion-graphics/caption-style";
-import { createMotionElement, createNeonArrowElement, motionElementLabel, normalizeStoredMotionElements, MOTION_ELEMENT_LABELS } from "./features/motion-graphics/elements";
+import { createMotionElement, createNeonArrowElement, createTrimUnderlineElement, motionElementLabel, normalizeStoredMotionElements, MOTION_ELEMENT_LABELS } from "./features/motion-graphics/elements";
 import type { MotionElement, MotionElementKind } from "./features/motion-graphics/elements";
 import ElementPreview from "./features/motion-graphics/ElementPreview";
 import ElementProperties from "./features/motion-graphics/ElementProperties";
+import KeyframeProperties from "./features/motion-graphics/KeyframeProperties";
+import EffectProperties from "./features/motion-graphics/EffectProperties";
+import ColorGradeProperties from "./features/motion-graphics/ColorGradeProperties";
+import ParentProperties from "./features/motion-graphics/ParentProperties";
+import ExpressionProperties from "./features/motion-graphics/ExpressionProperties";
+import { sliceEnvelopeForExport, summarizeExpressions } from "./features/motion-graphics/expressions";
+import type { AudioEnvelope, LayerExpression } from "./features/motion-graphics/expressions";
+import { decodeAudioEnvelope, pulseAssetIds, pulseEnvelopeFor } from "./features/motion-graphics/audio-envelope";
+import { inverseTransformVectorPx, normalizeParentLinks, nullParentsById, resolveParentTransform, resolveTransform } from "./features/motion-graphics/parenting";
+import { effectsToCss, summarizeEffects } from "./features/motion-graphics/effects";
+import { colorGradeToCss, summarizeColorGrade } from "./features/motion-graphics/color-grade";
+import { summarizeVectorShape } from "./features/motion-graphics/shapes";
+import { normalizeBackground } from "./features/motion-graphics/backgrounds";
+import { hasAnyKeyframes, summarizeKeyframes } from "./features/motion-graphics/keyframes";
 import { buildExportTimelinePayload } from "./features/export/payload";
+import { createPrecompFromLayers, createPrecompInstance, expandPrecompInstances, normalizeStoredPrecompInstances, normalizeStoredPrecomps, summarizePrecomp, summarizePrecompInstance } from "./features/motion-graphics/precomp";
+import type { PrecompDefinition, PrecompInstance } from "./features/motion-graphics/precomp";
 import { applyAiEditOps, extractAiEditImportPaths } from "./features/ai-edit/ops";
 import { transcriptToCaptions } from "./features/motion-graphics/transcript-import";
 import { useGlobalSounds } from "./features/sounds/useGlobalSounds";
@@ -42,7 +58,7 @@ type CaptionGlobalStyle = Required<Pick<MotionGraphic, "fontFamily" | "fontSize"
 const DEFAULT_CAPTION_GLOBAL_STYLE: CaptionGlobalStyle = { fontFamily: "Arial", fontSize: 48, fontWeight: 900, textAlign: "center", x: 50, y: 82, captionWidth: 90, captionBackgroundColor: "#000000", captionBackgroundOpacity: 0.76, captionPaddingEm: 0.32, color: "#ffffff", accent: "#65d6c0", captionMode: "karaoke" };
 
 type Props = { projectId: string; assets: MediaAsset[]; onAddMedia: () => void; onAssetsImported?: (imported: MediaAsset[]) => void; onStartTranscription?: (assetId: string | undefined, context: { clipId: string; timelineStartMs: number; sourceStartMs: number; sourceEndMs: number }) => void; transcription: ReturnType<typeof useTranscription> };
-const motionPresets = [{id:"pop",label:"Pop Impact",sound:"pop"},{id:"slide",label:"Slide + Whoosh",sound:"whoosh"},{id:"zoom",label:"Zoom + Impact",sound:"impact"},{id:"typewriter",label:"Typewriter",sound:"click"},{id:"impact",label:"Big Impact",sound:"impact"}] as const;
+const motionPresets = [{id:"pop",label:"Pop Impact",sound:"pop"},{id:"slide",label:"Slide + Whoosh",sound:"whoosh"},{id:"zoom",label:"Zoom + Impact",sound:"impact"},{id:"typewriter",label:"Typewriter",sound:"click"},{id:"impact",label:"Big Impact",sound:"impact"},{id:"words",label:"Palavra por palavra",sound:"pop"},{id:"letters",label:"Letra por letra",sound:"pop"},{id:"words-slide",label:"Palavras deslizando",sound:"whoosh"}] as const;
 
 
 
@@ -122,7 +138,22 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
   const elementKey = `ttk-creator:motion-elements:${projectId}`;
   const [motionElements, setMotionElements] = useState<MotionElement[]>([]);
   const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
+  // Pré-composições (precomp.ts): definições reutilizáveis + instâncias na
+  // timeline; preview/export renderizam pela expansão das instâncias.
+  const precompKey = `ttk-creator:precomps:${projectId}`;
+  const precompInstanceKey = `ttk-creator:precomp-instances:${projectId}`;
+  const [precomps, setPrecomps] = useState<PrecompDefinition[]>([]);
+  const [precompInstances, setPrecompInstances] = useState<PrecompInstance[]>([]);
+  const [selectedPrecompInstanceId, setSelectedPrecompInstanceId] = useState<string | null>(null);
+  const [markedPrecompLayers, setMarkedPrecompLayers] = useState<string[]>([]);
+  const [precompName, setPrecompName] = useState("");
+  const [precompMessage, setPrecompMessage] = useState("");
   const [selectedOverlayId,setSelectedOverlayId]=useState<string|null>(null);
+  // Envelopes de amplitude do pulse-audio (expressions.ts), por asset:
+  // decodificados do arquivo via WebAudio sob demanda e reutilizados no
+  // preview e no export. Falha de decode = sem envelope (pulso 0).
+  const [audioEnvelopes, setAudioEnvelopes] = useState<Record<string, AudioEnvelope>>({});
+  const audioEnvelopeFailedRef = useRef<Set<string>>(new Set());
   const overlayDrag=useRef<{id:string;mode:"move"|"resize";startX:number;startY:number;x:number;y:number;width:number;height:number;ratio:number}|null>(null);
   const overlayTimelineDragRef=useRef<MotionTrimDrag|null>(null);
   const overlayTimelineDidMoveRef=useRef(false);
@@ -246,6 +277,12 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
   assetsRef.current = assets;
   const motionElementsRef = useRef<MotionElement[]>(motionElements);
   motionElementsRef.current = motionElements;
+  const imageOverlaysRef = useRef<ImageOverlay[]>(imageOverlays);
+  imageOverlaysRef.current = imageOverlays;
+  const precompsRef = useRef<PrecompDefinition[]>(precomps);
+  precompsRef.current = precomps;
+  const precompInstancesRef = useRef<PrecompInstance[]>(precompInstances);
+  precompInstancesRef.current = precompInstances;
   const onAssetsImportedRef = useRef(onAssetsImported);
   onAssetsImportedRef.current = onAssetsImported;
   const [timingAdjusterOpen, setTimingAdjusterOpen] = useState(false);
@@ -310,9 +347,11 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
     const legacyRaw = get(motionKey);
     const overlayRaw = get(overlayKey);
     const elementRaw = get(elementKey);
+    const precompRaw = get(precompKey);
+    const precompInstanceRaw = get(precompInstanceKey);
     const sessionRaw = get(sessionKey);
     const styleRaw = get(captionGlobalStyleKey);
-    const hadLocalData = [timelineRaw, textRaw, captionsRaw, legacyRaw, overlayRaw, elementRaw]
+    const hadLocalData = [timelineRaw, textRaw, captionsRaw, legacyRaw, overlayRaw, elementRaw, precompRaw, precompInstanceRaw]
       .some(raw => raw !== null && raw !== "[]" && raw !== "");
     const storedText = textRaw ? JSON.parse(textRaw) : [];
     const storedCaptions = captionsRaw ? JSON.parse(captionsRaw) : [];
@@ -342,6 +381,11 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
           : normalized.map(item => item.id),
         imageOverlays: normalizeStoredOverlays(overlayRaw ? JSON.parse(overlayRaw) : []),
         motionElements: normalizeStoredMotionElements(elementRaw ? JSON.parse(elementRaw) : []),
+        precomps: normalizeStoredPrecomps(precompRaw ? JSON.parse(precompRaw) : []),
+        precompInstances: normalizeStoredPrecompInstances(
+          precompInstanceRaw ? JSON.parse(precompInstanceRaw) : [],
+          normalizeStoredPrecomps(precompRaw ? JSON.parse(precompRaw) : []),
+        ),
         captionGlobalStyle,
         session: normalizeStoredSession(sessionRaw ? JSON.parse(sessionRaw) : null),
       },
@@ -351,11 +395,17 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
   function applyTimelineState(state: TtkTimelineState) {
     setClips(state.clips);
     setGroups(state.groups);
-    setTextLayers(state.textLayers);
+    // Pai inválido/ciclo cai na leitura (parenting.ts), qualquer que seja
+    // a origem do estado (backend ou cache local).
+    setTextLayers(normalizeParentLinks(state.textLayers, state.motionElements));
     setCaptions(state.captions);
     setMotionOrder(state.motionOrder);
-    setImageOverlays(state.imageOverlays);
+    setImageOverlays(normalizeParentLinks(state.imageOverlays, state.motionElements));
     setMotionElements(state.motionElements);
+    setPrecomps(state.precomps);
+    setPrecompInstances(state.precompInstances);
+    setSelectedPrecompInstanceId(null);
+    setMarkedPrecompLayers([]);
     setSelectedOverlayId(null);
     setSelectedMembers([]);
     const style = { ...DEFAULT_CAPTION_GLOBAL_STYLE, ...(state.captionGlobalStyle ?? {}) } as CaptionGlobalStyle;
@@ -389,7 +439,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
             // original para recuperação manual e pausar o salvamento.
             storageBrokenRef.current = true;
             setExportMessage("Os dados salvos deste projeto estão corrompidos e não foram carregados. O salvamento automático foi pausado para não apagar o original.");
-            local = { hadLocalData: false, state: { clips: [], groups: [], textLayers: [], captions: [], motionOrder: [], imageOverlays: [], motionElements: [], captionGlobalStyle: null, session: null } };
+            local = { hadLocalData: false, state: { clips: [], groups: [], textLayers: [], captions: [], motionOrder: [], imageOverlays: [], motionElements: [], precomps: [], precompInstances: [], captionGlobalStyle: null, session: null } };
           }
         }
         return local;
@@ -458,6 +508,11 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
   useEffect(() => {
     if (timelineLoaded) safeStore(elementKey, JSON.stringify(motionElements));
   }, [elementKey, motionElements, timelineLoaded]);
+  useEffect(() => {
+    if (!timelineLoaded) return;
+    safeStore(precompKey, JSON.stringify(precomps));
+    safeStore(precompInstanceKey, JSON.stringify(precompInstances));
+  }, [precompKey, precompInstanceKey, precomps, precompInstances, timelineLoaded]);
   const lastSessionSaveAt = useRef(0);
   useEffect(() => {
     if (!timelineLoaded) return;
@@ -480,6 +535,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
       if (storageBrokenRef.current || backendBrokenRef.current) return;
       const payload = serializeTtkTimeline({
         clips, groups, textLayers, captions, motionOrder, imageOverlays, motionElements,
+        precomps, precompInstances,
         captionGlobalStyle: captionGlobalStyle as unknown as Record<string, unknown>,
         session: { playheadMs, timelineZoom, activeTool, selectedId, selectedMotionId, selectedElementId },
       });
@@ -496,7 +552,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
       });
     }, 800);
     return () => window.clearTimeout(timer);
-  }, [timelineLoaded, projectId, playing, clips, groups, textLayers, captions, motionOrder, imageOverlays, motionElements, captionGlobalStyle, playheadMs, timelineZoom, activeTool, selectedId, selectedMotionId, selectedElementId]);
+  }, [timelineLoaded, projectId, playing, clips, groups, textLayers, captions, motionOrder, imageOverlays, motionElements, precomps, precompInstances, captionGlobalStyle, playheadMs, timelineZoom, activeTool, selectedId, selectedMotionId, selectedElementId]);
 
   // ---- Undo/redo ------------------------------------------------------------
   // Snapshots of the editable timeline state (clips, groups, text layers,
@@ -504,8 +560,9 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
   // part of the history. Commits are debounced so a drag registers a single
   // entry; drag-end handlers flush immediately.
   const historySnapshot = useMemo(() => JSON.stringify({
-    clips, groups, textLayers, captions, motionOrder, imageOverlays, motionElements, captionGlobalStyle,
-  }), [clips, groups, textLayers, captions, motionOrder, imageOverlays, motionElements, captionGlobalStyle]);
+    clips, groups, textLayers, captions, motionOrder, imageOverlays, motionElements,
+    precomps, precompInstances, captionGlobalStyle,
+  }), [clips, groups, textLayers, captions, motionOrder, imageOverlays, motionElements, precomps, precompInstances, captionGlobalStyle]);
   const historySnapshotRef = useRef(historySnapshot);
   historySnapshotRef.current = historySnapshot;
   const historyPastRef = useRef<string[]>([]);
@@ -564,6 +621,8 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
       clips: TimelineClip[]; groups: TimelineGroup[]; textLayers: MotionGraphic[];
       captions: MotionGraphic[]; motionOrder: string[]; imageOverlays: ImageOverlay[];
       motionElements?: MotionElement[];
+      precomps?: PrecompDefinition[];
+      precompInstances?: PrecompInstance[];
       captionGlobalStyle: CaptionGlobalStyle;
     };
     historyLastCommittedRef.current = snapshot;
@@ -574,6 +633,8 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
     setMotionOrder(parsed.motionOrder);
     setImageOverlays(parsed.imageOverlays);
     setMotionElements(parsed.motionElements ?? []);
+    setPrecomps(parsed.precomps ?? []);
+    setPrecompInstances(parsed.precompInstances ?? []);
     captionGlobalStyleRef.current = parsed.captionGlobalStyle;
     setCaptionGlobalStyle(parsed.captionGlobalStyle);
     setHistoryVersion(version => version + 1);
@@ -637,13 +698,63 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
     return () => { cancelled = true; };
   }, [assets, projectId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const timelineContentEndMs = Math.max(clips.reduce((max, clip) => Math.max(max, clipEnd(clip)), 0), motion.reduce((max, item) => Math.max(max, item.endMs), 0), imageOverlays.filter(item=>item.id!==selectedOverlayId).reduce((max,item)=>Math.max(max,item.endMs),0), motionElements.filter(item=>item.kind!=="progress-bar").reduce((max,item)=>Math.max(max,item.endMs),0));
+  // Pré-composições: preview consome a expansão (precomp.ts) junto das
+  // camadas soltas — mesmo caminho de render, ids derivados estáveis.
+  const expandedPrecomps = useMemo(
+    () => expandPrecompInstances(precomps, precompInstances),
+    [precomps, precompInstances],
+  );
+  const precompInstanceEndMs = (instance: PrecompInstance) =>
+    instance.startMs + (precomps.find(item => item.id === instance.precompId)?.durationMs ?? 0);
+  const timelineContentEndMs = Math.max(clips.reduce((max, clip) => Math.max(max, clipEnd(clip)), 0), motion.reduce((max, item) => Math.max(max, item.endMs), 0), imageOverlays.filter(item=>item.id!==selectedOverlayId).reduce((max,item)=>Math.max(max,item.endMs),0), motionElements.filter(item=>item.kind!=="progress-bar"&&item.kind!=="null").reduce((max,item)=>Math.max(max,item.endMs),0), precompInstances.reduce((max, item) => Math.max(max, precompInstanceEndMs(item)), 0));
   const totalDuration = Math.max(timelineContentEndMs, imageOverlays.reduce((max,item)=>Math.max(max,item.endMs),0));
+  // Expressões (expressions.ts): listas de todas as camadas que podem
+  // pulsar com o áudio, p/ saber quais envelopes decodificar.
+  const allExpressionLists: Array<LayerExpression[] | undefined> = [
+    ...textLayers.map(item => item.expressions),
+    ...motionElements.map(item => item.expressions),
+    ...precompInstances.map(item => item.expressions),
+    ...precomps.flatMap(definition => definition.layers.map(layer =>
+      layer.type === "precomp" ? layer.instance.expressions
+        : layer.type === "image" ? undefined
+        : layer.layer.expressions)),
+  ];
+  const pulseAssetsKey = pulseAssetIds(allExpressionLists, clips, assets).join(",");
+  useEffect(() => {
+    const needed = pulseAssetsKey ? pulseAssetsKey.split(",") : [];
+    for (const assetId of needed) {
+      const url = mediaUrls[assetId];
+      if (!url || audioEnvelopes[assetId]
+        || audioEnvelopeFailedRef.current.has(assetId)) continue;
+      audioEnvelopeFailedRef.current.add(assetId); // evita decode duplicado
+      decodeAudioEnvelope(url)
+        .then(envelope => {
+          audioEnvelopeFailedRef.current.delete(assetId);
+          setAudioEnvelopes(current => ({ ...current, [assetId]: envelope }));
+        })
+        .catch(() => undefined); // fica marcado: pulso 0 (fallback)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pulseAssetsKey, mediaUrls]);
+  const envelopeForOwner = (ownerStartMs: number) =>
+    (expression: Extract<LayerExpression, { type: "pulse-audio" }>) =>
+      pulseEnvelopeFor(expression, ownerStartMs, clips, assets, audioEnvelopes);
+  const audioClipOptions = clips.flatMap(clip => {
+    const asset = assets.find(item => item.id === clip.assetId);
+    return asset && asset.kind !== "image"
+      ? [{ id: clip.id, label: `${asset.name} · ${timeLabel(clip.timelineStartMs)}` }]
+      : [];
+  });
   const selectedOverlay=!selectedId&&!selectedMotionId?(imageOverlays.find(item=>item.id===selectedOverlayId)??null):null;
-  const activeOverlays=imageOverlays.filter(item=>item.visible!==false&&playheadMs>=item.startMs&&playheadMs<item.endMs);
+  const activeOverlays=[...imageOverlays, ...expandedPrecomps.overlays].filter(item=>item.visible!==false&&playheadMs>=item.startMs&&playheadMs<item.endMs);
   const selectedMotion = motion.find(item => item.id === selectedMotionId) ?? null;
   const selectedElement = motionElements.find(item => item.id === selectedElementId) ?? null;
-  const activeMotion = motion.filter(item => !item.isCaption && item.visible!==false && playheadMs >= item.startMs && playheadMs < item.endMs);
+  const previewElements = [...motionElements, ...expandedPrecomps.elements];
+  const nullParents = nullParentsById(previewElements);
+  const activeMotion = [
+    ...motion.filter(item => !item.isCaption && item.visible!==false && playheadMs >= item.startMs && playheadMs < item.endMs),
+    ...expandedPrecomps.texts.filter(item => item.visible!==false && playheadMs >= item.startMs && playheadMs < item.endMs),
+  ];
   const activeCaptions = captions.filter(item => item.visible!==false && playheadMs >= item.startMs && playheadMs < item.endMs);
   // Keep the selected layer visible while editing, even when its timing is adjusted.
   if (!playing && selectedMotion && selectedMotion.visible !== false) {
@@ -787,6 +898,12 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
   const cameraMotion = activeVisualClip?.cameraMotion ?? "none";
   const cameraTransform = cameraMotion === "zoom-in" ? `scale(${1 + visualProgress * 0.16})` : cameraMotion === "zoom-out" ? `scale(${1.16 - visualProgress * 0.16})` : cameraMotion === "pan-left" ? `scale(1.12) translateX(${-visualProgress * 7}%)` : cameraMotion === "pan-right" ? `scale(1.12) translateX(${visualProgress * 7}%)` : cameraMotion === "pan-up" ? `scale(1.12) translateY(${-visualProgress * 7}%)` : cameraMotion === "pan-down" ? `scale(1.12) translateY(${visualProgress * 7}%)` : "none";
   const previewClip = activeVisualClip ?? selectedClip;
+  // Efeitos empilháveis do clipe visual em preview (effects.ts).
+  const previewClipEffectsCss = effectsToCss(previewClip?.effects, previewScale);
+  // Color grading do clipe visual (color-grade.ts): filter antes dos
+  // efeitos, véu frio/vinheta como divs sobre o quadro. LUT só no export.
+  const previewClipGradeCss = colorGradeToCss(previewClip?.colorGrade);
+  const previewClipFilter = [previewClipGradeCss.filter, previewClipEffectsCss.filter].filter(Boolean).join(" ") || undefined;
   const previewAsset = activeVisualClip ? activeVisualAsset : selectedAsset;
   const previewUrl = previewAsset ? mediaUrls[previewAsset.id] : "";
   const selectedDuration = selectedClip ? clipDuration(selectedClip) : 0;
@@ -913,6 +1030,18 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
         setExportMessage("");
         return;
       }
+      // Pulse-audio: garante os envelopes decodificados antes de montar
+      // o payload (o envelope amostrado viaja nele p/ o FFmpeg).
+      const exportEnvelopes = { ...audioEnvelopes };
+      for (const assetId of pulseAssetIds(allExpressionLists, clips, assets)) {
+        if (exportEnvelopes[assetId]) continue;
+        try {
+          const url = mediaUrls[assetId]
+            || convertFileSrc(await desktopApi.getAssetPath(projectId, assetId));
+          exportEnvelopes[assetId] = await decodeAudioEnvelope(url);
+        } catch { /* sem envelope: pulso 0 no export (fallback) */ }
+      }
+      setAudioEnvelopes(exportEnvelopes);
       const payload = await buildExportTimelinePayload({
         projectId,
         destination,
@@ -922,6 +1051,18 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
         textLayers,
         imageOverlays,
         motionElements,
+        precomps,
+        precompInstances,
+        audioEnvelopeFor: (expression, ownerStartMs, windowStartMs, windowEndMs) => {
+          const envelope = pulseEnvelopeFor(
+            expression, ownerStartMs, clips, assets, exportEnvelopes,
+          );
+          return envelope
+            ? sliceEnvelopeForExport(
+                envelope, windowStartMs, windowEndMs, expression.smoothing,
+              )
+            : undefined;
+        },
       });
       await desktopApi.exportTimeline(payload);
       setExportProgress(100);
@@ -936,6 +1077,9 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
 
   async function addImageOverlay(){try{const selected=await open({multiple:false,filters:[{name:"Imagens",extensions:["png","jpg","jpeg","webp","gif"]}]});if(!selected||Array.isArray(selected))return;const imported=await desktopApi.importMediaFiles(projectId,[selected]);const asset=imported.find(item=>item.kind==="image");if(!asset)throw new Error("A mídia selecionada não é uma imagem.");const url=convertFileSrc(await desktopApi.getAssetPath(projectId,asset.id));setMediaUrls(current=>({...current,[asset.id]:url}));const overlay:ImageOverlay={id:crypto.randomUUID(),assetId:asset.id,startMs:playheadMs,endMs:playheadMs+3000,x:50,y:50,width:420,height:420,soundId:"",soundVolume:80,entranceAnimation:"fade",entranceDurationMs:600};setImageOverlays(current=>[...current,overlay]);setSelectedOverlayId(overlay.id);setSelectedMotionId(null);setSelectedId(null);stopPlayback();}catch(error){setExportMessage("Não foi possível adicionar a imagem: "+String(error));}}
   function updateOverlay(id:string,patch:Partial<ImageOverlay>){setImageOverlays(current=>current.map(item=>item.id===id?{...item,...patch}:item));}
+  // Seletor da LUT .cube do color grading (caminho guardado na camada;
+  // o arquivo é lido pelo Rust na exportação, haldclut).
+  async function pickColorGradeLut():Promise<string|null>{try{const selected=await open({multiple:false,filters:[{name:"LUT 3D (.cube)",extensions:["cube"]}]});return typeof selected==="string"?selected:null;}catch{return null;}}
   function moveOverlayLayer(id:string,direction:-1|1){setImageOverlays(current=>{const index=current.findIndex(item=>item.id===id);const next=index+direction;if(index<0||next<0||next>=current.length)return current;const copy=[...current];[copy[index],copy[next]]=[copy[next],copy[index]];return copy;});}
   function moveMotionLayer(id:string,direction:-1|1){setMotion(current=>{const index=current.findIndex(item=>item.id===id);const next=index+direction;if(index<0||next<0||next>=current.length)return current;const copy=[...current];[copy[index],copy[next]]=[copy[next],copy[index]];return copy;});}
   function beginOverlayTimelineTrim(event:ReactPointerEvent<HTMLSpanElement>,item:ImageOverlay,edge:"start"|"end"){
@@ -976,7 +1120,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
   }
   function removeOverlay(id:string){setImageOverlays(current=>current.filter(item=>item.id!==id));setSelectedOverlayId(null);}
   function overlayPointerDown(event:ReactPointerEvent<HTMLDivElement>,item:ImageOverlay,mode:"move"|"resize"){if(item.locked)return;event.preventDefault();event.stopPropagation();event.currentTarget.setPointerCapture(event.pointerId);overlayDrag.current={id:item.id,mode,startX:event.clientX,startY:event.clientY,x:item.x,y:item.y,width:item.width,height:item.height,ratio:item.width/Math.max(1,item.height)};setSelectedOverlayId(item.id);setSelectedMotionId(null);setSelectedId(null);}
-  function overlayPointerMove(event:ReactPointerEvent<HTMLDivElement>){const drag=overlayDrag.current;if(!drag||!event.currentTarget.hasPointerCapture(event.pointerId))return;const rect=previewFrameRef.current?.getBoundingClientRect();if(!rect)return;if(drag.mode==="move"){updateOverlay(drag.id,{x:Math.max(0,Math.min(100,drag.x+(event.clientX-drag.startX)/rect.width*100)),y:Math.max(0,Math.min(100,drag.y+(event.clientY-drag.startY)/rect.height*100))});}else{const dx=(event.clientX-drag.startX)/rect.width*1080;const dy=(event.clientY-drag.startY)/rect.height*1920;const delta=Math.abs(dx)>Math.abs(dy*drag.ratio)?dx:dy*drag.ratio;const width=Math.max(60,Math.min(1080,drag.width+delta));updateOverlay(drag.id,{width,height:width/drag.ratio});}}
+  function overlayPointerMove(event:ReactPointerEvent<HTMLDivElement>){const drag=overlayDrag.current;if(!drag||!event.currentTarget.hasPointerCapture(event.pointerId))return;const rect=previewFrameRef.current?.getBoundingClientRect();if(!rect)return;if(drag.mode==="move"){const overlay=imageOverlaysRef.current.find(item=>item.id===drag.id);const parent=overlay?resolveParentTransform(overlay,nullParentsById(motionElementsRef.current),playheadMs):null;const deltaPx=parent?inverseTransformVectorPx(parent,(event.clientX-drag.startX)/rect.width*1080,(event.clientY-drag.startY)/rect.height*1920):{x:(event.clientX-drag.startX)/rect.width*1080,y:(event.clientY-drag.startY)/rect.height*1920};updateOverlay(drag.id,{x:Math.max(0,Math.min(100,drag.x+deltaPx.x/1080*100)),y:Math.max(0,Math.min(100,drag.y+deltaPx.y/1920*100))});}else{const dx=(event.clientX-drag.startX)/rect.width*1080;const dy=(event.clientY-drag.startY)/rect.height*1920;const delta=Math.abs(dx)>Math.abs(dy*drag.ratio)?dx:dy*drag.ratio;const width=Math.max(60,Math.min(1080,drag.width+delta));updateOverlay(drag.id,{width,height:width/drag.ratio});}}
   function overlayPointerUp(event:ReactPointerEvent<HTMLDivElement>){overlayDrag.current=null;if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);flushHistory();}
   function addMotion(preset: MotionGraphic["preset"]) {
     const item: MotionGraphic = { id: crypto.randomUUID(), text: preset === "typewriter" ? "YOUR WORD" : "WATCH", icon: "", fontFamily: "Arial", fontWeight: 900, textAlign: "center", startMs: playheadMs, endMs: playheadMs + 3000, durationMs: 3000, entranceDurationMs: 700, preset, typewriterDurationMs: 1500, color: "#ffffff", accent: "#65d6c0", fontSize: 64, x: 50, y: 50, sound: "none", soundId: "", soundVolume: 80 };
@@ -994,6 +1138,13 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
   }
   function addElement(kind: MotionElementKind) {
     const item = createMotionElement(kind, playheadMs, totalDuration);
+    // Fundo animado entra PRIMEIRO na lista (atrás dos outros
+    // elementos); os demais entram por cima, como sempre.
+    setMotionElements(current => kind === "background" ? [item, ...current] : [...current, item]);
+    selectElement(item);
+  }
+  function addTrimUnderline() {
+    const item = createTrimUnderlineElement(playheadMs);
     setMotionElements(current => [...current, item]);
     selectElement(item);
   }
@@ -1012,13 +1163,89 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
     }));
   }
   function removeElement(id: string) {
-    setMotionElements(current => current.filter(item => item.id !== id));
+    // Remover um objeto nulo desvincula os filhos (sem parentId pendurado).
+    setMotionElements(current => current
+      .filter(item => item.id !== id)
+      .map(item => item.parentId === id ? { ...item, parentId: undefined } : item));
+    setMotion(current => current.map(item =>
+      item.parentId === id ? { ...item, parentId: undefined } : item));
+    setImageOverlays(current => current.map(item =>
+      item.parentId === id ? { ...item, parentId: undefined } : item));
     if (selectedElementId === id) setSelectedElementId(null);
   }
   function duplicateElement(item: MotionElement) {
     const copy = { ...item, id: crypto.randomUUID(), startMs: item.startMs + 500, endMs: item.endMs + 500 };
     setMotionElements(current => [...current, copy]);
     selectElement(copy);
+  }
+  // ---- Pré-composições (precomp.ts) ---------------------------------------
+  // Mínimo viável: marcar camadas, criar a definição (as originais saem da
+  // timeline e voltam como instância no mesmo lugar), instanciar de novo,
+  // ajustar o transform da instância. Editar as camadas da definição é via
+  // ops da IA (define_precomp com o mesmo id) — reflete nas instâncias.
+  const selectedPrecompInstance = precompInstances.find(item => item.id === selectedPrecompInstanceId) ?? null;
+  function toggleMarkedPrecompLayer(key: string) {
+    setMarkedPrecompLayers(current => current.includes(key)
+      ? current.filter(item => item !== key)
+      : [...current, key]);
+  }
+  function createPrecompFromMarked() {
+    const marked = new Set(markedPrecompLayers);
+    const texts = textLayers.filter(item => marked.has("text:" + item.id));
+    const elements = motionElements.filter(item => marked.has("element:" + item.id) && item.kind !== "progress-bar");
+    const overlays = imageOverlays.filter(item => marked.has("image:" + item.id));
+    const name = precompName.trim() || `Pré-composição ${precomps.length + 1}`;
+    const created = createPrecompFromLayers(crypto.randomUUID(), name, { texts, elements, overlays });
+    if (!created) {
+      setPrecompMessage("Marque pelo menos uma camada válida (legendas e barra de progresso não entram).");
+      return;
+    }
+    const removedTextIds = new Set(texts.map(item => item.id));
+    const removedElementIds = new Set(elements.map(item => item.id));
+    const removedOverlayIds = new Set(overlays.map(item => item.id));
+    const stripRemovedParent = <T extends { parentId?: string }>(item: T): T =>
+      item.parentId && removedElementIds.has(item.parentId) ? { ...item, parentId: undefined } : item;
+    setMotion(current => current
+      .filter(item => !removedTextIds.has(item.id))
+      .map(stripRemovedParent));
+    setMotionElements(current => current
+      .filter(item => !removedElementIds.has(item.id))
+      .map(stripRemovedParent));
+    setImageOverlays(current => current
+      .filter(item => !removedOverlayIds.has(item.id))
+      .map(stripRemovedParent));
+    const instance = createPrecompInstance(crypto.randomUUID(), created.definition.id, created.startMs);
+    setPrecomps(current => [...current, created.definition]);
+    setPrecompInstances(current => [...current, instance]);
+    setSelectedPrecompInstanceId(instance.id);
+    setSelectedMotionId(null);
+    setSelectedElementId(null);
+    setSelectedOverlayId(null);
+    setMarkedPrecompLayers([]);
+    setPrecompName("");
+    setPlayheadMs(created.startMs);
+    stopPlayback();
+    setPrecompMessage(`Pré-composição "${name}" criada com ${created.definition.layers.length} camada(s) e instanciada no mesmo lugar. Use "Adicionar instância" para reutilizar.`);
+  }
+  function addPrecompInstanceAtPlayhead(definition: PrecompDefinition) {
+    const instance = createPrecompInstance(crypto.randomUUID(), definition.id, playheadMs);
+    setPrecompInstances(current => [...current, instance]);
+    setSelectedPrecompInstanceId(instance.id);
+    stopPlayback();
+    setPrecompMessage(`Instância de "${definition.name}" adicionada em ${timeLabel(playheadMs)}.`);
+  }
+  function updatePrecompInstance(id: string, patch: Partial<PrecompInstance>) {
+    setPrecompInstances(current => current.map(item => item.id === id ? { ...item, ...patch } : item));
+  }
+  function removePrecompInstance(id: string) {
+    setPrecompInstances(current => current.filter(item => item.id !== id));
+    if (selectedPrecompInstanceId === id) setSelectedPrecompInstanceId(null);
+  }
+  function removePrecompDefinition(definition: PrecompDefinition) {
+    setPrecomps(current => current.filter(item => item.id !== definition.id));
+    setPrecompInstances(current => current.filter(item => item.precompId !== definition.id));
+    if (selectedPrecompInstance?.precompId === definition.id) setSelectedPrecompInstanceId(null);
+    setPrecompMessage(`Pré-composição "${definition.name}" e suas instâncias foram excluídas (Ctrl+Z desfaz).`);
   }
   function updateMotion(id: string, patch: Partial<MotionGraphic>) {
     setMotion(current => current.map(item => {
@@ -1215,6 +1442,9 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
               clips: clipsRef.current,
               assets: knownAssets,
               elements: motionElementsRef.current,
+              overlays: imageOverlaysRef.current,
+              precomps: precompsRef.current,
+              precompInstances: precompInstancesRef.current,
             });
             const time = new Date().toLocaleTimeString("pt-BR");
             if (result.applied > 0) {
@@ -1236,7 +1466,24 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
               clipsRef.current = result.nextClips;
               setMotionElements(result.nextElements);
               motionElementsRef.current = result.nextElements;
-              if (result.lastTouchedElementId) {
+              setImageOverlays(result.nextOverlays);
+              imageOverlaysRef.current = result.nextOverlays;
+              setPrecomps(result.nextPrecomps);
+              precompsRef.current = result.nextPrecomps;
+              setPrecompInstances(result.nextPrecompInstances);
+              precompInstancesRef.current = result.nextPrecompInstances;
+              if (result.lastTouchedPrecompInstanceId) {
+                setSelectedPrecompInstanceId(result.lastTouchedPrecompInstanceId);
+                setSelectedId(null);
+                setSelectedMotionId(null);
+                setSelectedElementId(null);
+                setSelectedOverlayId(null);
+              } else if (result.lastTouchedOverlayId) {
+                setSelectedOverlayId(result.lastTouchedOverlayId);
+                setSelectedId(null);
+                setSelectedMotionId(null);
+                setSelectedElementId(null);
+              } else if (result.lastTouchedElementId) {
                 setSelectedElementId(result.lastTouchedElementId);
                 setSelectedId(null);
                 setSelectedMotionId(null);
@@ -1252,6 +1499,9 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
               }
               if (result.removedElementIds.length) {
                 setSelectedElementId(current => current && result.removedElementIds.includes(current) ? null : current);
+              }
+              if (result.removedPrecompInstanceIds.length) {
+                setSelectedPrecompInstanceId(current => current && result.removedPrecompInstanceIds.includes(current) ? null : current);
               }
             }
             const parts = [
@@ -1291,6 +1541,10 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
           endMs: Math.round(item.endMs), x: item.x, y: item.y,
           fontSize: item.fontSize, color: item.color, accent: item.accent,
           preset: item.preset, visible: item.visible !== false,
+          parentId: item.parentId ?? null,
+          keyframes: summarizeKeyframes(item.keyframes),
+          effects: summarizeEffects(item.effects),
+          expressions: summarizeExpressions(item.expressions),
         })),
         captionsCount: captions.length,
         clips: clips.map(clip => {
@@ -1304,6 +1558,8 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
             sourceEndMs: Math.round(clip.sourceEndMs),
             durationMs: Math.round(clipDuration(clip)),
             timelineEndMs: Math.round(clipEnd(clip)),
+            effects: summarizeEffects(clip.effects),
+            colorGrade: summarizeColorGrade(clip.colorGrade),
           };
         }),
         assets: assets.map(asset => ({
@@ -1315,17 +1571,39 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
           text: item.text.slice(0, 80),
           startMs: Math.round(item.startMs), endMs: Math.round(item.endMs),
           x: item.x, y: item.y, visible: item.visible !== false,
+          shape: item.kind === "shape" ? item.shape : undefined,
+          parentId: item.parentId ?? null,
+          scale: item.kind === "null" ? (item.scale ?? 1) : undefined,
+          rotation: item.kind === "null" ? (item.rotation ?? 0) : undefined,
+          opacity: item.kind === "null" ? item.opacity : undefined,
+          vector: item.kind === "shape" ? summarizeVectorShape(item.vector, item.shape) : undefined,
+          background: item.kind === "background" ? normalizeBackground(item.background) : undefined,
+          keyframes: summarizeKeyframes(item.keyframes),
+          effects: summarizeEffects(item.effects),
+          expressions: summarizeExpressions(item.expressions),
+        })),
+        precomps: precomps.map(summarizePrecomp),
+        precompInstances: precompInstances.map(summarizePrecompInstance),
+        overlays: imageOverlays.map(item => ({
+          id: item.id,
+          assetName: assets.find(asset => asset.id === item.assetId)?.name ?? null,
+          startMs: Math.round(item.startMs), endMs: Math.round(item.endMs),
+          x: item.x, y: item.y, width: Math.round(item.width), height: Math.round(item.height),
+          visible: item.visible !== false,
+          parentId: item.parentId ?? null,
+          effects: summarizeEffects(item.effects),
+          colorGrade: summarizeColorGrade(item.colorGrade),
         })),
       };
       void desktopApi.aiEditWriteState(projectId, JSON.stringify(summary, null, 2))
         .catch(() => undefined);
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [aiEditOn, timelineLoaded, projectId, playheadMs, textLayers, captions, clips, assets, motionElements]);
+  }, [aiEditOn, timelineLoaded, projectId, playheadMs, textLayers, captions, clips, assets, motionElements, imageOverlays, precomps, precompInstances]);
 
   useEffect(() => {
     if (!playing) return;
-    for (const item of imageOverlays) {
+    for (const item of [...imageOverlays, ...expandedPrecomps.overlays]) {
       if (item.soundId && soundUrls[item.soundId] && playheadMs >= item.startMs && playheadMs < item.startMs + 100 && lastMotionSounds.current[item.id] !== item.startMs) {
         lastMotionSounds.current[item.id] = item.startMs;
         const player = new Audio(soundUrls[item.soundId]);
@@ -1334,7 +1612,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
         void player.play().catch(() => setLoadError("Não foi possível reproduzir o efeito sonoro da imagem."));
       }
     }
-    for (const item of textLayers) {
+    for (const item of [...textLayers, ...expandedPrecomps.texts]) {
       if (item.soundId && soundUrls[item.soundId] && playheadMs >= item.startMs && playheadMs < item.startMs + 100 && lastMotionSounds.current[item.id] !== item.startMs) {
         lastMotionSounds.current[item.id] = item.startMs;
         const player = new Audio(soundUrls[item.soundId]);
@@ -1343,7 +1621,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
         void player.play().catch(() => setLoadError("Não foi possível reproduzir o efeito sonoro."));
       }
     }
-  }, [playheadMs, playing, motion, imageOverlays, soundUrls]);
+  }, [playheadMs, playing, motion, imageOverlays, expandedPrecomps, soundUrls]);
   // Captions generated from a clip follow it: pure moves shift them by the
   // same delta; trims (source range changes) realign and clip them to the
   // new interval. `captionBase` lets a trim drag recompute from the state at
@@ -1729,13 +2007,16 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
       {activeTool === "text" && <>
         <div className="editor-panel-head"><div><b>Textos e composições</b><small>Elementos gráficos independentes das legendas.</small></div><span className="preview-live">{textLayers.length} ELEMENTO(S)</span></div>
         <div className="motion-presets editor-preset-grid">{motionPresets.map(preset => <button key={preset.id} className="motion-preset" onClick={() => addMotion(preset.id)}><b>{preset.label}</b><small>Som: {preset.sound}</small><span>+ Adicionar</span></button>)}</div>
-        <div className="editor-panel-head mg-panel-head"><div><b><Shapes size={14}/> Elementos de motion graphics</b><small>Título, faixa, formas, seta neon e barra de progresso — editáveis e exportáveis.</small></div><span className="preview-live">{motionElements.length} ELEMENTO(S)</span></div>
+        <div className="editor-panel-head mg-panel-head"><div><b><Shapes size={14}/> Elementos de motion graphics</b><small>Título, faixa, formas, seta neon, fundo animado e barra de progresso — editáveis e exportáveis.</small></div><span className="preview-live">{motionElements.length} ELEMENTO(S)</span></div>
         <div className="motion-presets editor-preset-grid mg-add-grid">
           <button className="motion-preset" onClick={() => addElement("title")}><b>Título animado</b><small>Palavra-chave em destaque</small><span>+ Adicionar</span></button>
           <button className="motion-preset" onClick={() => addElement("lower-third")}><b>Faixa de destaque</b><small>Lower third colorido</small><span>+ Adicionar</span></button>
           <button className="motion-preset" onClick={() => addElement("shape")}><b>Forma</b><small>Retângulo, círculo, linha, seta</small><span>+ Adicionar</span></button>
+          <button className="motion-preset" onClick={addTrimUnderline}><b>Sublinhado animado</b><small>Traço que se desenha (trim paths)</small><span>+ Adicionar</span></button>
           <button className="motion-preset" onClick={addNeonArrow}><b><Sparkles size={13}/> Seta neon</b><small>Brilho pulsante</small><span>+ Adicionar</span></button>
           <button className="motion-preset" onClick={() => addElement("progress-bar")}><b>Barra de progresso</b><small>Automática, vídeo inteiro</small><span>+ Adicionar</span></button>
+          <button className="motion-preset" onClick={() => addElement("null")}><b>Objeto nulo</b><small>Controle invisível: câmera/parallax dos filhos</small><span>+ Adicionar</span></button>
+          <button className="motion-preset" onClick={() => addElement("background")}><b>Fundo animado</b><small>Partículas, gradiente vivo ou grade (primeiro da lista = atrás)</small><span>+ Adicionar</span></button>
         </div>
         {motionElements.length > 0 && <div className="mg-element-list">
           {motionElements.map(item => <div key={item.id} className={"layer-manager-row" + (selectedElementId === item.id ? " selected" : "")} onClick={() => selectElement(item)}>
@@ -1744,6 +2025,57 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
             <button type="button" title="Excluir elemento" onClick={event => { event.stopPropagation(); removeElement(item.id); }}><Trash2 size={13}/></button>
           </div>)}
         </div>}
+        <div className="editor-panel-head mg-panel-head"><div><b><Layers size={14}/> Pré-composições</b><small>Agrupe camadas num template reutilizável (card, lower third…); editar a definição reflete em todas as instâncias.</small></div><span className="preview-live">{precomps.length} DEFINIÇÃO(ÕES)</span></div>
+        <div className="mg-element-list">
+          {textLayers.map(item => <label key={"text:" + item.id} className="layer-manager-row">
+            <input type="checkbox" checked={markedPrecompLayers.includes("text:" + item.id)} onChange={() => toggleMarkedPrecompLayer("text:" + item.id)}/>
+            <Type size={14}/><span>Texto · {(item.text || "Texto").slice(0, 28)}</span>
+          </label>)}
+          {motionElements.filter(item => item.kind !== "progress-bar").map(item => <label key={"element:" + item.id} className="layer-manager-row">
+            <input type="checkbox" checked={markedPrecompLayers.includes("element:" + item.id)} onChange={() => toggleMarkedPrecompLayer("element:" + item.id)}/>
+            <Shapes size={14}/><span>{MOTION_ELEMENT_LABELS[item.kind]} · {motionElementLabel(item)}</span>
+          </label>)}
+          {imageOverlays.map(item => <label key={"image:" + item.id} className="layer-manager-row">
+            <input type="checkbox" checked={markedPrecompLayers.includes("image:" + item.id)} onChange={() => toggleMarkedPrecompLayer("image:" + item.id)}/>
+            <Image size={14}/><span>Imagem · {assets.find(asset => asset.id === item.assetId)?.name || "Imagem sobreposta"}</span>
+          </label>)}
+          {!textLayers.length && !motionElements.some(item => item.kind !== "progress-bar") && !imageOverlays.length && <small className="layer-empty">Adicione textos, elementos ou imagens para agrupar.</small>}
+        </div>
+        <div className="motion-fields two">
+          <label>Nome da pré-composição<input value={precompName} onChange={event => setPrecompName(event.target.value)} placeholder="Ex.: Card de expressão"/></label>
+        </div>
+        <button type="button" className="primary" disabled={!markedPrecompLayers.length} onClick={createPrecompFromMarked}>
+          <Layers size={14}/> Criar pré-composição da seleção ({markedPrecompLayers.length})
+        </button>
+        <small>As camadas marcadas saem da timeline e voltam como uma instância no mesmo lugar (Ctrl+Z desfaz). Keyframes, efeitos e pai interno vão junto; legendas e barra de progresso não entram. Para editar as camadas da definição, use as ops da IA (define_precomp com o mesmo id).</small>
+        {precomps.length > 0 && <div className="mg-element-list">
+          {precomps.map(definition => <div key={definition.id} className="layer-manager-row">
+            <Layers size={14}/><span>{definition.name} · {definition.layers.length} camada(s) · {(definition.durationMs / 1000).toFixed(1)}s</span>
+            <button type="button" className="secondary-action" title="Adicionar instância na posição do cursor" onClick={() => addPrecompInstanceAtPlayhead(definition)}>Adicionar instância</button>
+            <button type="button" title="Excluir definição e suas instâncias" onClick={() => removePrecompDefinition(definition)}><Trash2 size={13}/></button>
+          </div>)}
+        </div>}
+        {precompInstances.length > 0 && <div className="mg-element-list">
+          {precompInstances.map(instance => <div key={instance.id} className={"layer-manager-row" + (selectedPrecompInstanceId === instance.id ? " selected" : "")} onClick={() => { setSelectedPrecompInstanceId(instance.id); setPlayheadMs(instance.startMs); stopPlayback(); }}>
+            <Layers size={14}/><span>{precomps.find(item => item.id === instance.precompId)?.name || "Pré-composição"} · {timeLabel(instance.startMs)}</span>
+            <button type="button" title="Visibilidade" onClick={event => { event.stopPropagation(); updatePrecompInstance(instance.id, { visible: instance.visible === false }); }}><Eye size={13}/></button>
+            <button type="button" title="Excluir instância" onClick={event => { event.stopPropagation(); removePrecompInstance(instance.id); }}><Trash2 size={13}/></button>
+          </div>)}
+        </div>}
+        {selectedPrecompInstance && <div className="property-section">
+          <b>Instância: {precomps.find(item => item.id === selectedPrecompInstance.precompId)?.name || "Pré-composição"}</b>
+          <div className="motion-fields two">
+            <label>Início (s)<input type="number" min="0" step="0.1" value={(selectedPrecompInstance.startMs / 1000).toFixed(1)} onChange={event => { const value = Number(event.target.value); if (Number.isFinite(value)) updatePrecompInstance(selectedPrecompInstance.id, { startMs: Math.max(0, Math.round(value * 1000)) }); }}/></label>
+            <label>Posição X (%)<input type="number" step="1" value={Math.round(selectedPrecompInstance.x)} onChange={event => { const value = Number(event.target.value); if (Number.isFinite(value)) updatePrecompInstance(selectedPrecompInstance.id, { x: value }); }}/></label>
+            <label>Posição Y (%)<input type="number" step="1" value={Math.round(selectedPrecompInstance.y)} onChange={event => { const value = Number(event.target.value); if (Number.isFinite(value)) updatePrecompInstance(selectedPrecompInstance.id, { y: value }); }}/></label>
+            <label>Escala<input type="number" min="0" step="0.05" value={selectedPrecompInstance.scale} onChange={event => { const value = Number(event.target.value); if (Number.isFinite(value)) updatePrecompInstance(selectedPrecompInstance.id, { scale: Math.max(0, value) }); }}/></label>
+            <label>Rotação (°)<input type="number" step="1" value={Math.round(selectedPrecompInstance.rotation)} onChange={event => { const value = Number(event.target.value); if (Number.isFinite(value)) updatePrecompInstance(selectedPrecompInstance.id, { rotation: value }); }}/></label>
+            <label>Opacidade (0–1)<input type="number" min="0" max="1" step="0.05" value={selectedPrecompInstance.opacity} onChange={event => { const value = Number(event.target.value); if (Number.isFinite(value)) updatePrecompInstance(selectedPrecompInstance.id, { opacity: Math.max(0, Math.min(1, value)) }); }}/></label>
+          </div>
+          <small>X/Y 50/50, escala 1 e rotação 0 = posição original das camadas. Keyframes da instância e troca de texto por instância são via ops da IA (set_keyframes / textOverrides).</small>
+          <ExpressionProperties expressions={selectedPrecompInstance.expressions} audioClips={audioClipOptions} onChange={expressions=>updatePrecompInstance(selectedPrecompInstance.id,{expressions})}/>
+        </div>}
+        {precompMessage && <div className="sound-library-message" role="status">{precompMessage}</div>}
       </>}
       {activeTool === "captions" && <>
         <div className="editor-panel-head"><div><b>Legendas</b><small>Transcreva, traduza, alinhe e edite as legendas neste painel.</small></div><span className="preview-live">{captions.length} LEGENDA(S)</span></div>
@@ -1824,7 +2156,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
             <label>Estado (a IA lê)<code>{aiEditPaths.statePath}</code></label>
           </div>}
           <div className="sound-library-message" role="status">{aiEditStatus}</div>
-          <small>Operações: add_text, update, remove, clear_texts, import_scene_spec, move_clip, trim_clip, set_clip, remove_clip, add_media, add_element, update_element, remove_element e clear_elements. Formato completo em docs/ai-edit.md. Legendas acompanham o clipe movido/aparado, como no arrastar manual.</small>
+          <small>Operações: add_text, update, remove, clear_texts, import_scene_spec, move_clip, trim_clip, set_clip, remove_clip, add_media, add_element, update_element, remove_element, clear_elements, set_keyframes, clear_keyframes, set_effects, add_effect, clear_effects, set_parent, define_precomp, add_precomp_instance, remove_precomp_instance, set_expressions, clear_expressions, set_color_grade e clear_color_grade. Formato completo em docs/ai-edit.md. Legendas acompanham o clipe movido/aparado, como no arrastar manual.</small>
         </div>
       </>}
       {activeTool === "effects" && <>
@@ -1854,14 +2186,20 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
       <div className="preview-stage"><div className="preview-media-frame" ref={previewFrameRef}>
         {!previewAsset ? <div className="preview-placeholder"><Play size={27}/><span>Seu vídeo aparecerá aqui</span><small>Adicione uma mídia à timeline para visualizar</small></div> :
           !previewUrl ? <div className="preview-placeholder"><span>Não foi possível carregar esta mídia.</span><small>{loadError || "Verifique se o arquivo continua na pasta do projeto."}</small></div> :
-          previewAsset.kind === "video" ? <video key={previewAsset.id} ref={videoRef} src={previewUrl} muted={!!previewClip?.muted} controls={!playing} style={{ opacity: previewOpacity, transition: "opacity 40ms linear" }} onLoadedMetadata={event => { const measuredMs = Math.round(event.currentTarget.duration * 1000); if (Number.isFinite(measuredMs) && measuredMs > 0) { setMediaDurations(current => current[previewAsset.id] === measuredMs ? current : { ...current, [previewAsset.id]: measuredMs }); setClips(current => current.map(item => { if (item.assetId !== previewAsset.id) return item; const expand = item.sourceDurationMs == null && item.sourceEndMs === 30000; return { ...item, sourceDurationMs: measuredMs, sourceEndMs: expand ? measuredMs : Math.min(item.sourceEndMs, measuredMs) }; })); } const clip = activeVisualClip?.assetId === previewAsset.id ? activeVisualClip : visualClips.find(item => item.assetId === previewAsset.id && playheadMs >= item.timelineStartMs && playheadMs < clipEnd(item)); if (clip) { const target = Math.max(0, (clip.sourceStartMs + playheadMs - clip.timelineStartMs) / 1000); if (Math.abs(event.currentTarget.currentTime - target) > 0.04) event.currentTarget.currentTime = target; } }} onError={() => setLoadError("Formato não suportado pelo preview do sistema.")}/> :
+          previewAsset.kind === "video" ? <video key={previewAsset.id} ref={videoRef} src={previewUrl} muted={!!previewClip?.muted} controls={!playing} style={{ opacity: previewOpacity, transition: "opacity 40ms linear", filter: previewClipFilter, clipPath: previewClipEffectsCss.clipPath, maskImage: previewClipEffectsCss.maskImage, WebkitMaskImage: previewClipEffectsCss.WebkitMaskImage, maskComposite: previewClipEffectsCss.maskComposite, WebkitMaskComposite: previewClipEffectsCss.WebkitMaskComposite }} onLoadedMetadata={event => { const measuredMs = Math.round(event.currentTarget.duration * 1000); if (Number.isFinite(measuredMs) && measuredMs > 0) { setMediaDurations(current => current[previewAsset.id] === measuredMs ? current : { ...current, [previewAsset.id]: measuredMs }); setClips(current => current.map(item => { if (item.assetId !== previewAsset.id) return item; const expand = item.sourceDurationMs == null && item.sourceEndMs === 30000; return { ...item, sourceDurationMs: measuredMs, sourceEndMs: expand ? measuredMs : Math.min(item.sourceEndMs, measuredMs) }; })); } const clip = activeVisualClip?.assetId === previewAsset.id ? activeVisualClip : visualClips.find(item => item.assetId === previewAsset.id && playheadMs >= item.timelineStartMs && playheadMs < clipEnd(item)); if (clip) { const target = Math.max(0, (clip.sourceStartMs + playheadMs - clip.timelineStartMs) / 1000); if (Math.abs(event.currentTarget.currentTime - target) > 0.04) event.currentTarget.currentTime = target; } }} onError={() => setLoadError("Formato não suportado pelo preview do sistema.")}/> :
           previewAsset.kind === "audio" ? <div className="audio-preview"><AudioLines size={48}/><b>{previewAsset.name}</b><span>Áudio na timeline</span></div> :
-          <img src={previewUrl} alt={previewAsset.name} style={{ opacity: previewOpacity, transform: cameraTransform, transition: "opacity 40ms linear" }}/>} {transitionWhiteOpacity > 0 && <div className="transition-preview-white" style={{opacity:transitionWhiteOpacity}}/>}
-        {activeOverlays.map(item=>{const url=mediaUrls[item.assetId];if(!url)return null;const entrance=imageOverlayEntranceState(item,playheadMs);return <div key={item.id} className={"image-overlay-preview"+(selectedOverlayId===item.id?" selected":"")} style={{left:item.x+"%",top:item.y+"%",width:item.width*previewScale,height:item.height*previewScale,transform:entrance.transform,opacity:entrance.opacity}} onPointerDown={event=>overlayPointerDown(event,item,(event.target as HTMLElement).closest(".image-overlay-handle")?"resize":"move")} onPointerMove={overlayPointerMove} onPointerUp={overlayPointerUp} onPointerCancel={overlayPointerUp} onClick={event=>{event.stopPropagation();setSelectedOverlayId(item.id);setSelectedMotionId(null);setSelectedId(null);}}><img src={url} alt="Imagem sobreposta" draggable={false}/>{selectedOverlayId===item.id&&<span className="image-overlay-handle"/>}</div>;})}
+          <img src={previewUrl} alt={previewAsset.name} style={{ opacity: previewOpacity, transform: cameraTransform, transition: "opacity 40ms linear", filter: previewClipFilter, clipPath: previewClipEffectsCss.clipPath, maskImage: previewClipEffectsCss.maskImage, WebkitMaskImage: previewClipEffectsCss.WebkitMaskImage, maskComposite: previewClipEffectsCss.maskComposite, WebkitMaskComposite: previewClipEffectsCss.WebkitMaskComposite }}/>} {transitionWhiteOpacity > 0 && <div className="transition-preview-white" style={{opacity:transitionWhiteOpacity}}/>}
+        {previewClipGradeCss.tintBackground && <div className="color-grade-tint" style={{background:previewClipGradeCss.tintBackground,opacity:previewClipGradeCss.tintOpacity}}/>}
+        {previewClipGradeCss.vignetteBackground && <div className="color-grade-vignette" style={{background:previewClipGradeCss.vignetteBackground}}/>}
+        {activeOverlays.map(item=>{const url=mediaUrls[item.assetId];if(!url)return null;const entrance=imageOverlayEntranceState(item,playheadMs);const fx=effectsToCss(item.effects,previewScale);const gradeCss=colorGradeToCss(item.colorGrade);const overlayFilter=[gradeCss.filter,fx.filter].filter(Boolean).join(" ")||undefined;const resolved=resolveTransform(item,nullParents,playheadMs,envelopeForOwner);const entranceSlide=entrance.transform.replace("translate(-50%,-50%)","").trim();return <div key={item.id} className={"image-overlay-preview"+(selectedOverlayId===item.id?" selected":"")} style={{left:resolved.x+"%",top:resolved.y+"%",width:item.width*previewScale,height:item.height*previewScale,transform:`translate(-50%,-50%) rotate(${resolved.rotation}deg) scale(${resolved.scale}) ${entranceSlide}`,opacity:entrance.opacity*resolved.opacity}} onPointerDown={event=>{const instanceId=expandedPrecomps.instanceIdByLayerId[item.id];if(instanceId){event.preventDefault();event.stopPropagation();setSelectedPrecompInstanceId(instanceId);setActiveTool("text");return;}overlayPointerDown(event,item,(event.target as HTMLElement).closest(".image-overlay-handle")?"resize":"move");}} onPointerMove={overlayPointerMove} onPointerUp={overlayPointerUp} onPointerCancel={overlayPointerUp} onClick={event=>{event.stopPropagation();const instanceId=expandedPrecomps.instanceIdByLayerId[item.id];if(instanceId){setSelectedPrecompInstanceId(instanceId);setActiveTool("text");return;}setSelectedOverlayId(item.id);setSelectedMotionId(null);setSelectedId(null);}}><img src={url} alt="Imagem sobreposta" draggable={false} style={{filter:overlayFilter,clipPath:fx.clipPath,maskImage:fx.maskImage,WebkitMaskImage:fx.WebkitMaskImage,maskComposite:fx.maskComposite,WebkitMaskComposite:fx.WebkitMaskComposite}}/>{gradeCss.tintBackground&&<div className="color-grade-tint" style={{background:gradeCss.tintBackground,opacity:gradeCss.tintOpacity}}/>}{gradeCss.vignetteBackground&&<div className="color-grade-vignette" style={{background:gradeCss.vignetteBackground}}/>}{selectedOverlayId===item.id&&<span className="image-overlay-handle"/>}</div>;})}
         {previewMotion.map(item => {
-          const animation = selectedMotion?.id === item.id && !playing ? motionPreviewState(item, item.endMs) : motionPreviewState(item, playheadMs);
-          return <div key={item.id} className={"motion-overlay motion-" + item.preset + (item.isCaption ? " caption-overlay" : "") + (selectedMotionId === item.id ? " motion-selected" : "")} style={{ "--motion-color": item.color, "--motion-accent": item.accent, "--motion-size": (item.fontSize * previewScale) + "px", "--motion-x": item.x + "%", "--motion-y": item.y + "%" , width: item.isCaption ? (item.captionWidth ?? 90) + "%" : undefined, transform: item.isCaption ? "translate(-50%,-50%)" : item.textAlign === "left" ? "translate(0,-50%)" : item.textAlign === "right" ? "translate(-100%,-50%)" : "translate(-50%,-50%)" } as CSSProperties}>
-            <span className={"motion-content-group anchor-" + (item.lucideIconAnchor || "left")} style={{ display: item.isCaption ? "block" : "inline-flex", alignItems: "center", justifyContent: "center", gap: Math.max(4, (item.lucideIconSize ?? item.fontSize) * previewScale * 0.22), flexDirection: item.lucideIconAnchor === "top" ? "column" : item.lucideIconAnchor === "bottom" ? "column-reverse" : item.lucideIconAnchor === "right" ? "row-reverse" : "row", transform: animation.transform, transformOrigin: item.textAlign === "left" ? "left center" : item.textAlign === "right" ? "right center" : "center center", opacity: animation.opacity, willChange: "transform,opacity" }} onPointerDown={event => { if(item.locked)return; selectMotionItem(item); event.preventDefault(); event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={event => { if (!event.currentTarget.hasPointerCapture(event.pointerId)) return; const rect = event.currentTarget.closest(".preview-media-frame")?.getBoundingClientRect(); if (!rect) return; updateMotion(item.id, item.isCaption ? { y: Math.max(0, Math.min(100, ((event.clientY - rect.top) / rect.height) * 100)) } : { x: Math.max(0, Math.min(100, ((event.clientX - rect.left) / rect.width) * 100)), y: Math.max(0, Math.min(100, ((event.clientY - rect.top) / rect.height) * 100)) }); }} onPointerUp={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }} onClick={event=>{event.stopPropagation();selectMotionItem(item);}}>
+          const fx = item.isCaption ? {} : effectsToCss(item.effects, previewScale, { allowStroke: true });
+          const animationTimeMs = selectedMotion?.id === item.id && !playing && !hasAnyKeyframes(item.keyframes) && !item.expressions?.some(expression => expression.enabled) ? item.endMs : playheadMs;
+          const animation = motionPreviewState(item, animationTimeMs, envelopeForOwner(item.startMs));
+          // Parenting: centro/rotação/escala/opacidade finais (parenting.ts).
+          const resolved = item.isCaption ? null : resolveTransform(item, nullParents, animationTimeMs, envelopeForOwner);
+          return <div key={item.id} className={"motion-overlay motion-" + item.preset + (item.isCaption ? " caption-overlay" : "") + (selectedMotionId === item.id ? " motion-selected" : "")} style={{ "--motion-color": item.color, "--motion-accent": item.accent, "--motion-size": (item.fontSize * previewScale) + "px", "--motion-x": (resolved?.hasParent ? resolved.x : item.x) + "%", "--motion-y": (resolved?.hasParent ? resolved.y : item.y) + "%" , width: item.isCaption ? (item.captionWidth ?? 90) + "%" : undefined, transform: item.isCaption ? "translate(-50%,-50%)" : item.textAlign === "left" ? "translate(0,-50%)" : item.textAlign === "right" ? "translate(-100%,-50%)" : "translate(-50%,-50%)" } as CSSProperties}>
+            <span className={"motion-content-group anchor-" + (item.lucideIconAnchor || "left")} style={{ display: item.isCaption ? "block" : "inline-flex", alignItems: "center", justifyContent: "center", gap: Math.max(4, (item.lucideIconSize ?? item.fontSize) * previewScale * 0.22), flexDirection: item.lucideIconAnchor === "top" ? "column" : item.lucideIconAnchor === "bottom" ? "column-reverse" : item.lucideIconAnchor === "right" ? "row-reverse" : "row", transform: resolved?.hasParent ? `rotate(${resolved.rotation}deg) scale(${resolved.scale}) ${animation.transform === "none" ? "" : animation.transform}` : `translate(${animation.keyframe.translateXPx * previewScale}px, ${animation.keyframe.translateYPx * previewScale}px) rotate(${animation.keyframe.rotation}deg) ${animation.transform === "none" ? "" : animation.transform} scale(${animation.keyframe.scaleFactor})`, transformOrigin: item.textAlign === "left" ? "left center" : item.textAlign === "right" ? "right center" : "center center", opacity: Math.max(0, Math.min(1, animation.opacity * (resolved?.hasParent ? resolved.opacity : animation.keyframe.opacityFactor))), willChange: "transform,opacity", filter: fx.filter, clipPath: fx.clipPath, maskImage: fx.maskImage, WebkitMaskImage: fx.WebkitMaskImage, maskComposite: fx.maskComposite, WebkitMaskComposite: fx.WebkitMaskComposite, WebkitTextStroke: fx.WebkitTextStroke }} onPointerDown={event => { const instanceId = expandedPrecomps.instanceIdByLayerId[item.id]; if (instanceId) { event.preventDefault(); event.stopPropagation(); setSelectedPrecompInstanceId(instanceId); setActiveTool("text"); return; } if(item.locked)return; selectMotionItem(item); event.preventDefault(); event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={event => { if (!event.currentTarget.hasPointerCapture(event.pointerId)) return; const rect = event.currentTarget.closest(".preview-media-frame")?.getBoundingClientRect(); if (!rect) return; const pointerX = ((event.clientX - rect.left) / rect.width) * 100; const pointerY = ((event.clientY - rect.top) / rect.height) * 100; if (item.isCaption) { updateMotion(item.id, { y: Math.max(0, Math.min(100, pointerY)) }); return; } const parent = resolveParentTransform(item, nullParents, playheadMs); if (parent.hasParent) { const designPx = inverseTransformVectorPx(parent, pointerX / 100 * 1080 - parent.tx, pointerY / 100 * 1920 - parent.ty); updateMotion(item.id, { x: Math.max(0, Math.min(100, designPx.x / 1080 * 100)), y: Math.max(0, Math.min(100, designPx.y / 1920 * 100)) }); return; } updateMotion(item.id, { x: Math.max(0, Math.min(100, pointerX)), y: Math.max(0, Math.min(100, pointerY)) }); }} onPointerUp={event => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }} onClick={event=>{event.stopPropagation();const instanceId=expandedPrecomps.instanceIdByLayerId[item.id];if(instanceId){setSelectedPrecompInstanceId(instanceId);setActiveTool("text");return;}selectMotionItem(item);}}>
               {item.lucideIconName && lucideIconLibrary[item.lucideIconName as LucideIconName] && (() => { const IconView = lucideIconLibrary[item.lucideIconName as LucideIconName]; return <IconView size={(item.lucideIconSize ?? item.fontSize) * previewScale} color={item.lucideIconColor || item.accent} strokeWidth={2.2} aria-hidden="true"/>; })()}
               <span className="motion-main-text" style={{fontFamily:item.fontFamily || "Arial",fontWeight:(item.fontWeight || 900) >= 700 ? 700 : 400,fontSize:item.fontSize * previewScale,textAlign:item.textAlign || "center",background:item.isCaption ? captionBackgroundRgba(item.captionBackgroundColor,item.captionBackgroundOpacity) : "transparent",padding:item.isCaption ? `${item.captionPaddingEm ?? 0.32}em .55em` : "0",borderRadius:"0",boxDecorationBreak:"clone",WebkitBoxDecorationBreak:"clone",display:item.isCaption ? "block" : "inline",width:item.isCaption ? "100%" : undefined,maxWidth:item.isCaption ? "100%" : "90%",boxSizing:"border-box",whiteSpace:"pre-wrap"}}>{item.captionMode === "karaoke" && item.captionWords?.length ? (() => {
                 const previewWords = captionWordsForKaraoke(item.captionWords, item.captionEnglish || item.text, item.startMs, item.endMs);
@@ -1874,11 +2212,11 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
                   const active = captionPlayheadMs >= word.startMs && captionPlayheadMs < word.endMs;
                   return <span key={index} style={{ color: active ? item.accent : item.color, textShadow: active ? "0 0 12px " + item.accent : "none" }}>{word.text}{index < previewWords.length - 1 ? " " : ""}</span>;
                 })}</span>{(semanticGroups.length > 0 || item.captionTranslation) && <><br/><span style={{color:item.color,fontSize:"0.72em"}}>{semanticGroups.length ? semanticGroups.map((group,index) => <span key={group.id} style={{color:group.id===activeGroupId?item.accent:"#d8d4df",textShadow:group.id===activeGroupId?"0 0 10px "+item.accent:"none"}}>{group.text}{index<semanticGroups.length-1?" ":""}</span>) : item.captionTranslation}</span></>}</>;
-              })() : item.captionTranslation && item.captionMode !== "source" ? <>{item.captionEnglish || item.text}<br/><span style={{color:item.color,fontSize:"0.72em"}}>{item.captionTranslation}</span></> : animation.text}</span>
+              })() : item.captionTranslation && item.captionMode !== "source" ? <>{item.captionEnglish || item.text}<br/><span style={{color:item.color,fontSize:"0.72em"}}>{item.captionTranslation}</span></>  : animation.units ? animation.units.map((unit, unitIndex) => unit.lineBreak ? <br key={unitIndex}/> : <span key={unitIndex} style={{ display: "inline-block", whiteSpace: "pre", color: unit.accent ? item.accent : item.color, opacity: unit.opacity, transform: `translate(${unit.translateXPx * previewScale}px, ${unit.translateYPx * previewScale}px) scale(${unit.scale})`, willChange: "transform,opacity" }}>{unit.text}</span>) : animation.text}</span>
             </span>
           </div>;
         })}
-        <ElementPreview elements={motionElements} playheadMs={playheadMs} previewScale={previewScale} totalDurationMs={totalDuration} selectedElementId={selectedElementId} playing={playing}/>
+        <ElementPreview elements={previewElements} playheadMs={playheadMs} previewScale={previewScale} totalDurationMs={totalDuration} selectedElementId={selectedElementId} playing={playing} envelopeFor={envelopeForOwner}/>
       </div></div>
       <div className="editor-transport">
         <button className="transport-button" title="Voltar ao início" onClick={() => { stopPlayback(); seekTo(0); }}><SkipBack size={15}/></button>
@@ -1916,7 +2254,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
           <div className="motion-colors"><label>Cor do texto<input type="color" value={captionGlobalStyle.color} onChange={event=>updateGlobalCaptionStyle({color:event.target.value})}/></label><label>Cor do destaque<input type="color" value={captionGlobalStyle.accent} onChange={event=>updateGlobalCaptionStyle({accent:event.target.value})}/></label></div>
           <small>As alterações são aplicadas imediatamente a todas as legendas deste projeto e salvas automaticamente.</small>
         </details>}
-      {selectedElement ? <ElementProperties element={selectedElement} onChange={patch => updateElement(selectedElement.id, patch)} onDelete={() => removeElement(selectedElement.id)} onDuplicate={() => duplicateElement(selectedElement)}/> : selectedOverlay ? <><div className="editor-panel-head"><div><b>Imagem sobreposta</b><small>Camada independente</small></div></div><div className="properties-scroll"><div className="property-section"><b>Dimensões proporcionais</b><label>Largura <strong>{Math.round(selectedOverlay.width)} px</strong><input type="range" min="60" max="1080" value={selectedOverlay.width} onChange={event=>{const width=Number(event.target.value);updateOverlay(selectedOverlay.id,{width,height:width/(selectedOverlay.width/Math.max(1,selectedOverlay.height))});}}/></label><small>Arraste a alça no canto inferior direito para redimensionar diretamente no preview.</small></div><div className="property-section"><b>Animação de entrada</b><label>Estilo<select value={selectedOverlay.entranceAnimation||"none"} onChange={event=>updateOverlay(selectedOverlay.id,{entranceAnimation:event.target.value as ImageOverlay["entranceAnimation"]})}><option value="none">Sem animação</option><option value="fade">Aparecer suavemente</option><option value="slide-left">Entrar pela esquerda</option><option value="slide-right">Entrar pela direita</option><option value="slide-up">Entrar por baixo</option><option value="slide-down">Entrar por cima</option></select></label>{(selectedOverlay.entranceAnimation||"none")!=="none"&&<label>Duração <strong>{((selectedOverlay.entranceDurationMs??600)/1000).toFixed(1)} s</strong><input type="range" min="100" max="2000" step="100" value={selectedOverlay.entranceDurationMs??600} onChange={event=>updateOverlay(selectedOverlay.id,{entranceDurationMs:Number(event.target.value)})}/></label>}</div><div className="property-section"><b>Tempo</b><label>Início (s)<input type="number" min="0" step="0.1" value={(selectedOverlay.startMs/1000).toFixed(1)} onChange={event=>updateOverlay(selectedOverlay.id,{startMs:Math.max(0,Number(event.target.value)*1000)})}/></label><label>Saída (s)<input type="number" min={(selectedOverlay.startMs+100)/1000} step="0.1" value={(selectedOverlay.endMs/1000).toFixed(1)} onChange={event=>{const value=Number(event.target.value);if(Number.isFinite(value))updateOverlay(selectedOverlay.id,{endMs:Math.max(selectedOverlay.startMs+100,value*1000)});}}/></label><div className="overlay-duration-actions"><button type="button" title="Diminuir saída em 0,1 segundo" disabled={selectedOverlay.endMs<=selectedOverlay.startMs+100} onClick={()=>updateOverlay(selectedOverlay.id,{endMs:Math.max(selectedOverlay.startMs+100,selectedOverlay.endMs-100)})}>− 0,1 s</button><button type="button" title="Aumentar saída em 0,1 segundo" onClick={()=>updateOverlay(selectedOverlay.id,{endMs:selectedOverlay.endMs+100})}>+ 0,1 s</button><button type="button" title="Estender a imagem até o fim do restante da timeline" onClick={()=>updateOverlay(selectedOverlay.id,{endMs:Math.max(selectedOverlay.startMs+100,timelineContentEndMs)})}>Até o fim da timeline</button></div></div><div className="property-section"><b>Efeito sonoro da imagem</b><label>Som<select value={selectedOverlay.soundId||""} onChange={event=>updateOverlay(selectedOverlay.id,{soundId:event.target.value})}><option value="">Sem efeito sonoro</option>{globalSounds.map(sound=><option key={sound.id} value={sound.id}>{sound.name}</option>)}</select></label><label>Volume <strong>{selectedOverlay.soundVolume}%</strong><input type="range" min="0" max="100" value={selectedOverlay.soundVolume} onChange={event=>updateOverlay(selectedOverlay.id,{soundVolume:Number(event.target.value)})}/></label></div><div className="property-section"><b>Posição</b><label>Horizontal (%)<input type="range" min="0" max="100" value={selectedOverlay.x} onChange={event=>updateOverlay(selectedOverlay.id,{x:Number(event.target.value)})}/></label><label>Vertical (%)<input type="range" min="0" max="100" value={selectedOverlay.y} onChange={event=>updateOverlay(selectedOverlay.id,{y:Number(event.target.value)})}/></label></div><button className="danger-action property-delete" onClick={()=>removeOverlay(selectedOverlay.id)}>Excluir imagem</button></div></> : selectedMotion ? <>
+      {selectedElement ? <ElementProperties element={selectedElement} elements={motionElements} playheadMs={playheadMs} audioClips={audioClipOptions} onChange={patch => updateElement(selectedElement.id, patch)} onDelete={() => removeElement(selectedElement.id)} onDuplicate={() => duplicateElement(selectedElement)}/> : selectedOverlay ? <><div className="editor-panel-head"><div><b>Imagem sobreposta</b><small>Camada independente</small></div></div><div className="properties-scroll"><div className="property-section"><b>Dimensões proporcionais</b><label>Largura <strong>{Math.round(selectedOverlay.width)} px</strong><input type="range" min="60" max="1080" value={selectedOverlay.width} onChange={event=>{const width=Number(event.target.value);updateOverlay(selectedOverlay.id,{width,height:width/(selectedOverlay.width/Math.max(1,selectedOverlay.height))});}}/></label><small>Arraste a alça no canto inferior direito para redimensionar diretamente no preview.</small></div><div className="property-section"><b>Animação de entrada</b><label>Estilo<select value={selectedOverlay.entranceAnimation||"none"} onChange={event=>updateOverlay(selectedOverlay.id,{entranceAnimation:event.target.value as ImageOverlay["entranceAnimation"]})}><option value="none">Sem animação</option><option value="fade">Aparecer suavemente</option><option value="slide-left">Entrar pela esquerda</option><option value="slide-right">Entrar pela direita</option><option value="slide-up">Entrar por baixo</option><option value="slide-down">Entrar por cima</option></select></label>{(selectedOverlay.entranceAnimation||"none")!=="none"&&<label>Duração <strong>{((selectedOverlay.entranceDurationMs??600)/1000).toFixed(1)} s</strong><input type="range" min="100" max="2000" step="100" value={selectedOverlay.entranceDurationMs??600} onChange={event=>updateOverlay(selectedOverlay.id,{entranceDurationMs:Number(event.target.value)})}/></label>}</div><div className="property-section"><b>Tempo</b><label>Início (s)<input type="number" min="0" step="0.1" value={(selectedOverlay.startMs/1000).toFixed(1)} onChange={event=>updateOverlay(selectedOverlay.id,{startMs:Math.max(0,Number(event.target.value)*1000)})}/></label><label>Saída (s)<input type="number" min={(selectedOverlay.startMs+100)/1000} step="0.1" value={(selectedOverlay.endMs/1000).toFixed(1)} onChange={event=>{const value=Number(event.target.value);if(Number.isFinite(value))updateOverlay(selectedOverlay.id,{endMs:Math.max(selectedOverlay.startMs+100,value*1000)});}}/></label><div className="overlay-duration-actions"><button type="button" title="Diminuir saída em 0,1 segundo" disabled={selectedOverlay.endMs<=selectedOverlay.startMs+100} onClick={()=>updateOverlay(selectedOverlay.id,{endMs:Math.max(selectedOverlay.startMs+100,selectedOverlay.endMs-100)})}>− 0,1 s</button><button type="button" title="Aumentar saída em 0,1 segundo" onClick={()=>updateOverlay(selectedOverlay.id,{endMs:selectedOverlay.endMs+100})}>+ 0,1 s</button><button type="button" title="Estender a imagem até o fim do restante da timeline" onClick={()=>updateOverlay(selectedOverlay.id,{endMs:Math.max(selectedOverlay.startMs+100,timelineContentEndMs)})}>Até o fim da timeline</button></div></div><div className="property-section"><b>Efeito sonoro da imagem</b><label>Som<select value={selectedOverlay.soundId||""} onChange={event=>updateOverlay(selectedOverlay.id,{soundId:event.target.value})}><option value="">Sem efeito sonoro</option>{globalSounds.map(sound=><option key={sound.id} value={sound.id}>{sound.name}</option>)}</select></label><label>Volume <strong>{selectedOverlay.soundVolume}%</strong><input type="range" min="0" max="100" value={selectedOverlay.soundVolume} onChange={event=>updateOverlay(selectedOverlay.id,{soundVolume:Number(event.target.value)})}/></label></div><div className="property-section"><b>Posição</b><label>Horizontal (%)<input type="range" min="0" max="100" value={selectedOverlay.x} onChange={event=>updateOverlay(selectedOverlay.id,{x:Number(event.target.value)})}/></label><label>Vertical (%)<input type="range" min="0" max="100" value={selectedOverlay.y} onChange={event=>updateOverlay(selectedOverlay.id,{y:Number(event.target.value)})}/></label></div><ParentProperties childId={selectedOverlay.id} parentId={selectedOverlay.parentId} elements={motionElements} onChange={parentId=>updateOverlay(selectedOverlay.id,{parentId})}/><ColorGradeProperties grade={selectedOverlay.colorGrade} onChange={colorGrade=>updateOverlay(selectedOverlay.id,{colorGrade})} onPickLut={pickColorGradeLut}/><EffectProperties effects={selectedOverlay.effects} allowStroke={false} onChange={effects=>updateOverlay(selectedOverlay.id,{effects})}/><button className="danger-action property-delete" onClick={()=>removeOverlay(selectedOverlay.id)}>Excluir imagem</button></div></> : selectedMotion ? <>
         <div className="editor-panel-head"><div><b>{selectedMotion.isCaption ? "Propriedades da legenda" : "Propriedades do texto"}</b><small>{selectedMotion.isCaption ? "Conteúdo falado, estilo, fundo e sincronização." : "Tipografia, composição, animação e efeitos."}</small></div></div>
         {selectedMotion.isCaption && <div className="caption-quick-actions">
           <button type="button" className="secondary-action" onClick={splitSelectedCaption} title="Dividir legenda"><Scissors size={12}/> Dividir</button>
@@ -1973,11 +2311,22 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
               {selectedMotion.preset==="typewriter"
                 ? <label>Duração da escrita <strong>{((selectedMotion.typewriterDurationMs ?? 1500)/1000).toFixed(2)} s</strong><input type="range" min="100" max="5000" step="50" value={Math.max(100,Math.min(5000,selectedMotion.typewriterDurationMs ?? 1500))} onChange={event=>updateMotion(selectedMotion.id,{typewriterDurationMs:Number(event.target.value)})}/></label>
                 : <label>Tempo da animação de entrada <strong>{((selectedMotion.entranceDurationMs ?? 700)/1000).toFixed(2)} s</strong><input type="range" min="100" max="5000" step="50" value={Math.max(100,Math.min(5000,selectedMotion.entranceDurationMs ?? 700))} onChange={event=>updateMotion(selectedMotion.id,{entranceDurationMs:Number(event.target.value)})}/></label>}
+              {(selectedMotion.preset==="words"||selectedMotion.preset==="letters"||selectedMotion.preset==="words-slide") && <>
+                <label>Atraso entre {selectedMotion.preset==="letters"?"letras":"palavras"} <strong>{selectedMotion.staggerMs ?? (selectedMotion.preset==="letters"?45:90)} ms</strong><input type="range" min="0" max="400" step="5" value={selectedMotion.staggerMs ?? (selectedMotion.preset==="letters"?45:90)} onChange={event=>updateMotion(selectedMotion.id,{staggerMs:Number(event.target.value)})}/></label>
+                <label>Duração de cada {selectedMotion.preset==="letters"?"letra":"palavra"} <strong>{selectedMotion.unitDurationMs ?? 450} ms</strong><input type="range" min="100" max="1500" step="25" value={selectedMotion.unitDurationMs ?? 450} onChange={event=>updateMotion(selectedMotion.id,{unitDurationMs:Number(event.target.value)})}/></label>
+                <label>Curva<select value={selectedMotion.textEasing ?? (selectedMotion.preset==="letters"?"easeOutBack":"easeOutExpo")} onChange={event=>updateMotion(selectedMotion.id,{textEasing:event.target.value as MotionGraphic["textEasing"]})}><option value="easeOutExpo">Suave rápida (expo)</option><option value="easeOutBack">Com overshoot (back)</option><option value="linear">Linear</option></select></label>
+                <label>Distância <strong>{selectedMotion.risePx ?? 42} px</strong><input type="range" min="0" max="200" step="2" value={selectedMotion.risePx ?? 42} onChange={event=>updateMotion(selectedMotion.id,{risePx:Number(event.target.value)})}/></label>
+                <label>Saída<select value={selectedMotion.exitFade?"fade":"none"} onChange={event=>updateMotion(selectedMotion.id,{exitFade:event.target.value==="fade"})}><option value="none">Corte seco</option><option value="fade">Fade nos últimos 250 ms</option></select></label>
+              </>}
               <label>Efeito sonoro<select value={selectedMotion.soundId || ""} onChange={event=>updateMotion(selectedMotion.id,{soundId:event.target.value,sound:"none"})}><option value="">Sem efeito sonoro</option>{globalSounds.map(sound=><option key={sound.id} value={sound.id}>{sound.name}</option>)}</select></label>
               <label>Volume do efeito <strong>{selectedMotion.soundVolume ?? 80}%</strong><input type="range" min="0" max="100" value={selectedMotion.soundVolume ?? 80} onChange={event=>updateMotion(selectedMotion.id,{soundVolume:Number(event.target.value)})}/></label>
               <div className="motion-colors"><label>Texto<input type="color" value={selectedMotion.color} onChange={event=>updateMotion(selectedMotion.id,{color:event.target.value})}/></label><label>Destaque<input type="color" value={selectedMotion.accent} onChange={event=>updateMotion(selectedMotion.id,{accent:event.target.value})}/></label></div>
             </details>
             <details open className="property-section"><summary>Posição</summary><label>Horizontal <strong>{Math.round(selectedMotion.x)}%</strong><input type="range" min="0" max="100" value={selectedMotion.x} onChange={event=>updateMotion(selectedMotion.id,{x:Number(event.target.value)})}/></label><label>Vertical <strong>{Math.round(selectedMotion.y)}%</strong><input type="range" min="0" max="100" value={selectedMotion.y} onChange={event=>updateMotion(selectedMotion.id,{y:Number(event.target.value)})}/></label><button className="secondary-action" onClick={()=>updateMotion(selectedMotion.id,{x:50,y:50})}>Centralizar</button></details>
+            {!selectedMotion.isCaption && <ParentProperties childId={selectedMotion.id} parentId={selectedMotion.parentId} elements={motionElements} onChange={parentId=>updateMotion(selectedMotion.id,{parentId})}/>}
+            <EffectProperties effects={selectedMotion.effects} allowStroke onChange={effects=>updateMotion(selectedMotion.id,{effects})}/>
+            {!selectedMotion.isCaption && <ExpressionProperties expressions={selectedMotion.expressions} audioClips={audioClipOptions} onChange={expressions=>updateMotion(selectedMotion.id,{expressions})}/>}
+            <KeyframeProperties keyframes={selectedMotion.keyframes} startMs={selectedMotion.startMs} endMs={selectedMotion.endMs} playheadMs={playheadMs} baseX={selectedMotion.x} baseY={selectedMotion.y} onChange={keyframes=>updateMotion(selectedMotion.id,{keyframes})}/>
           </>}
           <button className="danger-action property-delete" onClick={()=>removeMotion(selectedMotion.id)}>Excluir {selectedMotion.isCaption ? "legenda" : "texto"}</button>
         </div>
@@ -1993,6 +2342,8 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
             {(selectedAsset.kind === "audio" || selectedAsset.kind === "video") && <label className="volume-control">Volume {selectedAsset.kind === "audio" ? "do áudio" : "do vídeo"} <strong>{selectedClip.volume}%</strong><input type="range" min={0} max={100} value={selectedClip.volume} onChange={event => updateClip(selectedClip.id, { volume: Number(event.target.value) })}/></label>}
             {selectedAsset.kind === "image" && <div className="property-section"><b>Movimento da imagem</b><label className="property-control">Movimento de câmera<select value={selectedClip.cameraMotion ?? "none"} onChange={event => updateClip(selectedClip.id, { cameraMotion: event.target.value as TimelineClip["cameraMotion"] })}><option value="none">Sem movimento</option><option value="zoom-in">Zoom lento de aproximação</option><option value="zoom-out">Zoom lento de afastamento</option><option value="pan-left">Câmera para a esquerda</option><option value="pan-right">Câmera para a direita</option><option value="pan-up">Câmera para cima</option><option value="pan-down">Câmera para baixo</option></select></label></div>}
             {selectedAsset.kind !== "audio" && <div className="property-section"><b>Transição de entrada</b><label className="property-control">Tipo<select value={selectedClip.transitionType ?? "fade-black"} onChange={event=>updateClip(selectedClip.id,{transitionType:event.target.value as TimelineClip["transitionType"]})}><option value="fade-black">Fade para preto</option><option value="fade-white">Fade para branco</option><option value="flash">Flash branco</option></select></label><label className="property-control">Duração <strong>{selectedClip.transitionMs ?? 500} ms</strong><input type="range" min={0} max={2000} step={50} value={selectedClip.transitionMs ?? 500} onChange={event => updateClip(selectedClip.id, { transitionMs: Number(event.target.value) })}/></label><button className="secondary-action" onClick={()=>updateClip(selectedClip.id,{transitionMs:0})}>Remover transição</button></div>}
+            {selectedAsset.kind !== "audio" && <ColorGradeProperties grade={selectedClip.colorGrade} onChange={colorGrade=>updateClip(selectedClip.id,{colorGrade})} onPickLut={pickColorGradeLut}/>}
+            {selectedAsset.kind !== "audio" && <EffectProperties effects={selectedClip.effects} allowStroke={false} onChange={effects=>updateClip(selectedClip.id,{effects})}/>}
             <label className="property-control">Posição na timeline <strong>{timeLabel(selectedClip.timelineStartMs)}</strong><input type="range" min={0} max={Math.max(1000, totalDuration + 10000)} step={100} value={selectedClip.timelineStartMs} onChange={event => updateClip(selectedClip.id, { timelineStartMs: Number(event.target.value) })}/><input className="numeric-time-input" type="number" min="0" step="0.1" value={(selectedClip.timelineStartMs/1000).toFixed(1)} aria-label="Posição na timeline em segundos" onChange={event=>{const value=Number(event.target.value);if(event.target.value!==""&&Number.isFinite(value))updateClip(selectedClip.id,{timelineStartMs:Math.max(0,value*1000)});}}/></label>
           </> : <div className="editor-empty"><MousePointer2 size={24}/><b>Nenhum clipe selecionado</b><p>Adicione uma mídia à timeline para ajustar seus parâmetros.</p></div>}
         </div>
@@ -2088,6 +2439,10 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
         <div className="motion-track-row timeline-motion-row mg-track-row"><div className="track-label">ELEMENTOS</div><div className="track-clips timeline-canvas motion-timeline" style={{width:Math.max(100,timelineZoom)+"%"}} onClick={event=>{if((event.target as HTMLElement).closest(".motion-timeline-clip"))return;const rect=event.currentTarget.getBoundingClientRect();if(!rect.width)return;const atMs=Math.max(0,Math.min(scale,((event.clientX-rect.left)/rect.width)*scale));setTimelineInsertAtMs(atMs);setPlayheadMs(atMs);setPreviewTick(value=>value+1);stopPlayback();}}>
           {motionElements.filter(item=>item.visible!==false).map(item=><button key={item.id} type="button" className={"motion-timeline-clip mg-timeline-clip"+(selectedElementId===item.id?" selected":"")} style={{left:(item.kind==="progress-bar"?0:item.startMs)/scale*100+"%",width:Math.max(3,((item.kind==="progress-bar"?totalDuration:item.endMs)-(item.kind==="progress-bar"?0:item.startMs))/scale*100)+"%"}} onClick={event=>{event.stopPropagation();selectElement(item);}}><b>{motionElementLabel(item)}</b><small>{MOTION_ELEMENT_LABELS[item.kind]}</small></button>)}
           {!motionElements.some(item=>item.visible!==false)&&<span className="track-hint">{motionElements.length?"Todos os elementos estão ocultos. Reative-os no painel Texto.":"Adicione elementos no painel Texto"}</span>}<div className="timeline-cursor" style={{left:playheadMs/scale*100+"%"}}/>
+        </div></div>
+        <div className="motion-track-row timeline-motion-row mg-track-row"><div className="track-label">PRÉ-COMP.</div><div className="track-clips timeline-canvas motion-timeline" style={{width:Math.max(100,timelineZoom)+"%"}} onClick={event=>{if((event.target as HTMLElement).closest(".motion-timeline-clip"))return;const rect=event.currentTarget.getBoundingClientRect();if(!rect.width)return;const atMs=Math.max(0,Math.min(scale,((event.clientX-rect.left)/rect.width)*scale));setTimelineInsertAtMs(atMs);setPlayheadMs(atMs);setPreviewTick(value=>value+1);stopPlayback();}}>
+          {precompInstances.filter(item=>item.visible!==false).map(item=>{const definition=precomps.find(def=>def.id===item.precompId);if(!definition)return null;return <button key={item.id} type="button" className={"motion-timeline-clip mg-timeline-clip"+(selectedPrecompInstanceId===item.id?" selected":"")} style={{left:item.startMs/scale*100+"%",width:Math.max(3,definition.durationMs/scale*100)+"%"}} onClick={event=>{event.stopPropagation();setSelectedPrecompInstanceId(item.id);setActiveTool("text");seekTo(item.startMs);}}><b>{definition.name}</b><small>Pré-composição</small></button>;})}
+          {!precompInstances.some(item=>item.visible!==false)&&<span className="track-hint">{precompInstances.length?"Todas as instâncias estão ocultas. Reative-as no painel Texto.":"Crie uma pré-composição no painel Texto"}</span>}<div className="timeline-cursor" style={{left:playheadMs/scale*100+"%"}}/>
         </div></div>
       </div>
       {audioClips.map(clip=>{const asset=assets.find(item=>item.id===clip.assetId);const url=mediaUrls[clip.assetId];return asset&&url?<audio key={clip.id} ref={node=>{audioRefs.current[clip.id]=node;}} src={url} preload="metadata" onLoadedMetadata={event=>{const durationMs=event.currentTarget.duration*1000;if(!Number.isFinite(durationMs)||durationMs<=0)return;const measuredDurationMs=Math.round(durationMs);setMediaDurations(current=>({...current,[asset.id]:measuredDurationMs}));setClips(current=>current.map(item=>{if(item.assetId!==asset.id)return item;const shouldExpandDefault=item.sourceDurationMs==null&&item.sourceEndMs===30000;const shouldClamp=item.sourceEndMs>durationMs;return {...item,sourceDurationMs:measuredDurationMs,sourceEndMs:shouldExpandDefault||shouldClamp?measuredDurationMs:item.sourceEndMs};}));}}/>:null;})}

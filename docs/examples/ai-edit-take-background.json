@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "ops": [
+    { "op": "add_element", "id": "fundo-take", "kind": "background", "startMs": 0, "durationMs": 39000, "x": 50, "y": 50, "width": 1080, "height": 1920, "entrance": "fade", "entranceDurationMs": 800, "background": { "variant": "particles", "particleCount": 45, "particleSize": 7, "particleColor": "#84cc16", "particleOpacity": 0.35, "particleSpeed": 55, "particleSpread": 0.7, "seed": 7, "baseColor": "#ffffff", "baseOpacity": 0 } }
+  ]
+}

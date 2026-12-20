@@ -1,0 +1,22 @@
+{
+  "version": "1.0",
+  "ops": [
+    { "op": "add_element", "id": "cam-fundo", "kind": "null", "text": "Câmera fundo", "startMs": 0, "durationMs": 11000, "x": 50, "y": 50 },
+    { "op": "add_element", "id": "cam-frente", "kind": "null", "text": "Câmera frente", "startMs": 0, "durationMs": 11000, "x": 50, "y": 50 },
+    { "op": "set_keyframes", "id": "cam-fundo", "property": "x", "keyframes": [
+      { "timeMs": 0, "value": 50, "easing": "easeInOut" },
+      { "timeMs": 4000, "value": 47, "easing": "linear" }
+    ] },
+    { "op": "set_keyframes", "id": "cam-frente", "property": "x", "keyframes": [
+      { "timeMs": 0, "value": 50, "easing": "easeInOut" },
+      { "timeMs": 4000, "value": 42, "easing": "linear" }
+    ] },
+    { "op": "set_keyframes", "id": "cam-frente", "property": "scale", "keyframes": [
+      { "timeMs": 0, "value": 1, "easing": "easeOut" },
+      { "timeMs": 4000, "value": 1.08, "easing": "linear" }
+    ] },
+    { "op": "set_parent", "id": "TROCAR_PELO_ID_DA_IMAGEM_DE_FUNDO", "parentId": "cam-fundo" },
+    { "op": "set_parent", "id": "TROCAR_PELO_ID_DO_TITULO", "parentId": "cam-frente" },
+    { "op": "set_parent", "id": "TROCAR_PELO_ID_DA_EXPRESSAO", "parentId": "cam-frente" }
+  ]
+}

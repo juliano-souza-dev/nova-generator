@@ -7,6 +7,15 @@ import { getLucideIconExportOffset } from "../motion-graphics/icon-layout";
 import { lucideIconLibrary, renderLucideIconPng } from "../motion-graphics/icon-library";
 import type { LucideIconName } from "../motion-graphics/icon-library";
 import type { MotionElement } from "../motion-graphics/elements";
+import { normalizeKeyframes } from "../motion-graphics/keyframes";
+import { normalizeEffects } from "../motion-graphics/effects";
+import { normalizeColorGrade } from "../motion-graphics/color-grade";
+import { normalizeVectorShape } from "../motion-graphics/shapes";
+import { normalizeBackground } from "../motion-graphics/backgrounds";
+import { expressionsForExport, parentChainForExport } from "../motion-graphics/parenting";
+import type { ExportEnvelopeResolver } from "../motion-graphics/parenting";
+import { expandPrecompInstances } from "../motion-graphics/precomp";
+import type { PrecompDefinition, PrecompInstance } from "../motion-graphics/precomp";
 
 export type ExportTimelineInput = {
   projectId: string;
@@ -17,9 +26,29 @@ export type ExportTimelineInput = {
   textLayers: MotionGraphic[];
   imageOverlays: ImageOverlay[];
   motionElements: MotionElement[];
+  /** Pré-composições: expandidas aqui e mescladas às camadas soltas. */
+  precomps?: PrecompDefinition[];
+  precompInstances?: PrecompInstance[];
+  /**
+   * Envelope amostrado p/ pulse-audio (expressions.ts): o editor resolve
+   * clipe/asset e devolve o envelope recortado da janela da camada.
+   * Ausente/sem envelope = pulso 0 no export (fallback documentado).
+   */
+  audioEnvelopeFor?: ExportEnvelopeResolver;
 };
 
 export async function buildExportTimelinePayload(input: ExportTimelineInput) {
+  // Pré-composições renderizam pela expansão (precomp.ts): as camadas
+  // achatadas entram nas mesmas listas de sempre, com o nulo virtual da
+  // instância viajando no parentChain — nenhum caminho novo no Rust.
+  const expanded = expandPrecompInstances(input.precomps ?? [], input.precompInstances ?? []);
+  input = {
+    ...input,
+    motion: [...input.motion, ...expanded.texts],
+    textLayers: [...input.textLayers, ...expanded.texts],
+    imageOverlays: [...input.imageOverlays, ...expanded.overlays],
+    motionElements: [...input.motionElements, ...expanded.elements],
+  };
   const exportClips = input.clips.flatMap(clip => {
     const asset = input.assets.find(item => item.id === clip.assetId);
     return asset ? [{
@@ -34,6 +63,10 @@ export async function buildExportTimelinePayload(input: ExportTimelineInput) {
       // Sem transição escolhida = sem fade (igual ao preview).
       transitionType: clip.transitionType,
       transitionMs: clip.transitionType ? (clip.transitionMs ?? 0) : 0,
+      // Efeitos empilháveis (effects.ts); clipe de áudio não tem.
+      effects: asset.kind === "audio" ? undefined : normalizeEffects(clip.effects),
+      // Color grading (color-grade.ts); clipe de áudio não tem.
+      colorGrade: asset.kind === "audio" ? undefined : normalizeColorGrade(clip.colorGrade),
     }] : [];
   });
 
@@ -44,11 +77,34 @@ export async function buildExportTimelinePayload(input: ExportTimelineInput) {
       const iconName = item.lucideIconName as LucideIconName | undefined;
       const animationTiming = motionAnimationTiming(item);
       return {
+        id: item.id,
+        // Parenting (parenting.ts): cadeia de nulos p/ o Rust compor o
+        // transform final; legendas nunca têm pai.
+        parentId: item.isCaption ? undefined : item.parentId,
+        parentChain: item.isCaption
+          ? undefined
+          : parentChainForExport(item, input.motionElements, input.audioEnvelopeFor),
         startMs: Math.round(item.startMs),
         endMs: Math.round(item.endMs),
         entranceDurationMs: animationTiming.entranceDurationMs,
         typewriterDurationMs: animationTiming.typewriterDurationMs,
         preset: item.preset,
+        staggerMs: item.staggerMs,
+        unitDurationMs: item.unitDurationMs,
+        textEasing: item.textEasing,
+        risePx: item.risePx,
+        exitFade: item.exitFade,
+        // Keyframes (relativos ao início); o Rust espelha as curvas em
+        // expressões FFmpeg (export/keyframes.rs). Legendas nunca têm.
+        keyframes: item.isCaption ? undefined : normalizeKeyframes(item.keyframes),
+        effects: item.isCaption ? undefined : normalizeEffects(item.effects),
+        // Expressões (expressions.ts); pulse-audio leva o envelope
+        // amostrado da janela da camada p/ o Rust interpolar.
+        expressions: item.isCaption ? undefined : expressionsForExport(
+          item.expressions, item.startMs, 0, item.endMs - item.startMs,
+          input.audioEnvelopeFor,
+        ),
+        accent: item.accent,
         x: item.x,
         y: item.y,
         text: item.isCaption
@@ -83,6 +139,9 @@ export async function buildExportTimelinePayload(input: ExportTimelineInput) {
     clips: exportClips,
     motion,
     imageOverlays: input.imageOverlays.filter(item => item.visible !== false).map(item => ({
+      id: item.id,
+      parentId: item.parentId,
+      parentChain: parentChainForExport(item, input.motionElements, input.audioEnvelopeFor),
       assetId: item.assetId,
       startMs: item.startMs,
       endMs: item.endMs,
@@ -94,8 +153,18 @@ export async function buildExportTimelinePayload(input: ExportTimelineInput) {
       soundVolume: item.soundVolume,
       entranceAnimation: item.entranceAnimation || "none",
       entranceDurationMs: Math.min(Math.max(100, Math.min(3000, item.entranceDurationMs ?? 600)), Math.max(1, item.endMs - item.startMs)),
+      effects: normalizeEffects(item.effects),
+      colorGrade: normalizeColorGrade(item.colorGrade),
     })),
-    motionElements: input.motionElements.filter(item => item.visible !== false).map(item => ({
+    // Objeto nulo nunca renderiza: só viaja dentro do parentChain dos filhos.
+    motionElements: input.motionElements
+      .filter(item => item.visible !== false && item.kind !== "null")
+      .map(item => ({
+      id: item.id,
+      parentId: item.kind === "progress-bar" ? undefined : item.parentId,
+      parentChain: item.kind === "progress-bar"
+        ? undefined
+        : parentChainForExport(item, input.motionElements, input.audioEnvelopeFor),
       kind: item.kind,
       text: item.text,
       startMs: Math.round(item.startMs),
@@ -118,6 +187,16 @@ export async function buildExportTimelinePayload(input: ExportTimelineInput) {
       glowRadius: Math.round(item.glowRadius),
       glowIntensity: item.glowIntensity,
       glowPulse: item.glowPulse,
+      keyframes: item.kind === "progress-bar" ? undefined : normalizeKeyframes(item.keyframes),
+      effects: item.kind === "progress-bar" ? undefined : normalizeEffects(item.effects),
+      expressions: item.kind === "progress-bar" ? undefined : expressionsForExport(
+        item.expressions, item.startMs, 0, item.endMs - item.startMs,
+        input.audioEnvelopeFor,
+      ),
+      // Shape layer vetorial + trim paths (shapes.ts -> export/shapes.rs).
+      vector: item.kind === "shape" ? normalizeVectorShape(item.vector, item.shape, item.color) : undefined,
+      // Fundo animado (backgrounds.ts -> export/backgrounds.rs).
+      background: item.kind === "background" ? normalizeBackground(item.background) : undefined,
     })),
     soundEffects: [
       ...input.textLayers.filter(item => !!item.soundId).map(item => ({

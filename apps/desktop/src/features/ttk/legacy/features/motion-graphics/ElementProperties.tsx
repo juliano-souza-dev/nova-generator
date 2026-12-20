@@ -1,9 +1,25 @@
 import { Copy, Trash2 } from "lucide-react";
 import { MOTION_ELEMENT_LABELS, MOTION_ELEMENT_SHAPE_LABELS } from "./elements";
+import KeyframeProperties from "./KeyframeProperties";
+import ParentProperties from "./ParentProperties";
+import EffectProperties from "./EffectProperties";
+import ExpressionProperties from "./ExpressionProperties";
+import BackgroundProperties from "./BackgroundProperties";
+import { defaultBackground } from "./backgrounds";
+import type { AudioClipOption } from "./ExpressionProperties";
 import type { MotionElement, MotionElementEntrance, MotionElementShape } from "./elements";
+import { defaultVectorShape, isClosedVectorShape, normalizeVectorShape, VECTOR_DIRECTION_LABELS } from "./shapes";
+import type { VectorShapeDirection, VectorShapeSpec } from "./shapes";
+import { KEYFRAME_EASINGS, KEYFRAME_EASING_LABELS } from "./keyframes";
+import type { KeyframeEasing } from "./keyframes";
 
 type Props = {
   element: MotionElement;
+  /** Todos os elementos (opções de pai = objetos nulos). */
+  elements: MotionElement[];
+  playheadMs: number;
+  /** Clipes de áudio/vídeo da timeline (pulse-audio). */
+  audioClips?: AudioClipOption[];
   onChange: (patch: Partial<MotionElement>) => void;
   onDelete: () => void;
   onDuplicate: () => void;
@@ -16,43 +32,173 @@ const POSITION_PRESETS: Array<{ label: string; x: number; y: number }> = [
 ];
 
 /** Property editor for one motion-graphics element (right panel). */
-export default function ElementProperties({ element, onChange, onDelete, onDuplicate }: Props) {
+export default function ElementProperties({ element, elements, playheadMs, audioClips, onChange, onDelete, onDuplicate }: Props) {
   const isText = element.kind === "title" || element.kind === "lower-third";
   const isProgress = element.kind === "progress-bar";
+  const isNull = element.kind === "null";
+  const isBackground = element.kind === "background";
   const durationSeconds = Math.max(0.3, (element.endMs - element.startMs) / 1000);
 
   return <>
     <div className="editor-panel-head">
       <div>
         <b>{MOTION_ELEMENT_LABELS[element.kind]}</b>
-        <small>Elemento de motion graphics</small>
+        <small>{isNull ? "Camada invisível de controle — só marcador no preview, nunca no vídeo" : isBackground ? "Partículas, gradiente vivo ou grade — atrás dos outros elementos se for o primeiro da lista" : "Elemento de motion graphics"}</small>
       </div>
     </div>
     <div className="properties-scroll">
-      {isText && <details open className="property-section">
-        <summary>Conteúdo</summary>
+      {(isText || isNull) && <details open className="property-section">
+        <summary>{isNull ? "Nome" : "Conteúdo"}</summary>
         <label>Texto<textarea
           className="motion-textarea"
           rows={3}
           value={element.text}
           maxLength={500}
           onChange={event => onChange({ text: event.target.value })}
-          placeholder="Ex.: Aprenda *inglês* de verdade"
+          placeholder={isNull ? "Ex.: Câmera, Fundo, Frente" : "Ex.: Aprenda *inglês* de verdade"}
         /></label>
-        <small className="mg-hint">Use *asteriscos* ao redor da palavra-chave para destacá-la na cor de destaque.</small>
+        {isNull
+          ? <small className="mg-hint">Vincule textos, elementos e imagens a este nulo (seção Pai nas propriedades deles) e anime o transform dele — todos os filhos seguem juntos.</small>
+          : <small className="mg-hint">Use *asteriscos* ao redor da palavra-chave para destacá-la na cor de destaque.</small>}
       </details>}
 
       {element.kind === "shape" && <details open className="property-section">
         <summary>Forma</summary>
         <label>Tipo<select
           value={element.shape}
-          onChange={event => onChange({ shape: event.target.value as MotionElementShape })}
+          onChange={event => {
+            const shape = event.target.value as MotionElementShape;
+            onChange({
+              shape,
+              vector: element.vector
+                ? normalizeVectorShape(element.vector, shape, element.color)
+                : undefined,
+            });
+          }}
         >
           {(Object.keys(MOTION_ELEMENT_SHAPE_LABELS) as MotionElementShape[]).map(shape => (
             <option key={shape} value={shape}>{MOTION_ELEMENT_SHAPE_LABELS[shape]}</option>
           ))}
         </select></label>
       </details>}
+
+      {element.kind === "shape" && <details open className="property-section">
+        <summary>Traço e trim paths</summary>
+        <label className="mg-checkbox"><input
+          type="checkbox" checked={!!element.vector}
+          onChange={event => onChange({
+            vector: event.target.checked
+              ? {
+                  ...defaultVectorShape(element.shape, element.color),
+                  // Ligar já vem desenhando: trim 0 -> 100% em 0,7 s.
+                  trimDurationMs: 700,
+                }
+              : undefined,
+            entrance: event.target.checked ? "none" : element.entrance,
+          })}
+        /> Forma vetorial desenhável (traço + trim)</label>
+        {element.vector && (() => {
+          const vector = element.vector;
+          const patchVector = (patch: Partial<VectorShapeSpec>) =>
+            onChange({ vector: normalizeVectorShape({ ...vector, ...patch }, element.shape, element.color) });
+          const closed = isClosedVectorShape(element.shape);
+          const animated = vector.trimDurationMs > 0;
+          return <>
+            <div className="motion-colors">
+              <label>Cor do traço<input
+                type="color" value={vector.strokeColor}
+                onChange={event => patchVector({ strokeColor: event.target.value })}
+              /></label>
+              {closed && vector.fillEnabled && <label>Preenchimento<input
+                type="color" value={vector.fillColor}
+                onChange={event => patchVector({ fillColor: event.target.value })}
+              /></label>}
+            </div>
+            <label>Espessura do traço <strong>{Math.round(vector.strokeWidth)} px</strong><input
+              type="range" min="2" max="60" step="1" value={vector.strokeWidth}
+              onChange={event => patchVector({ strokeWidth: Number(event.target.value) })}
+            /></label>
+            {element.shape === "rounded-rect" && <label>Raio dos cantos <strong>{Math.round(vector.cornerRadius)} px</strong><input
+              type="range" min="0" max="300" step="2" value={vector.cornerRadius}
+              onChange={event => patchVector({ cornerRadius: Number(event.target.value) })}
+            /></label>}
+            {element.shape === "underline" && <label>Curva do sublinhado <strong>{Math.round(vector.curve)} px</strong><input
+              type="range" min="0" max="120" step="1" value={vector.curve}
+              onChange={event => patchVector({ curve: Number(event.target.value) })}
+            /></label>}
+            {closed && <>
+              <label className="mg-checkbox"><input
+                type="checkbox" checked={vector.fillEnabled}
+                onChange={event => patchVector({ fillEnabled: event.target.checked })}
+              /> Preenchimento</label>
+              {vector.fillEnabled && <label>Opacidade do preenchimento <strong>{Math.round(vector.fillOpacity * 100)}%</strong><input
+                type="range" min="0" max="100" value={Math.round(vector.fillOpacity * 100)}
+                onChange={event => patchVector({ fillOpacity: Number(event.target.value) / 100 })}
+              /></label>}
+            </>}
+            {!closed && <>
+              <label className="mg-checkbox"><input
+                type="checkbox" checked={vector.arrowHead}
+                onChange={event => patchVector({ arrowHead: event.target.checked })}
+              /> Ponta de seta</label>
+              {vector.arrowHead && <label>Tamanho da ponta <strong>{Math.round(vector.arrowHeadSize)} px</strong><input
+                type="range" min="12" max="160" step="2" value={vector.arrowHeadSize}
+                onChange={event => patchVector({ arrowHeadSize: Number(event.target.value) })}
+              /></label>}
+            </>}
+            <label className="mg-checkbox"><input
+              type="checkbox" checked={vector.roundCap}
+              onChange={event => patchVector({ roundCap: event.target.checked })}
+            /> Ponta do traço arredondada</label>
+            <label>Direção do desenho<select
+              value={vector.direction}
+              onChange={event => patchVector({ direction: event.target.value as VectorShapeDirection })}
+            >
+              {(Object.keys(VECTOR_DIRECTION_LABELS) as VectorShapeDirection[]).map(direction => (
+                <option key={direction} value={direction}>{VECTOR_DIRECTION_LABELS[direction]}</option>
+              ))}
+            </select></label>
+            <label>Trim início <strong>{Math.round(vector.trimStart * 100)}%</strong><input
+              type="range" min="0" max="100" value={Math.round(vector.trimStart * 100)}
+              onChange={event => patchVector({ trimStart: Number(event.target.value) / 100 })}
+            /></label>
+            <label>Trim fim <strong>{Math.round(vector.trimEnd * 100)}%</strong><input
+              type="range" min="0" max="100" value={Math.round(vector.trimEnd * 100)}
+              onChange={event => patchVector({ trimEnd: Number(event.target.value) / 100 })}
+            /></label>
+            <label className="mg-checkbox"><input
+              type="checkbox" checked={animated}
+              onChange={event => patchVector(event.target.checked
+                ? { trimDurationMs: 700, trimFromStart: vector.trimStart, trimFromEnd: vector.trimStart }
+                : { trimDurationMs: 0 })}
+            /> Animar o trim (desenhar)</label>
+            {animated && <>
+              <label>Atraso do desenho <strong>{(vector.trimDelayMs / 1000).toFixed(2)} s</strong><input
+                type="range" min="0" max="3000" step="50" value={vector.trimDelayMs}
+                onChange={event => patchVector({ trimDelayMs: Number(event.target.value) })}
+              /></label>
+              <label>Duração do desenho <strong>{(vector.trimDurationMs / 1000).toFixed(2)} s</strong><input
+                type="range" min="100" max="5000" step="50" value={vector.trimDurationMs}
+                onChange={event => patchVector({ trimDurationMs: Number(event.target.value) })}
+              /></label>
+              <label>Curva (easing)<select
+                value={vector.trimEasing}
+                onChange={event => patchVector({ trimEasing: event.target.value as KeyframeEasing })}
+              >
+                {KEYFRAME_EASINGS.map(easing => (
+                  <option key={easing} value={easing}>{KEYFRAME_EASING_LABELS[easing]}</option>
+                ))}
+              </select></label>
+              <small className="mg-hint">O desenho vai de {Math.round(vector.trimFromStart * 100)}–{Math.round(vector.trimFromEnd * 100)}% até o trim acima. Volte o playhead ao início do elemento para rever.</small>
+            </>}
+          </>;
+        })()}
+      </details>}
+
+      {isBackground && <BackgroundProperties
+        spec={element.background ?? defaultBackground()}
+        onChange={background => onChange({ background })}
+      />}
 
       <details open className="property-section">
         <summary>Tempo</summary>
@@ -107,13 +253,13 @@ export default function ElementProperties({ element, onChange, onDelete, onDupli
           type="range" min="0" max="100" value={element.y}
           onChange={event => onChange({ y: Number(event.target.value) })}
         /></label>
-        {element.kind !== "title" && <>
+        {element.kind !== "title" && !isNull && <>
           <label>Largura <strong>{Math.round(element.width)} px</strong><input
             type="range" min="40" max="1080" step="4" value={element.width}
             onChange={event => onChange({ width: Number(event.target.value) })}
           /></label>
           <label>Altura <strong>{Math.round(element.height)} px</strong><input
-            type="range" min="8" max="1200" step="4" value={element.height}
+            type="range" min="8" max="1920" step="4" value={element.height}
             onChange={event => onChange({ height: Number(event.target.value) })}
           /></label>
         </>}
@@ -133,7 +279,7 @@ export default function ElementProperties({ element, onChange, onDelete, onDupli
 
       <details open className="property-section">
         <summary>Estilo</summary>
-        <div className="motion-colors">
+        {!isNull && !isBackground && <div className="motion-colors">
           <label>{element.kind === "shape" ? "Cor" : isProgress ? "Preenchimento" : "Texto"}<input
             type="color" value={element.color}
             onChange={event => onChange({ color: event.target.value })}
@@ -146,14 +292,34 @@ export default function ElementProperties({ element, onChange, onDelete, onDupli
             type="color" value={element.backgroundColor}
             onChange={event => onChange({ backgroundColor: event.target.value })}
           /></label>}
-        </div>
-        <label>Opacidade <strong>{Math.round(element.opacity * 100)}%</strong><input
-          type="range" min="5" max="100" value={Math.round(element.opacity * 100)}
+        </div>}
+        <label>Opacidade{isNull ? " (multiplica os filhos)" : ""} <strong>{Math.round(element.opacity * 100)}%</strong><input
+          type="range" min={isNull ? "0" : "5"} max="100" value={Math.round(element.opacity * 100)}
           onChange={event => onChange({ opacity: Number(event.target.value) / 100 })}
         /></label>
       </details>
 
-      {!isProgress && <details open className="property-section">
+      {isNull && <details open className="property-section">
+        <summary>Transform (filhos seguem)</summary>
+        <label>Escala <strong>{Math.round((element.scale ?? 1) * 100)}%</strong><input
+          type="range" min="0" max="300" step="1" value={Math.round((element.scale ?? 1) * 100)}
+          onChange={event => onChange({ scale: Number(event.target.value) / 100 })}
+        /></label>
+        <label>Rotação <strong>{Math.round(element.rotation ?? 0)}°</strong><input
+          type="range" min="-180" max="180" step="1" value={Math.round(element.rotation ?? 0)}
+          onChange={event => onChange({ rotation: Number(event.target.value) })}
+        /></label>
+        <small className="mg-hint">Posição/escala/rotação/opacidade também animam por keyframes (seção abaixo) — é o movimento de câmera dos filhos.</small>
+      </details>}
+
+      {!isProgress && <ParentProperties
+        childId={element.id}
+        parentId={element.parentId}
+        elements={elements}
+        onChange={parentId => onChange({ parentId })}
+      />}
+
+      {!isProgress && !isNull && <details open className="property-section">
         <summary>Animação de entrada</summary>
         <label>Animação<select
           value={element.entrance}
@@ -171,7 +337,7 @@ export default function ElementProperties({ element, onChange, onDelete, onDupli
         /></label>}
       </details>}
 
-      {!isProgress && <details open className="property-section">
+      {!isProgress && !isNull && !isBackground && <details open className="property-section">
         <summary>Brilho neon</summary>
         <label className="mg-checkbox"><input
           type="checkbox" checked={element.glowEnabled}
@@ -198,6 +364,28 @@ export default function ElementProperties({ element, onChange, onDelete, onDupli
           /> Pulsação suave</label>
         </>}
       </details>}
+
+      {!isProgress && !isNull && <EffectProperties
+        effects={element.effects}
+        allowStroke={element.kind === "title"}
+        onChange={effects => onChange({ effects })}
+      />}
+
+      {!isProgress && <ExpressionProperties
+        expressions={element.expressions}
+        audioClips={audioClips}
+        onChange={expressions => onChange({ expressions })}
+      />}
+
+      {!isProgress && <KeyframeProperties
+        keyframes={element.keyframes}
+        startMs={element.startMs}
+        endMs={element.endMs}
+        playheadMs={playheadMs}
+        baseX={element.x}
+        baseY={element.y}
+        onChange={keyframes => onChange({ keyframes })}
+      />}
 
       <button type="button" className="secondary-action" onClick={onDuplicate}>
         <Copy size={13}/> Duplicar elemento

@@ -1,4 +1,8 @@
 import type { MediaAsset } from "../../shared/types";
+import type { LayerEffect } from "../motion-graphics/effects";
+export type { LayerEffect } from "../motion-graphics/effects";
+import type { ColorGrade } from "../motion-graphics/color-grade";
+export type { ColorGrade } from "../motion-graphics/color-grade";
 
 export type TimelineClip = {
   id: string;
@@ -12,6 +16,10 @@ export type TimelineClip = {
   cameraMotion?: "none" | "zoom-in" | "zoom-out" | "pan-left" | "pan-right" | "pan-up" | "pan-down";
   transitionMs?: number;
   transitionType?: "fade-black" | "fade-white" | "flash";
+  /** Efeitos empilháveis (ver motion-graphics/effects.ts); áudio ignora. */
+  effects?: LayerEffect[];
+  /** Color grading (motion-graphics/color-grade.ts); áudio ignora. */
+  colorGrade?: ColorGrade;
 };
 
 export type TimelineGroup = { id: string; name: string; members: string[] };

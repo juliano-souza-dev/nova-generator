@@ -1,0 +1,19 @@
+{
+  "version": "1.0",
+  "ops": [
+    {
+      "op": "set_color_grade",
+      "id": "TROCAR_PELO_ID_DO_CLIPE_DE_FUNDO",
+      "preset": "quente"
+    },
+    {
+      "op": "set_color_grade",
+      "id": "TROCAR_PELO_ID_DO_CLIPE_DE_FUNDO",
+      "grade": {
+        "contrast": 12,
+        "saturation": 10,
+        "vignette": 18
+      }
+    }
+  ]
+}

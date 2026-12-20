@@ -13,8 +13,27 @@
  * In title/lower-third text, `*trecho*` marks the highlighted keyword.
  */
 
-export type MotionElementKind = "title" | "lower-third" | "shape" | "progress-bar";
-export type MotionElementShape = "rounded-rect" | "circle" | "line" | "arrow";
+import { normalizeKeyframes } from "./keyframes";
+import type { LayerKeyframes } from "./keyframes";
+export type { LayerKeyframes } from "./keyframes";
+import { normalizeEffects } from "./effects";
+import type { LayerEffect } from "./effects";
+export type { LayerEffect } from "./effects";
+import { normalizeExpressions } from "./expressions";
+import type { ExpressionEnvelopeResolver, LayerExpression } from "./expressions";
+export type { LayerExpression } from "./expressions";
+import { defaultVectorShape, normalizeVectorShape } from "./shapes";
+import { normalizeParentLinks, resolveTransform, transformVectorPx } from "./parenting";
+import { BACKGROUND_VARIANT_LABELS, defaultBackground, normalizeBackground } from "./backgrounds";
+import type { BackgroundSpec } from "./backgrounds";
+export type { BackgroundSpec, BackgroundVariant } from "./backgrounds";
+import type { ParentsById } from "./parenting";
+export type { ParentsById } from "./parenting";
+import type { VectorShapeSpec } from "./shapes";
+export type { VectorShapeSpec } from "./shapes";
+
+export type MotionElementKind = "title" | "lower-third" | "shape" | "progress-bar" | "null" | "background";
+export type MotionElementShape = "rounded-rect" | "circle" | "line" | "arrow" | "underline";
 export type MotionElementEntrance = "none" | "fade" | "slide-left" | "slide-up" | "pop";
 export type MotionElementProgressPosition = "top" | "bottom";
 
@@ -53,6 +72,32 @@ export type MotionElement = {
   /** 0..1 */
   glowIntensity: number;
   glowPulse: boolean;
+  /** Keyframes com easing (ver keyframes.ts); barra de progresso ignora. */
+  keyframes?: LayerKeyframes;
+  /** Efeitos empilháveis (ver effects.ts); barra de progresso ignora. */
+  effects?: LayerEffect[];
+  /** Expressões (ver expressions.ts); barra de progresso ignora. */
+  expressions?: LayerExpression[];
+  /**
+   * Shape layer vetorial + Trim Paths (ver shapes.ts). Só kind "shape";
+   * ausente = forma sólida legada, exatamente como antes.
+   */
+  vector?: VectorShapeSpec;
+  /**
+   * Pai (objeto nulo) — ver parenting.ts. Só aponta para kind "null";
+   * barra de progresso não aceita pai. Inválido/ciclo cai no normalize.
+   */
+  parentId?: string;
+  /** Escala base; só kind "null" (keyframe de scale multiplica). */
+  scale?: number;
+  /** Rotação base em graus; só kind "null" (keyframe de rotation soma). */
+  rotation?: number;
+  /**
+   * Fundo animado (backgrounds.ts). Só kind "background"; sempre
+   * presente nesse kind (normalize completa com os padrões). A ordem
+   * na lista manda no z-order: fundo primeiro = atrás dos elementos.
+   */
+  background?: BackgroundSpec;
 };
 
 export const MOTION_ELEMENT_LABELS: Record<MotionElementKind, string> = {
@@ -60,6 +105,8 @@ export const MOTION_ELEMENT_LABELS: Record<MotionElementKind, string> = {
   "lower-third": "Faixa de destaque",
   "shape": "Forma",
   "progress-bar": "Barra de progresso",
+  "null": "Objeto nulo",
+  "background": "Fundo animado",
 };
 
 export const MOTION_ELEMENT_SHAPE_LABELS: Record<MotionElementShape, string> = {
@@ -67,10 +114,11 @@ export const MOTION_ELEMENT_SHAPE_LABELS: Record<MotionElementShape, string> = {
   "circle": "Círculo",
   "line": "Linha",
   "arrow": "Seta",
+  "underline": "Sublinhado",
 };
 
-const KINDS: MotionElementKind[] = ["title", "lower-third", "shape", "progress-bar"];
-const SHAPES: MotionElementShape[] = ["rounded-rect", "circle", "line", "arrow"];
+const KINDS: MotionElementKind[] = ["title", "lower-third", "shape", "progress-bar", "null", "background"];
+const SHAPES: MotionElementShape[] = ["rounded-rect", "circle", "line", "arrow", "underline"];
 const ENTRANCES: MotionElementEntrance[] = ["none", "fade", "slide-left", "slide-up", "pop"];
 
 function clamp(value: number, min: number, max: number, fallback: number): number {
@@ -143,6 +191,34 @@ export function createMotionElement(kind: MotionElementKind, startMs: number, to
         opacity: 0.85,
         entrance: "fade",
       };
+    case "null":
+      // Camada invisível de controle (parenting.ts): o texto é o nome do
+      // nulo (marcador no preview/listas); entrada nenhuma, quem anima são
+      // os keyframes do transform.
+      return {
+        ...element,
+        text: "Objeto nulo",
+        width: 48,
+        height: 48,
+        entrance: "none",
+        scale: 1,
+        rotation: 0,
+      };
+    case "background":
+      // Fundo animado (backgrounds.ts): tela cheia, vídeo inteiro por
+      // padrão, sem entrada (quem anima é a variante). Entra no fim da
+      // lista; a ordem manda — para ficar atrás dos outros elementos,
+      // ele deve ser o primeiro (ver backgrounds.ts).
+      return {
+        ...element,
+        text: "Fundo animado",
+        startMs: 0,
+        endMs: Math.max(1000, Math.round(totalMs) || 10000),
+        width: 1080,
+        height: 1920,
+        entrance: "none",
+        background: defaultBackground("particles"),
+      };
     case "progress-bar":
       return {
         ...element,
@@ -172,6 +248,31 @@ export function createNeonArrowElement(startMs: number): MotionElement {
     glowRadius: 36,
     glowIntensity: 1,
     glowPulse: true,
+  };
+}
+
+/**
+ * Sublinhado vetorial que se desenha (trim paths): traço verde com leve
+ * curva, 0 -> 100% em 700 ms com easeOut, ponta arredondada. Entrada
+ * "none" porque quem anima é o trim.
+ */
+export function createTrimUnderlineElement(startMs: number): MotionElement {
+  return {
+    ...baseElement("shape", startMs),
+    shape: "underline",
+    width: 640,
+    height: 64,
+    y: 62,
+    color: "#65a30d",
+    opacity: 1,
+    entrance: "none",
+    vector: {
+      ...defaultVectorShape("underline", "#65a30d"),
+      strokeWidth: 12,
+      curve: 16,
+      trimDurationMs: 700,
+      trimEasing: "easeOut",
+    },
   };
 }
 
@@ -223,6 +324,10 @@ export function parseHighlightedText(text: string): HighlightSegment[] {
 }
 
 export function motionElementLabel(element: MotionElement): string {
+  if (element.kind === "background") {
+    return `Fundo · ${BACKGROUND_VARIANT_LABELS[element.background?.variant ?? "particles"]}`;
+  }
+  if (element.kind === "null") return element.text.trim() || MOTION_ELEMENT_LABELS[element.kind];
   if (element.kind === "shape") return MOTION_ELEMENT_SHAPE_LABELS[element.shape];
   if (element.kind === "progress-bar") return MOTION_ELEMENT_LABELS[element.kind];
   const plain = element.text.replace(/\*/g, "").trim();
@@ -239,44 +344,84 @@ export function motionElementSlideDistancePx(element: MotionElement): number {
 }
 
 export type MotionElementEntranceState = {
-  /** Combined opacity (element opacity × fade progress). */
+  /** Combined opacity (element opacity × fade × keyframes × pai). */
   opacity: number;
   /** CSS transform suffix appended after translate(-50%,-50%). */
   transform: string;
   /** 0..1 eased entrance progress (1 when finished / no entrance). */
   eased: number;
+  /** Centro final no canvas (%): design + keyframes x/y + pai. */
+  centerX: number;
+  centerY: number;
 };
 
-/** Preview entrance state; mirrors the FFmpeg expressions in elements.rs. */
+/**
+ * Preview entrance state composed with keyframes (keyframes.ts): entrance
+ * slide displacement adds to the keyframe displacement, entrance pop scale
+ * and fade opacity multiply the keyframe scale/opacity. Mirrors the FFmpeg
+ * expressions in elements.rs + keyframes.rs.
+ */
 export function motionElementEntranceState(
   element: MotionElement,
   playheadMs: number,
   previewScale: number,
+  parentsById?: ParentsById,
+  envelopeFor?: (ownerStartMs: number) => ExpressionEnvelopeResolver,
 ): MotionElementEntranceState {
   const duration = clamp(element.entranceDurationMs, 100, 5000, 600);
   const progress = element.entrance === "none"
     ? 1
     : clamp((playheadMs - element.startMs) / duration, 0, 1, 1);
   const eased = 1 - Math.pow(1 - progress, 3);
-  let opacity = clamp(element.opacity, 0, 1, 1);
-  let transform = "";
+  let entranceScale = 1;
+  let slideXPx = 0;
+  let slideYPx = 0;
   switch (element.entrance) {
     case "fade":
-      opacity *= eased;
-      break;
+      break; // fator aplicado na opacidade final, abaixo
+
     case "slide-left":
-      transform = `translateX(${-(1 - eased) * motionElementSlideDistancePx(element) * previewScale}px)`;
+      slideXPx = -(1 - eased) * motionElementSlideDistancePx(element);
       break;
     case "slide-up":
-      transform = `translateY(${(1 - eased) * motionElementSlideDistancePx(element) * previewScale}px)`;
+      slideYPx = (1 - eased) * motionElementSlideDistancePx(element);
       break;
     case "pop":
-      transform = `scale(${0.35 + 0.65 * eased})`;
+      entranceScale = 0.35 + 0.65 * eased;
       break;
     case "none":
       break;
   }
-  return { opacity, transform, eased };
+  // Keyframes próprios + cadeia de pais (parenting.ts): o centro final já
+  // inclui o deslocamento dos keyframes x/y e o transform do pai; o slide
+  // de entrada é deslocamento local, então gira/escala junto com o pai.
+  // Sem pai, equivale à composição anterior (centro = keyframe x/y).
+  const resolved = resolveTransform(
+    element.kind === "progress-bar"
+      ? { ...element, parentId: undefined, keyframes: undefined, expressions: undefined }
+      : element,
+    parentsById ?? {},
+    playheadMs,
+    envelopeFor,
+  );
+  const slide = transformVectorPx(resolved.parent, slideXPx, slideYPx);
+  const translateX = slide.x * previewScale;
+  const translateY = slide.y * previewScale;
+  const scale = Math.max(0, entranceScale * resolved.scale);
+  const parts: string[] = [];
+  if (translateX || translateY) parts.push(`translate(${translateX}px, ${translateY}px)`);
+  if (resolved.rotation) parts.push(`rotate(${resolved.rotation}deg)`);
+  if (scale !== 1) parts.push(`scale(${scale})`);
+  return {
+    // resolved.opacity já traz opacity da camada × keyframe × pai;
+    // o fade de entrada multiplica por cima.
+    opacity: Math.max(0, Math.min(1, resolved.opacity
+      * (element.entrance === "fade" ? eased : 1))),
+    transform: parts.join(" "),
+    eased,
+    centerX: resolved.x,
+    centerY: resolved.y,
+  };
 }
 
 /**
@@ -296,6 +441,7 @@ export function normalizeStoredMotionElements(parsed: unknown): MotionElement[] 
     seen.add(record.id);
     const kind = record.kind as MotionElementKind;
     const defaults = baseElement(kind, 0);
+    const shape = SHAPES.includes(record.shape as MotionElementShape) ? record.shape as MotionElementShape : "rounded-rect";
     const startMs = clamp(Number(record.startMs), 0, 24 * 3600 * 1000, 0);
     const endMs = Math.max(startMs + 300, clamp(Number(record.endMs), 0, 24 * 3600 * 1000, startMs + 3000));
     elements.push({
@@ -314,16 +460,31 @@ export function normalizeStoredMotionElements(parsed: unknown): MotionElement[] 
       accentColor: safeColor(record.accentColor, defaults.accentColor),
       backgroundColor: safeColor(record.backgroundColor, defaults.backgroundColor),
       opacity: clamp(Number(record.opacity), 0, 1, 1),
-      shape: SHAPES.includes(record.shape as MotionElementShape) ? record.shape as MotionElementShape : "rounded-rect",
+      shape,
       entrance: ENTRANCES.includes(record.entrance as MotionElementEntrance) ? record.entrance as MotionElementEntrance : "fade",
       entranceDurationMs: clamp(Number(record.entranceDurationMs), 100, 5000, 600),
       progressPosition: record.progressPosition === "top" ? "top" : "bottom",
-      glowEnabled: record.glowEnabled === true,
+      glowEnabled: kind !== "background" && record.glowEnabled === true,
       glowColor: safeColor(record.glowColor, defaults.glowColor),
       glowRadius: clamp(Number(record.glowRadius), 0, 80, defaults.glowRadius),
       glowIntensity: clamp(Number(record.glowIntensity), 0, 1, defaults.glowIntensity),
       glowPulse: record.glowPulse === true,
+      keyframes: kind === "progress-bar" ? undefined : normalizeKeyframes(record.keyframes),
+      effects: kind === "progress-bar" || kind === "null" ? undefined : normalizeEffects(record.effects),
+      expressions: kind === "progress-bar" ? undefined : normalizeExpressions(record.expressions),
+      vector: kind === "shape"
+        ? normalizeVectorShape(record.vector, shape, safeColor(record.color, defaults.color))
+        : undefined,
+      parentId: kind !== "progress-bar" && typeof record.parentId === "string" && record.parentId
+        ? record.parentId
+        : undefined,
+      // Transform base só do nulo; nos outros kinds é ruído de payload.
+      scale: kind === "null" ? clamp(Number(record.scale), 0, 10, 1) : undefined,
+      rotation: kind === "null" ? clamp(Number(record.rotation), -3600, 3600, 0) : undefined,
+      // Fundo animado só no kind próprio; nele, spec sempre completa.
+      background: kind === "background" ? normalizeBackground(record.background) : undefined,
     });
   }
-  return elements;
+  // Pai inválido (inexistente/não-nulo/ciclo) cai; o resto fica intacto.
+  return normalizeParentLinks(elements, elements);
 }

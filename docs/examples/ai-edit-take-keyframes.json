@@ -1,0 +1,78 @@
+{
+  "ops": [
+    {
+      "id": "m01",
+      "keyframes": [
+        {
+          "easing": "easeOutBack",
+          "timeMs": 0,
+          "value": 0.8
+        },
+        {
+          "easing": "easeOut",
+          "timeMs": 350,
+          "value": 1.05
+        },
+        {
+          "easing": "linear",
+          "timeMs": 600,
+          "value": 1
+        }
+      ],
+      "op": "set_keyframes",
+      "property": "scale"
+    },
+    {
+      "id": "m01",
+      "keyframes": [
+        {
+          "easing": "easeOutExpo",
+          "timeMs": 0,
+          "value": 0
+        },
+        {
+          "easing": "linear",
+          "timeMs": 400,
+          "value": 1
+        }
+      ],
+      "op": "set_keyframes",
+      "property": "opacity"
+    },
+    {
+      "id": "s0a",
+      "keyframes": [
+        {
+          "easing": "easeOutExpo",
+          "timeMs": 0,
+          "value": 78
+        },
+        {
+          "easing": "linear",
+          "timeMs": 500,
+          "value": 68
+        }
+      ],
+      "op": "set_keyframes",
+      "property": "y"
+    },
+    {
+      "id": "s0a",
+      "keyframes": [
+        {
+          "easing": "easeOutExpo",
+          "timeMs": 0,
+          "value": 0
+        },
+        {
+          "easing": "linear",
+          "timeMs": 500,
+          "value": 1
+        }
+      ],
+      "op": "set_keyframes",
+      "property": "opacity"
+    }
+  ],
+  "version": "1.0"
+}

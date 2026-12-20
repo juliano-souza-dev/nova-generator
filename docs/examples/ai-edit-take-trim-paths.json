@@ -1,0 +1,8 @@
+{
+  "version": "1.0",
+  "ops": [
+    { "op": "add_element", "id": "sublinhado-take", "kind": "shape", "shape": "underline", "startMs": 8100, "durationMs": 3000, "x": 50, "y": 78, "width": 760, "height": 64, "entrance": "none", "vector": { "strokeColor": "#65a30d", "strokeWidth": 12, "curve": 16, "trimDurationMs": 700, "trimEasing": "easeOut" } },
+    { "op": "add_element", "id": "circulo-icone", "kind": "shape", "shape": "circle", "startMs": 8400, "durationMs": 2700, "x": 50, "y": 42, "width": 340, "height": 340, "entrance": "none", "vector": { "strokeColor": "#ffd23f", "strokeWidth": 10, "trimDurationMs": 900, "trimEasing": "easeInOut" } },
+    { "op": "add_element", "id": "seta-icone", "kind": "shape", "shape": "line", "startMs": 8700, "durationMs": 2400, "x": 74, "y": 42, "width": 340, "height": 120, "entrance": "none", "vector": { "strokeColor": "#ffffff", "strokeWidth": 10, "arrowHead": true, "arrowHeadSize": 48, "direction": "reverse", "trimDurationMs": 500, "trimEasing": "easeOut" } }
+  ]
+}
