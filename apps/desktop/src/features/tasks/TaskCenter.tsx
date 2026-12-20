@@ -27,7 +27,7 @@ export async function runTrackedTask<T>(kind:TaskKind,title:string,action:(repor
   catch(error) { publishTaskEvent({type:"failed",id,kind,title,message:error instanceof Error?error.message:String(error),timestamp:Date.now()}); throw error; }
 }
 
-export default function TaskCenter() {
+export default function TaskCenter({ inline = false }: { inline?: boolean } = {}) {
  const [tasks,setTasks]=useState<TaskRecord[]>([]);
  const [open,setOpen]=useState(false);
  const [cancelBusy,setCancelBusy]=useState(false);
@@ -155,7 +155,7 @@ export default function TaskCenter() {
   }finally{setCancelBusy(false);}
  };
  const clear=()=>setTasks(current=>current.filter(t=>t.status==="running"));
- return <div className="nova-task-center">
+ return <div className={"nova-task-center" + (inline ? " is-inline" : "")}>
   <button className={"nova-task-trigger"+(activeCount?" is-active":"")} onClick={()=>setOpen(v=>!v)} aria-expanded={open}>
    {activeCount?<LoaderCircle className="nova-spin" size={16}/>:<Activity size={16}/>}<span>Processamentos</span>{activeCount>0&&<b>{activeCount}</b>}
   </button>

@@ -92,8 +92,15 @@ fn validate_editorial_result(result: &Value, cues: &[crate::media::SubtitleCue],
             if words.len() != expected_words.len() { return Err(format!("A quantidade de palavras traduzidas em '{cue_id}' não corresponde à transcrição.")); }
             let mut word_ids = HashSet::new();
             for (word, expected) in words.iter().zip(expected_words.iter()) {
-                for field in ["word_id", "order", "leading", "surface", "start_ms", "end_ms"] {
+                for field in ["word_id", "order", "surface", "start_ms", "end_ms"] {
                     if word.get(field) != expected.get(field) { return Err(format!("A palavra do trecho '{cue_id}' alterou '{field}'. IDs, ordem e tempos são imutáveis.")); }
+                }
+                // "leading" é só o espaço antes da palavra; o alinhamento pode
+                // normalizá-lo (ex.: primeira palavra de um trecho dividido).
+                // Aceita qualquer whitespace e normaliza ao persistir.
+                let leading = word.get("leading").and_then(Value::as_str).unwrap_or("\0");
+                if !leading.chars().all(char::is_whitespace) {
+                    return Err(format!("A palavra do trecho '{cue_id}' alterou 'leading'. IDs, ordem e tempos são imutáveis."));
                 }
                 let id = word["word_id"].as_str().unwrap_or("");
                 if id.is_empty() || !word_ids.insert(id.to_string()) || word["pt"].as_str().unwrap_or("").trim().is_empty() {
@@ -138,7 +145,17 @@ fn validate_editorial_result(result: &Value, cues: &[crate::media::SubtitleCue],
                 }
             }
         }
-        normalized.push(suggestion.clone());
+        let mut suggestion = suggestion.clone();
+        if include_words {
+            if let Some(words) = suggestion.get_mut("word_translations").and_then(Value::as_array_mut) {
+                for (word, expected) in words.iter_mut().zip(expected_words.iter()) {
+                    if let (Some(word), Some(leading)) = (word.as_object_mut(), expected.get("leading")) {
+                        word.insert("leading".into(), leading.clone());
+                    }
+                }
+            }
+        }
+        normalized.push(suggestion);
     }
     if seen.len() != cues.len() { return Err("Há trechos sem sugestão editorial.".into()); }
     normalized.sort_by_key(|s| cues.iter().position(|c| s["cue_id"].as_str() == Some(c.id.as_str())).unwrap_or(usize::MAX));

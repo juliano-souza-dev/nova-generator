@@ -156,11 +156,10 @@ export default function App() {
   }
 
   return <div className="home-shell">
-    <TaskCenter />
     {audioVisited && <div style={{ display: "none" }} aria-hidden="true"><AudioStudio onBack={() => setView("home")} /></div>}
     <header className="home-topbar">
       <div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div>
-      <div className="home-top-actions"><span className="local-status"><i/> Ambiente local</span><button className="secondary-button" onClick={() => { setAudioVisited(true); setView("audio"); }}><AudioLines size={15}/> Audio Studio</button><button className="secondary-button" onClick={() => setView("settings")}><Settings2 size={15}/> Configurações</button><button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={17}/> Novo projeto</button></div>
+      <div className="home-top-actions"><span className="local-status"><i/> Ambiente local</span><button className="secondary-button" onClick={() => { setAudioVisited(true); setView("audio"); }}><AudioLines size={15}/> Audio Studio</button><button className="secondary-button" onClick={() => setView("settings")}><Settings2 size={15}/> Configurações</button><TaskCenter inline /><button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={17}/> Novo projeto</button></div>
     </header>
     <main className="home-content">
       <section className="overview-head">
