@@ -207,6 +207,20 @@ fn update_project_status(app: tauri::AppHandle, id: String, status: String) -> R
 }
 
 #[tauri::command]
+fn rename_project(app: tauri::AppHandle, id: String, name: String) -> Result<Project, String> {
+    let name = name.trim();
+    if name.is_empty() { return Err("Informe um nome para o projeto.".into()); }
+    if name.chars().count() > 80 { return Err("O nome deve ter no máximo 80 caracteres.".into()); }
+    let mut projects = read_projects(&app)?;
+    let project = projects.iter_mut().find(|p| p.id == id).ok_or("Projeto não encontrado.")?;
+    project.name = name.to_string();
+    project.updated_at = now();
+    let updated = project.clone();
+    write_projects(&app, &projects)?;
+    Ok(updated)
+}
+
+#[tauri::command]
 fn save_external_translation_package(path: String, bytes: Vec<u8>) -> Result<(), String> {
     if !path.to_ascii_lowercase().ends_with(".txt") {
         return Err("A entrada editorial precisa ser salva como arquivo .txt.".into());
@@ -239,11 +253,11 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| { ttk::setup(app)?; Ok(()) })
         .invoke_handler(tauri::generate_handler![
-            list_projects, create_project, duplicate_project, delete_project, update_project_status, save_external_translation_package, save_generated_json,
+            list_projects, create_project, duplicate_project, delete_project, update_project_status, rename_project, save_external_translation_package, save_generated_json,
             voice_system::list_voice_engines, voice_system::list_voice_effects,
             media::nova_inspect_youtube, media::nova_prepare_youtube_cache, media::nova_authorize_youtube_preview, media::list_project_media,
             media::nova_import_media_files, media::nova_trim_youtube_cache,
-            media::open_project_media, media::load_project_subtitles, media::save_project_subtitles,
+            media::rename_project_media, media::open_project_media, media::load_project_subtitles, media::save_project_subtitles,
             alignment::align_project_subtitles, alignment::align_timeline_clip_cues,
             runtime::get_nova_runtime_status,
             runtime::get_nova_settings,
@@ -307,6 +321,9 @@ pub fn run() {
             ttk::commands::ai_edit::ai_edit_watch_start,
             ttk::commands::ai_edit::ai_edit_watch_stop,
             ttk::commands::ai_edit::ai_edit_write_state,
+            ttk::commands::ai_edit::ai_edit_context_watch_start,
+            ttk::commands::ai_edit::ai_edit_context_watch_stop,
+            ttk::commands::ai_edit::ai_edit_context_write_state,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Nova Generator")

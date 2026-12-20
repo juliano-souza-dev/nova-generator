@@ -12,6 +12,8 @@ import {
 } from "lucide-react";
 import { runTrackedTask } from "../tasks/TaskCenter";
 import { formatBytes } from "../../format";
+import AiEditPanel, { useAiEdit } from "../ai-edit/AiEditPanel";
+import { applyVoiceOps, type VoiceSegment } from "../ai-edit/ops-domains";
 import { deleteDependency, installDependency, listDependencyCatalog, type DependencyCatalog } from "../../dependencies";
 import "./AudioStudio.css";
 
@@ -164,6 +166,11 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
   const [cloneConditioning, setCloneConditioning] = useState(settings.cloneConditioning);
   const [accentGuidance, setAccentGuidance] = useState(settings.accentGuidance);
   const [seed, setSeed] = useState(settings.seed);
+  const [segments, setSegments] = useState<VoiceSegment[]>(() => {
+    try { const v = JSON.parse(localStorage.getItem("nova-voice-segments") ?? "[]"); return Array.isArray(v) ? v : []; }
+    catch { return []; }
+  });
+  useEffect(() => { localStorage.setItem("nova-voice-segments", JSON.stringify(segments)); }, [segments]);
   const [sampleText, setSampleText] = useState("Olá! É um prazer conhecer você. Sobre o que você gostaria de conversar hoje?");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [previewPath, setPreviewPath] = useState("");
@@ -585,6 +592,49 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
     { id: "settings", label: "Configurações", icon: Settings },
   ];
 
+  // Modo "Editar como IA" (contexto voice): segmentos, parâmetros, voz, gerar.
+  const voiceAi = useAiEdit({
+    context: "voice",
+    state: { version: "1.0", context: "voice", segments,
+      params: { text: sampleText, title: audioTitle, voiceId: selectedVoice, language, seed,
+        accentInstruction, cloneConditioning, accentGuidance },
+      voices: voices.map(v => ({ id: v.id, name: v.name, modelId: v.model_id ?? null })),
+      defaultVoiceId: defaultVoice || null, favorites,
+      library: audioLibrary.map(a => ({ id: a.id, title: a.title, voiceName: a.voice_name })) },
+    onOps: async content => {
+      const result = applyVoiceOps({ segments,
+        params: { text: sampleText, title: audioTitle, voiceId: selectedVoice, language, seed,
+          accentInstruction, cloneConditioning, accentGuidance },
+        voices: voices.map(v => ({ id: v.id, name: v.name })), favorites }, content);
+      setSegments(result.state.segments);
+      setSampleText(result.state.params.text); setAudioTitle(result.state.params.title);
+      setSelectedVoice(result.state.params.voiceId); setLanguage(result.state.params.language);
+      setSeed(result.state.params.seed); setAccentInstruction(result.state.params.accentInstruction);
+      setCloneConditioning(result.state.params.cloneConditioning as "full_prompt" | "speaker_only");
+      setAccentGuidance(result.state.params.accentGuidance);
+      setFavorites(result.state.favorites);
+      const errors = [...result.errors];
+      for (const action of result.actions) {
+        try {
+          if (action.type === "generate") {
+            const seg = result.state.segments.find(x => x.id === action.segmentId);
+            await generate(seg ? { voiceId: seg.voiceId || result.state.params.voiceId,
+              text: seg.text, language: seg.language || result.state.params.language,
+              seed: seg.seed ?? result.state.params.seed, title: seg.title || result.state.params.title }
+              : { voiceId: result.state.params.voiceId, text: result.state.params.text,
+                  language: result.state.params.language, seed: result.state.params.seed,
+                  title: result.state.params.title });
+          } else if (action.type === "set_default_voice") await setDefault(String(action.voiceId));
+          else if (action.type === "rename_audio") {
+            await invoke("rename_nova_audio", { id: action.audioId, title: action.title }); await refresh();
+          }
+        } catch (e) { errors.push(String(e)); }
+      }
+      return { applied: result.applied, errors };
+    },
+  });
+
+
   return <div className="vs-shell">
     <aside className="vs-sidebar">
       <button className="vs-back" onClick={onBack}><ArrowLeft size={15}/> <span>Projetos</span></button>
@@ -628,6 +678,9 @@ export default function AudioStudio({ onBack }: { onBack: () => void }) {
       {error && <div className="vs-alert error">{error}<button onClick={() => setError("")}><X size={13}/></button></div>}
       {notice && <div className="vs-alert success">{notice}<button onClick={() => setNotice("")}><X size={13}/></button></div>}
 
+      <AiEditPanel title="Audio Studio" hint="A IA escreve segmentos, parâmetros e comandos de geração em JSON — você vê acontecer aqui. Segmentos ficam salvos neste aparelho." ai={voiceAi}/>
+      {segments.length > 0 && <section className="vs-history"><div className="vs-history-toolbar"><span className="vs-history-title">Segmentos do roteiro <b>{segments.length}</b></span></div>
+        <div className="vs-history-list">{segments.map((seg, i) => <article className="vs-history-item" key={seg.id}><div className="vs-history-copy"><strong>{i + 1}. {seg.title || seg.id}</strong><span>{seg.text}</span></div></article>)}</div></section>}
       {tab === "generate" && <>
         <section className="vs-history">
           <div className="vs-history-toolbar">

@@ -798,3 +798,69 @@ Exemplo aplicado ao Take (expressões em `words`, TAKE gigante em
 ## Ícones Lucide em textos
 
 `add_text`/`update` aceitam `lucideIconName` (ex.: `camera`, `armchair`, `shower-head`, `car-taxi-front`, `pill`, `hourglass`, `coffee`), `lucideIconAnchor` (`left|right|top|bottom`), `lucideIconSize` e `lucideIconColor`. Ícone Lucide aparece no preview e no MP4 exportado (PNG). Emoji em `icon`/texto é só preview: no export é omitido limpo, nunca vira caixa vazia. Exemplo: `docs/examples/ai-edit-take-icons.json`.
+
+## Edição completa por IA (demais domínios)
+
+O mesmo modo cobre o restante do aplicativo. Cada tela tem um painel
+**Editar como IA** com os caminhos exatos; os arquivos vivem em
+`app_data/ai-edit/<contexto>[/<id>]/ai-edit.json` (+ `ai-edit-state.json`),
+com o mesmo contrato: baseline ao ligar (não reaplica), escrita parcial
+ignorada, JSON inválido rejeitado sem quebrar, erro por op no painel sem
+impedir as demais, autosave pelos setters/comandos existentes. Um watcher
+por contexto — ligar um domínio não desliga outro (o ttk continua em
+`ttk/projects/<projectId>/`, contexto `ttk`).
+
+Envelope com contexto (recomendado fora do ttk; contexto errado não aplica):
+
+```json
+{ "version": "1.0", "context": "voice", "ops": [ /* ... */ ] }
+```
+
+### `voice` — Audio Studio
+Estado: segmentos do roteiro, parâmetros, vozes, favoritos, biblioteca.
+Ops: `add_segment` (id/text/title/voiceId/language/seed/index),
+`update_segment`, `remove_segment`, `reorder_segments` (ids completos),
+`clear_segments`, `set_text`, `apply_script` (junta segmentos no texto),
+`select_voice` (voiceId ou voiceName), `set_params` (title/language/seed/
+accentInstruction/accentGuidance/cloneConditioning), `generate`
+(segmentId opcional — gera de verdade; um por arquivo é o recomendado),
+`set_default_voice`, `rename_audio`, `favorite_audio`.
+Segmentos persistem no aparelho (localStorage). Exemplo:
+[`examples/ai-edit-voice.json`](examples/ai-edit-voice.json).
+
+### `cues` — Editor de Mídia/Legendas (por projeto+mídia)
+Estado: cues com timing/texto/speaker/tradução/palavras, playhead, seleção.
+Ops: `add_cue` (startMs/endMs/text/speaker/language/translation),
+`update_cue` (texto/timing/speaker/language/translation; editar texto ou
+timing invalida o alinhamento de palavras, salvo `keepAlignment:true`),
+`remove_cue`, `split_cue` (atMs ou wordIndex; firstText/secondText),
+`merge_cues` (ids), `set_translation`, `set_speaker` (id ou fromSpeaker),
+`shift_cues` (deltaMs/fromMs), `select_cue` (seek opcional),
+`clear_cues` (exige `confirm:true`). Autosave imediato
+(save_project_subtitles/translations); o playhead não se move sozinho.
+Exemplo: [`examples/ai-edit-cues.json`](examples/ai-edit-cues.json).
+
+### `projects` — Home de projetos
+Ops: `create_project` (name/projectType ttk_media|original/open),
+`rename_project` (id ou name + newName), `set_project_status`,
+`open_project`, `delete_project` (exige `confirm:true`).
+Exemplo: [`examples/ai-edit-projects.json`](examples/ai-edit-projects.json).
+
+### `media` — Biblioteca do projeto (por projeto)
+Ops: `import_media` (paths absolutos), `rename_media` (id ou name +
+newName), `open_editor`, `export_package` (abre o salvar do pacote iHub).
+Exemplo: [`examples/ai-edit-media.json`](examples/ai-edit-media.json).
+
+### `settings` — Configurações
+Ops: `set_default_voice`, `create_voice_design` (name/instruction),
+`save_provider` (provider/name/endpoint/model — **sem chave**),
+`select_tab`. Segredos nunca entram pelo modo IA (campo apiKey/secret/
+password/token é rejeitado) e instalar/remover dependências continua na
+UI, de propósito: são ações destrutivas/pesadas com confirmação visual.
+Exemplo: [`examples/ai-edit-settings.json`](examples/ai-edit-settings.json).
+
+Limites honestos: clonagem de voz por áudio de referência (upload de
+arquivo), transcrição/alinhamento/tradução automáticos e exportação de
+vídeo continuam sendo disparados pela UI (são jobs longos com progresso);
+o modo IA prepara todo o estado ao redor deles. QA visual no Windows é do
+usuário, como no ttk.

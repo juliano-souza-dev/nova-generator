@@ -4,6 +4,8 @@ import TtkMediaModule from "./features/ttk/TtkMediaModule";
 import TaskCenter from "./features/tasks/TaskCenter";
 import Settings from "./features/settings/Settings";
 import AudioStudio from "./features/audio/AudioStudio";
+import AiEditPanel, { useAiEdit } from "./features/ai-edit/AiEditPanel";
+import { applyProjectOps } from "./features/ai-edit/ops-domains";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowLeft, ArrowRight, Check, Clock3, Copy, FolderKanban, Layers3,
@@ -113,6 +115,36 @@ export default function App() {
     setActiveProject(project); setView("project");
   }
 
+  const projectsAi = useAiEdit({
+    context: "projects",
+    state: { version: "1.0", context: "projects", view,
+      projects: projects.map(p => ({ id: p.id, name: p.name, status: p.status, project_type: p.project_type })) },
+    onOps: async content => {
+      const result = applyProjectOps({ projects }, content);
+      const errors = [...result.errors];
+      for (const action of result.actions) {
+        try {
+          if (action.type === "create_project") {
+            const project = await invoke<Project>("create_project", { name: action.name, projectType: action.projectType });
+            await refreshProjects();
+            if (action.open) { setActiveProject(project); setView("project"); }
+          } else if (action.type === "rename_project") {
+            await invoke("rename_project", { id: action.id, name: action.name }); await refreshProjects();
+          } else if (action.type === "set_project_status") {
+            await invoke("update_project_status", { id: action.id, status: action.status }); await refreshProjects();
+          } else if (action.type === "open_project") {
+            const project = projects.find(p => p.id === action.id);
+            if (project) openProject(project); else errors.push("projeto sumiu da lista.");
+          } else if (action.type === "delete_project") {
+            await invoke("delete_project", { id: action.id }); await refreshProjects();
+          }
+        } catch (e) { errors.push(String(e)); }
+      }
+      return { applied: result.applied, errors };
+    },
+  });
+
+
   if (view === "settings") {
     return <div className="home-shell"><TaskCenter />{audioVisited && <div style={{ display: "none" }} aria-hidden="true"><AudioStudio onBack={() => setView("home")} /></div>}<header className="home-topbar"><div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div></header><Settings onBack={() => setView("home")} /></div>;
   }
@@ -168,6 +200,7 @@ export default function App() {
       </section>
 
       {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError("")}><X size={15}/></button></div>}
+      <AiEditPanel title="Projetos" hint="A IA cria, renomeia, conclui e abre projetos em JSON. Excluir exige confirm:true na op." ai={projectsAi}/>
 
       {sorted.length > 0 && <section className="featured-section">
         <div className="section-label"><span>RETOMAR CRIAÇÃO</span><span className="subtle-label">MAIS RECENTE</span></div>

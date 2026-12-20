@@ -4,9 +4,11 @@ import { listen } from "@tauri-apps/api/event";
 import { ArrowLeft, Captions, Check, Clock3, Download, Film, Languages, Pause, Play, Plus, Save, SkipBack, SkipForward, Trash2, X } from "lucide-react";
 import { runTrackedTask } from "../tasks/TaskCenter";
 import { downloadExternalTranslationPackage, type ExternalTranslationPackage } from "./translationPackage";
+import AiEditPanel, { useAiEdit } from "../ai-edit/AiEditPanel";
+import { applyCueOps } from "../ai-edit/ops-domains";
 import SubtitleTimingAdjuster, { type SubtitleTimingCue } from "./SubtitleTimingAdjuster";
 
-type Cue = { id: string; startMs: number; endMs: number; text: string; language?: string | null; wordAlignment?: string | null; wordAlignmentHash?: string | null; words?: { text: string; startMs: number; endMs: number }[] };
+type Cue = { id: string; startMs: number; endMs: number; text: string; speaker?: string | null; language?: string | null; wordAlignment?: string | null; wordAlignmentHash?: string | null; words?: { text: string; startMs: number; endMs: number }[] };
 type AlignmentProgress = { projectId: string; assetId: string; completed: number; total: number; message: string };
 type AlignmentResult = { aligned: number; skipped: number; total: number; language?: string | null };
 type TranscriptResult = { engine: string; model: string; language?: string | null; durationMs: number; cues: Cue[] };
@@ -899,6 +901,42 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
   const translationLane = useMemo(() => ((translations.length ? translations.map(t => <button key={t.id} className={"media-editor-track-clip translation-clip " + (selected === t.id ? "selected" : "")} style={{ left: pct(t.startMs) + "%", width: Math.max(.7, pct(t.endMs - t.startMs)) + "%" }} onClick={() => { setActiveTrack("translation"); setSelected(t.id); seek(t.startMs); }} title={t.text}><span>{t.text}</span></button>) : <span className="media-editor-track-empty">Traduções aparecerão aqui</span>)), [translations, selected, duration]);
   const wordByWordLane = useMemo(() => ((cues.some(c => c.wordAlignment === "whisperx" && c.words?.length) ? cues.filter(c => c.wordAlignment === "whisperx").flatMap(c => (c.words ?? []).map((word, index) => ({ cue: c, word, index }))).map(({ cue, word, index }) => <button key={cue.id + "-word-" + index} className="media-editor-track-clip wordbyword-clip" style={{ left: pct(word.startMs) + "%", width: Math.max(.35, pct(word.endMs - word.startMs)) + "%" }} onClick={() => { setActiveTrack("wordbyword"); setSelected(cue.id); seek(word.startMs); }} title={word.text}><span>{word.text}</span></button>) : <span className="media-editor-track-empty">Alinhe os blocos para exibir as palavras</span>)), [cues, duration]);
 
+  // Modo "Editar como IA" (contexto cues, por projeto+mídia): autosave pelos
+  // mesmos comandos do botão Salvar; playhead não se move (seek só se pedido).
+  const cueAi = useAiEdit({
+    context: "cues",
+    contextId: `${projectId}-${asset.id}`,
+    state: { version: "1.0", context: "cues", projectId, assetId: asset.id, assetName: asset.name,
+      durationMs: Math.round(duration), playheadMs: Math.round(current), selectedCueId: selected,
+      cues: cues.map(c => ({ id: c.id, startMs: c.startMs, endMs: c.endMs, text: c.text,
+        speaker: c.speaker ?? null, language: c.language ?? null,
+        translation: translations.find(t => t.id === c.id)?.text ?? null,
+        words: c.words ?? [] })) },
+    onOps: async content => {
+      const result = applyCueOps({ cues, translations }, content);
+      const errors = [...result.errors];
+      if (result.applied > 0) {
+        setCues(result.state.cues as Cue[]);
+        setTranslations(result.state.translations);
+        setEditorialResult(null);
+        setDirty(true); setTranslationDirty(true); setSaved(false);
+        try {
+          await invoke("save_project_subtitles", { projectId, assetId: asset.id, cues: result.state.cues });
+          await invoke("save_project_translations", { projectId, assetId: asset.id, translations: result.state.translations });
+          setSaved(true); setDirty(false); setTranslationDirty(false);
+        } catch (e) { errors.push("autosave: " + String(e)); }
+      }
+      for (const action of result.actions) {
+        if (action.type === "select_cue") {
+          setSelected(String(action.cueId));
+          if (action.seek) { const cue = result.state.cues.find(c => c.id === action.cueId); if (cue) seek(cue.startMs); }
+        }
+      }
+      return { applied: result.applied, errors };
+    },
+  });
+
+
   return <><div className="media-editor-backdrop">
     <section className="media-editor media-editor-v2" role="dialog" aria-modal="true" aria-label="Editor de mídia">
       <header className="media-editor-header">
@@ -911,6 +949,7 @@ export default function MediaEditor({ projectId, asset, onClose }: { projectId: 
         </div>
       </header>
       {error && <div className="media-editor-error">{error}</div>}
+      <div style={{ padding: "0 16px" }}><AiEditPanel title="Cues da lição" hint="A IA edita cues, timing, speaker e tradução em JSON, com autosave. Editar texto/timing invalida o alinhamento de palavras da cue." ai={cueAi}/></div>
       <div className="media-editor-main media-editor-main-v2">
         <main className="media-editor-workarea">
           <section className="media-editor-preview-v2">

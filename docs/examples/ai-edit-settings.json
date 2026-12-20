@@ -1,0 +1,4 @@
+{ "version": "1.0", "context": "settings", "ops": [
+  { "op": "set_default_voice", "voiceName": "Narrador" },
+  { "op": "select_tab", "tab": "voices" }
+] }

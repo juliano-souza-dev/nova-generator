@@ -1,0 +1,6 @@
+{ "version": "1.0", "context": "voice", "ops": [
+  { "op": "add_segment", "id": "abertura", "title": "Abertura", "text": "Hoje eu tô praticando inglês com uma cena do Shrek 2." },
+  { "op": "add_segment", "id": "fecho", "title": "Fecho", "text": "É grátis: ihubenglish.com" },
+  { "op": "set_params", "language": "Portuguese", "seed": 42 },
+  { "op": "apply_script" }
+] }

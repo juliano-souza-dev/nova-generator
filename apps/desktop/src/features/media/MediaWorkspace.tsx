@@ -6,6 +6,8 @@ import { CheckCircle2, Download, FileImage, Film, FolderInput, LoaderCircle, Mus
 import "./MediaWorkspace.css";
 import { runTrackedTask } from "../tasks/TaskCenter";
 import MediaEditor from "./MediaEditor";
+import AiEditPanel, { useAiEdit } from "../ai-edit/AiEditPanel";
+import { applyMediaOps } from "../ai-edit/ops-domains";
 
 type Asset = { id:string; name:string; kind:string; sizeBytes:number; source:string; relativePath:string; durationMs?:number|null; sourceVideoId?:string|null; sourceStartMs?:number|null; sourceEndMs?:number|null };
 type Inspection = { videoId:string; url:string; title:string; channel?:string|null; durationMs?:number|null; thumbnail?:string|null; qualities:number[] };
@@ -115,8 +117,19 @@ export default function MediaWorkspace({projectId,projectName,onProjectUpdated}:
  function markStart(){const current=videoRef.current?.currentTime;if(current!=null)setStart(Math.min(current,Math.max(0,end-.3)));}
  function markEnd(){const current=videoRef.current?.currentTime;if(current!=null)setEnd(Math.max(current,start+.3));}
  function closeTrim(){videoRef.current?.pause();setTrimOpen(false);}
+ const mediaAi=useAiEdit({context:"media",contextId:projectId,
+  state:{version:"1.0",context:"media",projectId,projectName,assets:assets.map(a=>({id:a.id,name:a.name,kind:a.kind,durationMs:a.durationMs??null,source:a.source}))},
+  onOps:async content=>{const result=applyMediaOps({assets:assets.map(a=>({id:a.id,name:a.name,kind:a.kind}))},content);const errors=[...result.errors];
+   for(const action of result.actions){try{
+    if(action.type==="import_media"){const imported=await runTrackedTask("import","Importar mídias (IA)",()=>invoke<Asset[]>("nova_import_media_files",{projectId,paths:action.paths}));setAssets(v=>[...imported,...v]);setNotice(imported.length+" mídia(s) importada(s) pela IA.");}
+    else if(action.type==="rename_media"){const updated=await invoke<Asset>("rename_project_media",{projectId,assetId:action.id,name:action.name});setAssets(v=>v.map(a=>a.id===updated.id?{...a,name:updated.name}:a));}
+    else if(action.type==="open_editor"){const a=assets.find(x=>x.id===action.id);if(a)setEditingAsset(a);}
+    else if(action.type==="export_package")await exportMediaPackage();
+   }catch(e){errors.push(String(e));}}
+   return{applied:result.applied,errors};}});
  return <section className="media-workspace">
   <div className="media-section-heading"><div><span className="eyebrow">BIBLIOTECA DO PROJETO</span><h2>Mídias</h2><p>Importe arquivos locais ou baixe um vídeo para selecionar um trecho.</p></div><div className="media-heading-actions"><button className="secondary-button" onClick={()=>void exportMediaPackage()} disabled={busy||exporting||assets.length===0} title="Exporta somente os dados do Editor de Mídia para importação no iHub"><Download size={15}/>{exporting?"Exportando...":"Exportar para o iHub"}</button><button className="primary-button" onClick={()=>void importLocal()} disabled={busy}><FolderInput size={16}/> Importar mídias</button></div></div>
+  <AiEditPanel title="Biblioteca do projeto" hint="A IA importa, renomeia e abre mídias em JSON." ai={mediaAi}/>
   {error&&<div className="media-feedback error">{error}<button onClick={()=>setError("")}><X size={14}/></button></div>}
   {notice&&<div className="media-feedback success"><CheckCircle2 size={15}/>{notice}<button onClick={()=>setNotice("")}><X size={14}/></button></div>}
   <div className="media-youtube-panel">

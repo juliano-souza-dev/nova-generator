@@ -1,0 +1,3 @@
+{ "version": "1.0", "context": "projects", "ops": [
+  { "op": "create_project", "name": "Microaula — GET", "projectType": "ttk_media", "open": true }
+] }

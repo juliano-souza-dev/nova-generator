@@ -1,0 +1,4 @@
+{ "version": "1.0", "context": "media", "ops": [
+  { "op": "import_media", "paths": ["C:\\Users\\jsouz\\Desktop\\cena.mp4"] },
+  { "op": "rename_media", "name": "cena.mp4", "newName": "Shrek 2 — poção" }
+] }

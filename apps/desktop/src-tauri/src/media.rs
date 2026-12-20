@@ -333,6 +333,22 @@ pub struct SubtitleCue {
     pub word_alignment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub word_alignment_hash: Option<String>,
+    /// Quem fala nesta cue (opcional; editável pelo modo IA e pela UI).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+}
+
+#[tauri::command]
+pub fn rename_project_media(app: AppHandle, project_id: String, asset_id: String, name: String) -> Result<MediaAsset, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 160 { return Err("Informe um nome de até 160 caracteres.".into()); }
+    let root = project_dir(&app, &project_id)?;
+    let mut assets = read_assets(&root)?;
+    let asset = assets.iter_mut().find(|item| item.id == asset_id).ok_or("Mídia não encontrada neste projeto.")?;
+    asset.name = name.to_string();
+    let updated = asset.clone();
+    save_assets(&root, &assets)?;
+    Ok(updated)
 }
 
 #[tauri::command]

@@ -1,0 +1,6 @@
+{ "version": "1.0", "context": "cues", "ops": [
+  { "op": "set_speaker", "fromSpeaker": "", "speaker": "Fiona" },
+  { "op": "update_cue", "id": "cue-1", "translation": "Vocês dois vão ficar bem." },
+  { "op": "split_cue", "id": "cue-1", "wordIndex": 2 },
+  { "op": "select_cue", "id": "cue-1" }
+] }

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowLeft, AudioLines, Check, ChevronRight, Cloud, Download, HardDrive, KeyRound, LoaderCircle, RefreshCw, Settings2, ShieldCheck, Trash2, Volume2, WandSparkles } from "lucide-react";
+import AiEditPanel, { useAiEdit } from "../ai-edit/AiEditPanel";
+import { applySettingsOps } from "../ai-edit/ops-domains";
 import { runTrackedTask } from "../tasks/TaskCenter";
 import { formatBytes } from "../../format";
 import { deleteDependency, installDependency, listDependencyCatalog, type DependencyCatalog, type DependencyCatalogItem } from "../../dependencies";
@@ -254,6 +256,32 @@ export default function Settings({ onBack }: { onBack: () => void }) {
   const voices = snapshot?.voices.voices ?? [];
   const defaultVoice = snapshot?.voices.default_voice_id ?? "";
 
+  const settingsAi = useAiEdit({
+    context: "settings",
+    state: { version: "1.0", context: "settings", tab,
+      voices: (snapshot?.voices.voices ?? []).map(v => ({ id: v.id, name: v.name })),
+      defaultVoiceId: snapshot?.voices.default_voice_id ?? null,
+      providers: (snapshot?.providers ?? []).map(p => ({ id: p.id, name: p.name, endpoint: p.endpoint, model: p.model })) },
+    onOps: async content => {
+      const result = applySettingsOps({ voices: snapshot?.voices.voices ?? [],
+        defaultVoiceId: snapshot?.voices.default_voice_id ?? null }, content);
+      const errors = [...result.errors];
+      for (const action of result.actions) {
+        try {
+          if (action.type === "set_default_voice") { await invoke("set_nova_default_voice", { voiceId: action.voiceId }); await refresh(); }
+          else if (action.type === "create_voice_design") {
+            await invoke("create_nova_voice_design_profile", { name: action.name, instruct: action.instruction }); await refresh();
+          } else if (action.type === "save_provider") {
+            await invoke("save_nova_api_provider", { provider: action.provider, name: action.name, endpoint: action.endpoint, model: action.model });
+            await refresh();
+          } else if (action.type === "select_tab") setTab(action.tab as Tab);
+        } catch (e) { errors.push(String(e)); }
+      }
+      return { applied: result.applied, errors };
+    },
+  });
+
+
   return <div className="settings-shell">
     <header className="settings-heading">
       <div className="settings-heading-main"><button className="settings-back" onClick={onBack}><ArrowLeft size={16}/> Voltar aos projetos</button><div className="eyebrow">AMBIENTE DO NOVA</div><h1>Configurações</h1><p>Gerencie os recursos locais, as vozes e os serviços de inteligência artificial.</p></div>
@@ -266,6 +294,7 @@ export default function Settings({ onBack }: { onBack: () => void }) {
       <button className={tab === "providers" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("providers")}><Cloud size={16}/> Provedores de API</button>
     </nav>
 
+    <AiEditPanel title="Configurações" hint="A IA ajusta voz padrão, cria voz por descrição e salva provedor (sem chave) em JSON. Chaves e dependências ficam na UI, de propósito." ai={settingsAi}/>
     {error && <div className="settings-alert error">{error}</div>}
     {notice && <div className="settings-alert success">{notice}</div>}
 

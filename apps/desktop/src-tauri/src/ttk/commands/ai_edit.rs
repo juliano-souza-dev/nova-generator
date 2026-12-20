@@ -9,6 +9,7 @@
 use std::{
     fs,
     path::PathBuf,
+    collections::HashMap,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, OnceLock,
@@ -17,7 +18,7 @@ use std::{
 };
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::state::AppState;
 
@@ -36,14 +37,16 @@ struct WatchHandle {
     stop: Arc<AtomicBool>,
 }
 
-fn watcher() -> &'static Mutex<Option<WatchHandle>> {
-    static WATCHER: OnceLock<Mutex<Option<WatchHandle>>> = OnceLock::new();
-    WATCHER.get_or_init(|| Mutex::new(None))
+/// Um watcher por contexto ("ttk:<projectId>", "voice", "cues:<proj>:<asset>",
+/// "projects", "media:<proj>", "settings"): ligar um domínio não desliga outro.
+fn watchers() -> &'static Mutex<HashMap<String, WatchHandle>> {
+    static WATCHERS: OnceLock<Mutex<HashMap<String, WatchHandle>>> = OnceLock::new();
+    WATCHERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn stop_current_watcher() {
-    if let Ok(mut slot) = watcher().lock() {
-        if let Some(handle) = slot.take() {
+fn stop_watcher(key: &str) {
+    if let Ok(mut map) = watchers().lock() {
+        if let Some(handle) = map.remove(key) {
             handle.stop.store(true, Ordering::SeqCst);
         }
     }
@@ -64,6 +67,106 @@ fn read_capped(path: &PathBuf) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
+
+fn spawn_watcher(app: AppHandle, key: String, edit_path: PathBuf, event_payload: serde_json::Value) {
+    stop_watcher(&key);
+    let stop = Arc::new(AtomicBool::new(false));
+    if let Ok(mut map) = watchers().lock() {
+        map.insert(key, WatchHandle { stop: stop.clone() });
+    }
+    std::thread::spawn(move || {
+        let mut last_content = read_capped(&edit_path);
+        while !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(POLL_INTERVAL);
+            if stop.load(Ordering::SeqCst) { break; }
+            let current = read_capped(&edit_path);
+            if current != last_content {
+                if let Some(content) = &current {
+                    if !content.trim().is_empty() {
+                        last_content = current.clone();
+                        let mut payload = event_payload.clone();
+                        payload["content"] = serde_json::Value::String(content.clone());
+                        let _ = app.emit("ai-edit:ops", payload);
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn ensure_template(edit_path: &PathBuf) -> Result<(), String> {
+    if let Some(parent) = edit_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Não foi possível criar a pasta do modo IA: {e}"))?;
+    }
+    if !edit_path.is_file() {
+        let template = "{\n  \"version\": \"1.0\",\n  \"ops\": []\n}\n";
+        crate::fsutil::atomic_write(edit_path, template.as_bytes())
+            .map_err(|error| format!("Não foi possível criar o ai-edit.json: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Contextos fora do ttk: app_data/ai-edit/<contexto>[/<id>]/ai-edit.json.
+/// Contexto e id são slugs validados (sem path traversal).
+fn context_paths(app: &AppHandle, context: &str, context_id: Option<&str>) -> Result<(PathBuf, PathBuf), String> {
+    let valid = |v: &str| !v.is_empty() && v.len() <= 80 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !valid(context) { return Err("Contexto do modo IA inválido.".into()); }
+    let mut dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("ai-edit").join(context);
+    if let Some(id) = context_id {
+        if !valid(id) { return Err("Identificador de contexto do modo IA inválido.".into()); }
+        dir = dir.join(id);
+    }
+    Ok((dir.join("ai-edit.json"), dir.join("ai-edit-state.json")))
+}
+
+fn context_key(context: &str, context_id: Option<&str>) -> String {
+    match context_id { Some(id) => format!("{context}:{id}"), None => context.to_string() }
+}
+
+/// Liga o watcher de um contexto fora do ttk (voice/cues/projects/media/settings).
+/// Mesmo contrato do ttk: baseline ao ligar, escrita parcial ignorada,
+/// evento `ai-edit:ops` com {context, contextId, content}.
+#[tauri::command]
+pub fn ai_edit_context_watch_start(
+    app: AppHandle,
+    context: String,
+    context_id: Option<String>,
+) -> Result<AiEditPaths, String> {
+    let (edit_path, state_path) = context_paths(&app, &context, context_id.as_deref())?;
+    ensure_template(&edit_path)?;
+    spawn_watcher(app, context_key(&context, context_id.as_deref()), edit_path.clone(),
+        serde_json::json!({ "context": context, "contextId": context_id }));
+    Ok(AiEditPaths {
+        edit_path: edit_path.to_string_lossy().into_owned(),
+        state_path: state_path.to_string_lossy().into_owned(),
+    })
+}
+
+#[tauri::command]
+pub fn ai_edit_context_watch_stop(context: String, context_id: Option<String>) {
+    stop_watcher(&context_key(&context, context_id.as_deref()));
+}
+
+#[tauri::command]
+pub fn ai_edit_context_write_state(
+    app: AppHandle,
+    context: String,
+    context_id: Option<String>,
+    payload: String,
+) -> Result<(), String> {
+    if payload.len() as u64 > MAX_AI_EDIT_BYTES {
+        return Err("O estado publicado excede o limite de 5 MB.".into());
+    }
+    serde_json::from_str::<serde_json::Value>(&payload)
+        .map_err(|error| format!("O estado publicado não é um JSON válido: {error}"))?;
+    let (_, state_path) = context_paths(&app, &context, context_id.as_deref())?;
+    if let Some(parent) = state_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    crate::fsutil::atomic_write(&state_path, payload.as_bytes())
+        .map_err(|error| format!("Não foi possível gravar o ai-edit-state.json: {error}"))
+}
+
 /// Liga o watcher do projeto e devolve os caminhos dos dois arquivos.
 /// O conteúdo que já estiver no ai-edit.json ao ligar vira baseline e NÃO é
 /// reaplicado (evita repetir ops antigas a cada vez que o modo é ligado);
@@ -75,47 +178,9 @@ pub fn ai_edit_watch_start(
     project_id: String,
 ) -> Result<AiEditPaths, String> {
     let (edit_path, state_path) = paths(&state, &project_id)?;
-    if !edit_path.is_file() {
-        // Arquivo inicial para a IA encontrar o formato esperado no lugar.
-        let template = "{\n  \"version\": \"1.0\",\n  \"ops\": []\n}\n";
-        crate::fsutil::atomic_write(&edit_path, template.as_bytes())
-            .map_err(|error| format!("Não foi possível criar o ai-edit.json: {error}"))?;
-    }
-
-    stop_current_watcher();
-    let stop = Arc::new(AtomicBool::new(false));
-    if let Ok(mut slot) = watcher().lock() {
-        *slot = Some(WatchHandle { stop: stop.clone() });
-    }
-
-    let watched_path = edit_path.clone();
-    std::thread::spawn(move || {
-        let mut last_content = read_capped(&watched_path);
-        while !stop.load(Ordering::SeqCst) {
-            std::thread::sleep(POLL_INTERVAL);
-            if stop.load(Ordering::SeqCst) {
-                break;
-            }
-            let current = read_capped(&watched_path);
-            if current != last_content {
-                // Só avança o baseline com conteúdo legível e não vazio: uma
-                // escrita parcial (arquivo truncado no meio) é ignorada e a
-                // próxima leitura completa ainda gera o evento.
-                if let Some(content) = &current {
-                    if !content.trim().is_empty() {
-                        last_content = current.clone();
-                        let _ = app.emit(
-                            "ai-edit:ops",
-                            serde_json::json!({
-                                "projectId": project_id,
-                                "content": content,
-                            }),
-                        );
-                    }
-                }
-            }
-        }
-    });
+    ensure_template(&edit_path)?;
+    spawn_watcher(app, format!("ttk:{project_id}"), edit_path.clone(),
+        serde_json::json!({ "context": "ttk", "contextId": project_id, "projectId": project_id }));
 
     Ok(AiEditPaths {
         edit_path: edit_path.to_string_lossy().into_owned(),
@@ -125,7 +190,14 @@ pub fn ai_edit_watch_start(
 
 #[tauri::command]
 pub fn ai_edit_watch_stop() {
-    stop_current_watcher();
+    // Compatibilidade: o editor ttk desliga só os watchers ttk, sem derrubar
+    // os contextos dos outros domínios.
+    if let Ok(mut map) = watchers().lock() {
+        let keys: Vec<String> = map.keys().filter(|k| k.starts_with("ttk:")).cloned().collect();
+        for key in keys {
+            if let Some(handle) = map.remove(&key) { handle.stop.store(true, Ordering::SeqCst); }
+        }
+    }
 }
 
 /// Publica o resumo da timeline (montado pelo frontend) em

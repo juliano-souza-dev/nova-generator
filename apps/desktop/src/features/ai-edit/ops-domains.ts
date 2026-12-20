@@ -1,0 +1,364 @@
+/**
+ * Modo "Editar como IA" fora do editor ttk: ops puras por domínio.
+ * Mesmo envelope do ttk ({version:"1.0", context, ops:[...]}), validação
+ * por op — op inválida vira erro no painel e não impede as demais.
+ * Ações com efeito colateral (gerar áudio, importar, renomear no backend)
+ * voltam em `actions` para a tela executar pelos setters/comandos existentes.
+ * Segredos (chaves de API, senhas) NUNCA entram por aqui: campo secreto é
+ * rejeitado explicitamente.
+ */
+export type AiOpResult<S> = { state: S; applied: number; errors: string[]; actions: AiAction[] };
+export type AiAction = { type: string; [key: string]: unknown };
+
+type Raw = Record<string, unknown>;
+const isObj = (v: unknown): v is Raw => typeof v === "object" && v !== null && !Array.isArray(v);
+const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+const bool = (v: unknown) => (typeof v === "boolean" ? v : undefined);
+
+export function parseEnvelope(content: string, expectedContext: string): { ops: Raw[] } | { error: string } {
+  let parsed: unknown;
+  try { parsed = JSON.parse(content); } catch { return { error: "JSON inválido — nada foi aplicado." }; }
+  if (!isObj(parsed) || !Array.isArray(parsed.ops)) return { error: "Formato esperado: {\"version\":\"1.0\",\"ops\":[...]}." };
+  if (parsed.context !== undefined && parsed.context !== expectedContext)
+    return { error: `Contexto "${String(parsed.context)}" não é o desta tela ("${expectedContext}") — nada foi aplicado.` };
+  const ops = parsed.ops.filter(isObj);
+  if (ops.length !== parsed.ops.length) return { error: "Toda op precisa ser um objeto {\"op\": ...}." };
+  return { ops };
+}
+
+
+function boxRun<S>(initial: S, content: string, context: string,
+  apply: (box: { state: S }, op: Raw, actions: AiAction[]) => string | null): AiOpResult<S> {
+  const env = parseEnvelope(content, context);
+  if ("error" in env) return { state: initial, applied: 0, errors: [env.error], actions: [] };
+  const box = { state: initial }; const errors: string[] = []; const actions: AiAction[] = []; let applied = 0;
+  env.ops.forEach((op, i) => {
+    try {
+      const err = apply(box, op, actions);
+      if (err) errors.push(`op ${i + 1} (${String(op.op ?? "?")}): ${err}`); else applied += 1;
+    } catch (e) { errors.push(`op ${i + 1} (${String(op.op ?? "?")}): ${String(e)}`); }
+  });
+  return { state: box.state, applied, errors, actions };
+}
+
+/* ---------------- Voz (Audio Studio) ---------------- */
+export type VoiceSegment = { id: string; text: string; title?: string; voiceId?: string; language?: string; seed?: string };
+export type VoiceAiState = {
+  segments: VoiceSegment[];
+  params: { text: string; title: string; voiceId: string; language: string; seed: string;
+    accentInstruction: string; cloneConditioning: string; accentGuidance: boolean };
+  voices: { id: string; name: string }[];
+  favorites: string[];
+};
+let segCounter = 0;
+export function applyVoiceOps(initial: VoiceAiState, content: string): AiOpResult<VoiceAiState> {
+  return boxRun(initial, content, "voice", (box, op, actions) => {
+    const s = box.state;
+    switch (op.op) {
+      case "add_segment": {
+        const text = str(op.text)?.trim(); if (!text) return "text é obrigatório.";
+        const id = str(op.id) || `seg-${Date.now()}-${++segCounter}`;
+        const seg: VoiceSegment = { id, text, title: str(op.title), voiceId: str(op.voiceId), language: str(op.language), seed: str(op.seed) };
+        const at = num(op.index);
+        const segments = [...s.segments];
+        if (segments.some(x => x.id === id)) return `já existe segmento "${id}" (use update_segment).`;
+        segments.splice(at === undefined ? segments.length : Math.max(0, Math.min(at, segments.length)), 0, seg);
+        box.state = { ...s, segments }; return null;
+      }
+      case "update_segment": {
+        const id = str(op.id); if (!id || !s.segments.some(x => x.id === id)) return `segmento "${id}" não encontrado.`;
+        box.state = { ...s, segments: s.segments.map(x => x.id === id ? { ...x,
+          ...(str(op.text) !== undefined ? { text: str(op.text)! } : {}),
+          ...(str(op.title) !== undefined ? { title: str(op.title) } : {}),
+          ...(str(op.voiceId) !== undefined ? { voiceId: str(op.voiceId) } : {}),
+          ...(str(op.language) !== undefined ? { language: str(op.language) } : {}),
+          ...(str(op.seed) !== undefined ? { seed: str(op.seed) } : {}) } : x) };
+        return null;
+      }
+      case "remove_segment": {
+        const id = str(op.id); if (!id || !s.segments.some(x => x.id === id)) return `segmento "${id}" não encontrado.`;
+        box.state = { ...s, segments: s.segments.filter(x => x.id !== id) }; return null;
+      }
+      case "reorder_segments": {
+        const ids = Array.isArray(op.ids) ? op.ids.filter((x): x is string => typeof x === "string") : null;
+        if (!ids || ids.length !== s.segments.length || !ids.every(id => s.segments.some(x => x.id === id)))
+          return "ids precisa listar todos os segmentos, sem repetir.";
+        box.state = { ...s, segments: ids.map(id => s.segments.find(x => x.id === id)!) }; return null;
+      }
+      case "clear_segments": box.state = { ...s, segments: [] }; return null;
+      case "set_text": {
+        const text = str(op.text); if (text === undefined) return "text é obrigatório.";
+        box.state = { ...s, params: { ...s.params, text } }; return null;
+      }
+      case "apply_script": // junta os segmentos no texto de geração
+        box.state = { ...s, params: { ...s.params, text: s.segments.map(x => x.text).join("\n\n") } }; return null;
+      case "select_voice": {
+        const byId = str(op.voiceId), byName = str(op.voiceName)?.toLowerCase();
+        const voice = s.voices.find(v => v.id === byId) ?? s.voices.find(v => v.name.toLowerCase() === byName);
+        if (!voice) return "voz não encontrada (use voiceId ou voiceName do estado publicado).";
+        box.state = { ...s, params: { ...s.params, voiceId: voice.id } }; return null;
+      }
+      case "set_params": {
+        const p = { ...s.params };
+        if (str(op.title) !== undefined) p.title = str(op.title)!;
+        if (str(op.language) !== undefined) p.language = str(op.language)!;
+        if (str(op.seed) !== undefined) p.seed = str(op.seed)!;
+        if (num(op.seed) !== undefined) p.seed = String(num(op.seed));
+        if (str(op.accentInstruction) !== undefined) p.accentInstruction = str(op.accentInstruction)!;
+        if (bool(op.accentGuidance) !== undefined) p.accentGuidance = bool(op.accentGuidance)!;
+        if (str(op.cloneConditioning) !== undefined) {
+          if (!["full_prompt", "speaker_only"].includes(str(op.cloneConditioning)!)) return "cloneConditioning: full_prompt | speaker_only.";
+          p.cloneConditioning = str(op.cloneConditioning)!;
+        }
+        box.state = { ...s, params: p }; return null;
+      }
+      case "generate": { // gera o segmento (ou o texto atual) — efeito na tela
+        const id = str(op.segmentId);
+        if (id && !s.segments.some(x => x.id === id)) return `segmento "${id}" não encontrado.`;
+        actions.push({ type: "generate", segmentId: id ?? null }); return null;
+      }
+      case "set_default_voice": {
+        const byId = str(op.voiceId), byName = str(op.voiceName)?.toLowerCase();
+        const voice = s.voices.find(v => v.id === byId) ?? s.voices.find(v => v.name.toLowerCase() === byName);
+        if (!voice) return "voz não encontrada.";
+        actions.push({ type: "set_default_voice", voiceId: voice.id }); return null;
+      }
+      case "rename_audio": {
+        if (!str(op.audioId) || !str(op.title)?.trim()) return "audioId e title são obrigatórios.";
+        actions.push({ type: "rename_audio", audioId: op.audioId, title: str(op.title)!.trim() }); return null;
+      }
+      case "favorite_audio": {
+        const id = str(op.audioId); if (!id) return "audioId é obrigatório.";
+        const on = bool(op.favorite) ?? !s.favorites.includes(id);
+        box.state = { ...s, favorites: on ? [...new Set([...s.favorites, id])] : s.favorites.filter(x => x !== id) };
+        return null;
+      }
+      default: return `op desconhecida neste contexto.`;
+    }
+  });
+}
+
+/* ---------------- Cues de lição (Mídia/Legendas) ---------------- */
+export type AiCue = { id: string; startMs: number; endMs: number; text: string;
+  language?: string | null; speaker?: string | null;
+  words?: { text: string; startMs: number; endMs: number }[];
+  wordAlignment?: string | null; wordAlignmentHash?: string | null };
+export type CueAiState = { cues: AiCue[]; translations: { id: string; startMs: number; endMs: number; text: string }[] };
+const sortCues = (cues: AiCue[]) => [...cues].sort((a, b) => a.startMs - b.startMs);
+const invalidate = (cue: AiCue): AiCue => ({ ...cue, words: [], wordAlignment: null, wordAlignmentHash: null });
+
+export function applyCueOps(initial: CueAiState, content: string): AiOpResult<CueAiState> {
+  return boxRun(initial, content, "cues", (box, op, actions) => {
+    const s = box.state;
+    const find = (id?: string) => s.cues.find(c => c.id === id);
+    switch (op.op) {
+      case "add_cue": {
+        const startMs = num(op.startMs), endMs = num(op.endMs);
+        if (startMs === undefined || endMs === undefined || endMs <= startMs) return "startMs/endMs válidos são obrigatórios (endMs > startMs).";
+        const id = str(op.id) || `cue-${Date.now()}-${s.cues.length}`;
+        if (find(id)) return `já existe cue "${id}" (use update_cue).`;
+        const cue: AiCue = { id, startMs: Math.round(startMs), endMs: Math.round(endMs),
+          text: str(op.text) ?? "", speaker: str(op.speaker) ?? null, language: str(op.language) ?? null, words: [] };
+        const translations = str(op.translation) !== undefined
+          ? [...s.translations, { id, startMs: cue.startMs, endMs: cue.endMs, text: str(op.translation)! }] : s.translations;
+        box.state = { cues: sortCues([...s.cues, cue]), translations }; return null;
+      }
+      case "update_cue": {
+        const cue = find(str(op.id)); if (!cue) return `cue "${str(op.id)}" não encontrada.`;
+        const next: AiCue = { ...cue };
+        let touchedTimingOrText = false;
+        if (str(op.text) !== undefined) { next.text = str(op.text)!; touchedTimingOrText = true; }
+        if (num(op.startMs) !== undefined) { next.startMs = Math.round(num(op.startMs)!); touchedTimingOrText = true; }
+        if (num(op.endMs) !== undefined) { next.endMs = Math.round(num(op.endMs)!); touchedTimingOrText = true; }
+        if (str(op.speaker) !== undefined) next.speaker = str(op.speaker) || null;
+        if (str(op.language) !== undefined) next.language = str(op.language) || null;
+        if (next.endMs <= next.startMs) return "endMs precisa ser maior que startMs.";
+        const finalCue = touchedTimingOrText && op.keepAlignment !== true ? invalidate(next) : next;
+        let translations = s.translations.map(t => t.id === cue.id ? { ...t, startMs: finalCue.startMs, endMs: finalCue.endMs } : t);
+        if (str(op.translation) !== undefined)
+          translations = translations.some(t => t.id === cue.id)
+            ? translations.map(t => t.id === cue.id ? { ...t, text: str(op.translation)! } : t)
+            : [...translations, { id: cue.id, startMs: finalCue.startMs, endMs: finalCue.endMs, text: str(op.translation)! }];
+        box.state = { cues: sortCues(s.cues.map(c => c.id === cue.id ? finalCue : c)), translations };
+        return null;
+      }
+      case "remove_cue": {
+        const cue = find(str(op.id)); if (!cue) return `cue "${str(op.id)}" não encontrada.`;
+        box.state = { cues: s.cues.filter(c => c.id !== cue.id), translations: s.translations.filter(t => t.id !== cue.id) };
+        return null;
+      }
+      case "split_cue": {
+        const cue = find(str(op.id)); if (!cue) return `cue "${str(op.id)}" não encontrada.`;
+        let atMs = num(op.atMs);
+        const wordIndex = num(op.wordIndex);
+        if (atMs === undefined && wordIndex !== undefined && cue.words?.length) {
+          const i = Math.round(wordIndex);
+          if (i <= 0 || i >= cue.words.length) return "wordIndex fora do alinhamento da cue.";
+          atMs = Math.round((cue.words[i - 1].endMs + cue.words[i].startMs) / 2);
+        }
+        if (atMs === undefined || atMs <= cue.startMs || atMs >= cue.endMs)
+          return "informe atMs (ou wordIndex com alinhamento) dentro da cue.";
+        const words = cue.words ?? [];
+        const firstWords = words.filter(w => w.endMs <= atMs!);
+        const secondWords = words.filter(w => w.startMs >= atMs!);
+        const firstText = str(op.firstText) ?? (firstWords.map(w => w.text.trim()).join(" ") || cue.text);
+        const secondText = str(op.secondText) ?? secondWords.map(w => w.text.trim()).join(" ");
+        if (!secondText) return "informe secondText (sem alinhamento não dá para inferir o texto da segunda parte).";
+        const secondId = str(op.newId) || `${cue.id}-split-${Math.round(atMs)}`;
+        if (find(secondId)) return `já existe cue "${secondId}".`;
+        const first: AiCue = { ...cue, endMs: Math.round(atMs), text: firstText, words: firstWords };
+        const second: AiCue = { ...cue, id: secondId, startMs: Math.round(atMs), text: secondText, words: secondWords };
+        box.state = { cues: sortCues([...s.cues.filter(c => c.id !== cue.id), first, second]),
+          translations: s.translations.map(t => t.id === cue.id ? { ...t, endMs: first.endMs } : t) };
+        actions.push({ type: "select_cue", cueId: secondId }); return null;
+      }
+      case "merge_cues": {
+        const ids = Array.isArray(op.ids) ? op.ids.filter((x): x is string => typeof x === "string") : [];
+        const parts = ids.map(find).filter((c): c is AiCue => !!c).sort((a, b) => a.startMs - b.startMs);
+        if (parts.length < 2 || parts.length !== ids.length) return "ids precisa listar 2+ cues existentes.";
+        const merged: AiCue = { ...parts[0], endMs: Math.max(...parts.map(c => c.endMs)),
+          text: str(op.text) ?? parts.map(c => c.text.trim()).filter(Boolean).join(" "),
+          words: parts.flatMap(c => c.words ?? []) };
+        const rest = s.cues.filter(c => !ids.includes(c.id));
+        box.state = { cues: sortCues([...rest, merged]),
+          translations: s.translations.filter(t => !ids.slice(1).includes(t.id))
+            .map(t => t.id === merged.id ? { ...t, endMs: merged.endMs } : t) };
+        actions.push({ type: "select_cue", cueId: merged.id }); return null;
+      }
+      case "set_translation": {
+        const cue = find(str(op.id)); if (!cue) return `cue "${str(op.id)}" não encontrada.`;
+        const text = str(op.text); if (text === undefined) return "text é obrigatório.";
+        box.state = { ...s, translations: s.translations.some(t => t.id === cue.id)
+          ? s.translations.map(t => t.id === cue.id ? { ...t, text } : t)
+          : [...s.translations, { id: cue.id, startMs: cue.startMs, endMs: cue.endMs, text }] };
+        return null;
+      }
+      case "set_speaker": { // uma cue ou todas as de um speaker antigo
+        const speaker = str(op.speaker); if (speaker === undefined) return "speaker é obrigatório (\"\" limpa).";
+        if (str(op.id)) {
+          const cue = find(str(op.id)); if (!cue) return `cue "${str(op.id)}" não encontrada.`;
+          box.state = { ...s, cues: s.cues.map(c => c.id === cue.id ? { ...c, speaker: speaker || null } : c) };
+        } else if (str(op.fromSpeaker) !== undefined) {
+          box.state = { ...s, cues: s.cues.map(c => (c.speaker ?? "") === str(op.fromSpeaker) ? { ...c, speaker: speaker || null } : c) };
+        } else return "informe id ou fromSpeaker.";
+        return null;
+      }
+      case "shift_cues": {
+        const delta = num(op.deltaMs); if (delta === undefined) return "deltaMs é obrigatório.";
+        const from = num(op.fromMs) ?? -Infinity;
+        const shift = (c: AiCue) => c.startMs >= from
+          ? { ...c, startMs: Math.max(0, c.startMs + delta), endMs: Math.max(1, c.endMs + delta),
+              words: (c.words ?? []).map(w => ({ ...w, startMs: w.startMs + delta, endMs: w.endMs + delta })) } : c;
+        box.state = { cues: sortCues(s.cues.map(shift)),
+          translations: s.translations.map(t => t.startMs >= from ? { ...t, startMs: Math.max(0, t.startMs + delta), endMs: t.endMs + delta } : t) };
+        return null;
+      }
+      case "select_cue": {
+        const cue = find(str(op.id)); if (!cue) return `cue "${str(op.id)}" não encontrada.`;
+        actions.push({ type: "select_cue", cueId: cue.id, seek: op.seek === true }); return null;
+      }
+      case "clear_cues": {
+        if (op.confirm !== true) return "clear_cues apaga tudo: repita com \"confirm\": true.";
+        box.state = { cues: [], translations: [] }; return null;
+      }
+      default: return "op desconhecida neste contexto.";
+    }
+  });
+}
+
+/* ---------------- Projetos / Mídia / Configurações (ações) ---------------- */
+export type ProjectAiState = { projects: { id: string; name: string; status: string; project_type: string }[] };
+export function applyProjectOps(initial: ProjectAiState, content: string): AiOpResult<ProjectAiState> {
+  return boxRun(initial, content, "projects", (box, op, actions) => {
+    const s = box.state;
+    const find = () => s.projects.find(p => p.id === str(op.id) || p.name.toLowerCase() === str(op.name)?.toLowerCase());
+    switch (op.op) {
+      case "create_project": {
+        const name = str(op.name)?.trim(); if (!name) return "name é obrigatório.";
+        const type = str(op.projectType) ?? "ttk_media";
+        if (!["ttk_media", "original"].includes(type)) return "projectType: ttk_media | original.";
+        actions.push({ type: "create_project", name, projectType: type, open: op.open !== false }); return null;
+      }
+      case "rename_project": {
+        const p = find(); const name = str(op.newName)?.trim();
+        if (!p) return "projeto não encontrado (id ou name)."; if (!name) return "newName é obrigatório.";
+        actions.push({ type: "rename_project", id: p.id, name }); return null;
+      }
+      case "set_project_status": {
+        const p = find(); if (!p) return "projeto não encontrado.";
+        if (!["in_progress", "completed"].includes(str(op.status) ?? "")) return "status: in_progress | completed.";
+        actions.push({ type: "set_project_status", id: p.id, status: op.status }); return null;
+      }
+      case "open_project": {
+        const p = find(); if (!p) return "projeto não encontrado.";
+        actions.push({ type: "open_project", id: p.id }); return null;
+      }
+      case "delete_project": {
+        const p = find(); if (!p) return "projeto não encontrado.";
+        if (op.confirm !== true) return "delete_project é irreversível: repita com \"confirm\": true.";
+        actions.push({ type: "delete_project", id: p.id }); return null;
+      }
+      default: return "op desconhecida neste contexto.";
+    }
+  });
+}
+
+export type MediaAiState = { assets: { id: string; name: string; kind: string }[] };
+export function applyMediaOps(initial: MediaAiState, content: string): AiOpResult<MediaAiState> {
+  return boxRun(initial, content, "media", (box, op, actions) => {
+    const s = box.state;
+    const find = () => s.assets.find(a => a.id === str(op.id) || a.name.toLowerCase() === str(op.name)?.toLowerCase());
+    switch (op.op) {
+      case "import_media": {
+        const paths = Array.isArray(op.paths) ? op.paths.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
+        if (!paths.length) return "paths (caminhos absolutos) é obrigatório.";
+        actions.push({ type: "import_media", paths }); return null;
+      }
+      case "rename_media": {
+        const a = find(); const name = str(op.newName)?.trim();
+        if (!a) return "mídia não encontrada (id ou name)."; if (!name) return "newName é obrigatório.";
+        actions.push({ type: "rename_media", id: a.id, name }); return null;
+      }
+      case "open_editor": {
+        const a = find(); if (!a) return "mídia não encontrada.";
+        if (a.kind !== "video") return "o editor de cues abre só para vídeo.";
+        actions.push({ type: "open_editor", id: a.id }); return null;
+      }
+      case "export_package": actions.push({ type: "export_package" }); return null;
+      default: return "op desconhecida neste contexto.";
+    }
+  });
+}
+
+export type SettingsAiState = { voices: { id: string; name: string }[]; defaultVoiceId: string | null };
+export function applySettingsOps(initial: SettingsAiState, content: string): AiOpResult<SettingsAiState> {
+  return boxRun(initial, content, "settings", (box, op, actions) => {
+    const s = box.state;
+    if (["apiKey", "secret", "password", "token"].some(k => k in op))
+      return "segredos não entram pelo modo IA — cadastre a chave na tela de Configurações.";
+    switch (op.op) {
+      case "set_default_voice": {
+        const voice = s.voices.find(v => v.id === str(op.voiceId))
+          ?? s.voices.find(v => v.name.toLowerCase() === str(op.voiceName)?.toLowerCase());
+        if (!voice) return "voz não encontrada.";
+        actions.push({ type: "set_default_voice", voiceId: voice.id }); return null;
+      }
+      case "create_voice_design": {
+        if (!str(op.name)?.trim() || !str(op.instruction)?.trim()) return "name e instruction são obrigatórios.";
+        actions.push({ type: "create_voice_design", name: str(op.name)!.trim(), instruction: str(op.instruction)!.trim() });
+        return null;
+      }
+      case "save_provider": { // sem chave: só nome/endpoint/modelo
+        if (!str(op.provider) || !str(op.endpoint) || !str(op.model)) return "provider, endpoint e model são obrigatórios.";
+        actions.push({ type: "save_provider", provider: op.provider, name: str(op.name) ?? op.provider,
+          endpoint: op.endpoint, model: op.model }); return null;
+      }
+      case "select_tab": {
+        if (!["dependencies", "voices", "providers"].includes(str(op.tab) ?? "")) return "tab: dependencies | voices | providers.";
+        actions.push({ type: "select_tab", tab: op.tab }); return null;
+      }
+      default: return "op desconhecida neste contexto (instalar/remover dependências e chaves ficam na UI, de propósito).";
+    }
+  });
+}
