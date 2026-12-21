@@ -14,6 +14,7 @@ import type { ImageOverlay } from "./features/image-overlays/model";
 import { createTimelineClip, duplicateTimelineClip, groupMembersFor, memberKeyForClip, memberKeyForMotion, reorderVisualClips, splitTimelineClipAt } from "./features/timeline/operations";
 import TimelineClipItem from "./features/timeline/TimelineClipItem";
 import { motionPreviewState, textFitScale, captionSemanticGroups, captionWordsForKaraoke } from "./features/motion-graphics/model";
+import { TIKTOK_SAFE_AREA, isOutsideTikTokSafeArea } from "./features/motion-graphics/safe-area";
 import type { MotionGraphic } from "./features/motion-graphics/model";
 import { mergeMotionLayers, splitMotionLayers } from "./features/motion-graphics/collection";
 import { parseSuperJsonCues, sceneSpecToMotionGraphics, sceneTemplateToMotionGraphics } from "./features/motion-graphics/super-json-import";
@@ -326,6 +327,9 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const previewFrameRef = useRef<HTMLDivElement | null>(null);
   const [previewScale, setPreviewScale] = useState(420 / 1920);
+  // Guia de área segura do TikTok: ligado por padrão (21/12/2026),
+  // preferência persistida; só preview, nunca entra no export.
+  const [safeAreaGuide, setSafeAreaGuide] = useState(() => { try { return localStorage.getItem("nova-tiktok-safe-area") !== "off"; } catch { return true; } });
   const audioRefs = useRef<Record<string, HTMLAudioElement | null>>({});
   const motionSoundPlayers = useRef<Record<string, HTMLAudioElement>>({});
   const lastTickRef = useRef(0);
@@ -2238,17 +2242,21 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
                   const active = captionPlayheadMs >= word.startMs && captionPlayheadMs < word.endMs;
                   return <span key={index} style={{ color: active ? item.accent : item.color, textShadow: active ? "0 0 12px " + item.accent : "none" }}>{word.text}{index < previewWords.length - 1 ? " " : ""}</span>;
                 })}</span>{(semanticGroups.length > 0 || item.captionTranslation) && <><br/><span style={{color:item.color,fontSize:"0.72em"}}>{semanticGroups.length ? semanticGroups.map((group,index) => <span key={group.id} style={{color:group.id===activeGroupId?item.accent:"#d8d4df",textShadow:group.id===activeGroupId?"0 0 10px "+item.accent:"none"}}>{group.text}{index<semanticGroups.length-1?" ":""}</span>) : item.captionTranslation}</span></>}</>;
-              })() : item.captionTranslation && item.captionMode !== "source" ? <>{item.captionEnglish || item.text}<br/><span style={{color:item.color,fontSize:"0.72em"}}>{item.captionTranslation}</span></>  : animation.units ? animation.units.map((unit, unitIndex) => unit.lineBreak ? <br key={unitIndex}/> : <span key={unitIndex} style={{ display: "inline-block", whiteSpace: "pre", color: unit.accent ? item.accent : item.color, opacity: unit.opacity, transform: `translate(${unit.translateXPx * previewScale}px, ${unit.translateYPx * previewScale}px) scale(${unit.scale})`, willChange: "transform,opacity" }}>{unit.text}</span>) : animation.text}</span>
+              })() : item.captionTranslation && item.captionMode !== "source" ? <>{item.captionEnglish || item.text}<br/><span style={{color:item.color,fontSize:"0.72em"}}>{item.captionTranslation}</span></>  : animation.units ? animation.units.map((unit, unitIndex) => unit.lineBreak ? <br key={unitIndex}/> : <span key={unitIndex} style={{ display: "inline-block", whiteSpace: "pre", color: unit.accent ? item.accent : item.color, opacity: unit.opacity, transform: `translate(${unit.translateXPx * previewScale}px, ${unit.translateYPx * previewScale}px) scale(${unit.scale})`, willChange: "transform,opacity" }}>{unit.text}</span>) : animation.segments ? animation.segments.map((seg, segIndex) => <span key={segIndex} style={{ color: seg.accent ? item.accent : item.color }}>{seg.text}</span>) : animation.text}</span>
             </span>
           </div>;
         })}
         <ElementPreview elements={previewElements} playheadMs={playheadMs} previewScale={previewScale} totalDurationMs={totalDuration} selectedElementId={selectedElementId} playing={playing} envelopeFor={envelopeForOwner}/>
+        {safeAreaGuide && <div className="tiktok-safe-area" aria-hidden="true">
+          {TIKTOK_SAFE_AREA.zones.map(zone => <div key={zone.id} className="tiktok-safe-zone" style={{ left: zone.left + "%", top: zone.top + "%", width: (zone.right - zone.left) + "%", height: (zone.bottom - zone.top) + "%" }}><span>{zone.label}</span></div>)}
+          <div className="tiktok-safe-useful" style={{ left: TIKTOK_SAFE_AREA.useful.left + "%", top: TIKTOK_SAFE_AREA.useful.top + "%", width: (TIKTOK_SAFE_AREA.useful.right - TIKTOK_SAFE_AREA.useful.left) + "%", height: (TIKTOK_SAFE_AREA.useful.bottom - TIKTOK_SAFE_AREA.useful.top) + "%" }}><span>área útil</span></div>
+        </div>}
       </div></div>
       <div className="editor-transport">
         <button className="transport-button" title="Voltar ao início" onClick={() => { stopPlayback(); seekTo(0); }}><SkipBack size={15}/></button>
         <button className="transport-play" onClick={togglePlayback} disabled={!clips.length}>{playing ? <Pause size={17}/> : <Play size={17} fill="currentColor"/>}{playing ? "Pausar" : "Reproduzir"}</button>
         <button className="transport-button" title="Avançar 5 segundos" onClick={() => seekTo(playheadMs + 5000)}><SkipForward size={15}/></button>
-        <span className="transport-time">{timeLabel(playheadMs)} / {timeLabel(totalDuration)}</span><button className="secondary-action" onClick={exportIHubSuperJson} disabled={!captions.length} title="Exportar legendas, tempos e grupos semânticos para o iHubEnglish"><FileJson size={14}/> Super JSON</button><button className="primary export-inline" onClick={() => void exportVideo()} disabled={exporting || (!clips.length && !motion.length)} title={!visualClips.length ? "Sem vídeo/imagem: exporta com fundo escuro, narração e textos" : undefined}>{exporting ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {exporting ? "Exportando..." : "Exportar MP4"}</button>
+        <span className="transport-time">{timeLabel(playheadMs)} / {timeLabel(totalDuration)}</span><button type="button" className="secondary-action" aria-pressed={safeAreaGuide} title="Guia de área segura do TikTok (só preview, não exporta)" onClick={() => { const next = !safeAreaGuide; setSafeAreaGuide(next); try { localStorage.setItem("nova-tiktok-safe-area", next ? "on" : "off"); } catch { /* sem persistência */ } }}>Área segura {safeAreaGuide ? "on" : "off"}</button>{(() => { const outside = previewMotion.filter(item => !item.isCaption && isOutsideTikTokSafeArea(item.x, item.y)).length; return outside ? <span className="safe-area-warning" title="Texto com centro fora da área útil do TikTok (pode ficar sob a interface)">{outside} texto(s) fora da área útil</span> : null; })()}<button className="secondary-action" onClick={exportIHubSuperJson} disabled={!captions.length} title="Exportar legendas, tempos e grupos semânticos para o iHubEnglish"><FileJson size={14}/> Super JSON</button><button className="primary export-inline" onClick={() => void exportVideo()} disabled={exporting || (!clips.length && !motion.length)} title={!visualClips.length ? "Sem vídeo/imagem: exporta com fundo escuro, narração e textos" : undefined}>{exporting ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {exporting ? "Exportando..." : "Exportar MP4"}</button>
       </div>
       {exporting && <div className="export-progress" role="status" aria-label={`Exportando vídeo: ${Math.floor(exportProgress)}%`}><div className="export-progress-track"><div className="export-progress-fill" style={{ width: `${exportProgress}%` }}/></div><span>{Math.floor(exportProgress)}%</span></div>}{exportMessage && <div className="export-status export-error" role="alert">{exportMessage}</div>}
     </section>

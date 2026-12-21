@@ -134,9 +134,9 @@ export function motionPreviewState(
     scaleFactor: Math.max(0, expressed.scale),
     opacityFactor: expressed.opacity,
   };
-  if (item.isCaption) return { text: item.captionEnglish || item.text, transform: "none", opacity: 1, units: undefined as TextAnimatorUnit[] | undefined, keyframe };
+  if (item.isCaption) return { text: item.captionEnglish || item.text, transform: "none", opacity: 1, units: undefined as TextAnimatorUnit[] | undefined, segments: undefined as AnimatorSegment[] | undefined, keyframe };
   if (isTextAnimatorPreset(item.preset)) {
-    return { text: item.text, transform: "none", opacity: 1, units: textAnimatorUnits(item, playheadMs), keyframe };
+    return { text: item.text, transform: "none", opacity: 1, units: textAnimatorUnits(item, playheadMs), segments: undefined as AnimatorSegment[] | undefined, keyframe };
   }
   const { entranceDurationMs: entranceDuration, typewriterDurationMs: writingDuration } = motionAnimationTiming(item);
   const progress = Math.max(0, Math.min(1, (playheadMs - item.startMs) / entranceDuration));
@@ -144,13 +144,24 @@ export function motionPreviewState(
   const eased = 1 - Math.pow(1 - progress, 3);
   let transform = "none";
   let opacity = 1;
-  let text = (item.icon ? item.icon + " " : "") + item.text;
+  // *destaque* vale para TODOS os presets (antes só o animador por
+  // palavra/letra interpretava; pop/slide/zoom/impact/typewriter
+  // vazavam os asteriscos crus no preview e no export — WHILE 21/12).
+  let segments = parseAccentSegments((item.icon ? item.icon + " " : "") + item.text);
+  let text = segments.map(seg => seg.text).join("");
 
   switch (item.preset) {
     case "typewriter": {
       const characters = Array.from(text);
       const visible = characters.length ? Math.min(characters.length, Math.floor(writingProgress * characters.length) + 1) : 0;
       text = characters.slice(0, visible).join("");
+      let remaining = visible;
+      segments = segments.flatMap(seg => {
+        if (remaining <= 0) return [];
+        const take = Array.from(seg.text).slice(0, remaining).join("");
+        remaining -= Array.from(take).length;
+        return take ? [{ text: take, accent: seg.accent }] : [];
+      });
       break;
     }
     case "pop":
@@ -172,7 +183,7 @@ export function motionPreviewState(
       break;
     }
   }
-  return { text, transform, opacity, units: undefined as TextAnimatorUnit[] | undefined, keyframe };
+  return { text, transform, opacity, units: undefined as TextAnimatorUnit[] | undefined, segments, keyframe };
 }
 
 /* ---------- Animador de texto por palavra/letra (estilo After Effects) ---------- */

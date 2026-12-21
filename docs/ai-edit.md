@@ -967,3 +967,16 @@ dependências continua na UI); URL precisa ser do YouTube (validação do
 backend); a tradução do agente exige o editor de cues aberto (é lá que as
 ops `set_translation` aplicam); alinhamento precisa do idioma registrado ou
 informado.
+
+## Área segura do TikTok + *destaque* (21/12/2026)
+
+O preview TTK mostra por padrão o guia de área segura do TikTok
+(zonas da interface + retângulo útil x 4–82%, y 15–78%; toggle
+"Área segura" no transporte, preferência persistida). É só guia de
+preview — nunca entra no export. Texto com centro fora do retângulo
+útil gera aviso no transporte. Ao posicionar textos via ops, mire
+x ≤ 82 e y entre 15 e 78.
+
+`*palavra*` = destaque na cor `accent` em TODOS os presets de texto
+(pop/slide/zoom/impact/composition/typewriter/words/letters/
+words-slide), preview e export. Asterisco sem par é literal.

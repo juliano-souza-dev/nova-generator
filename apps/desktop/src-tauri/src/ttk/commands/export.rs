@@ -283,6 +283,69 @@ fn animator_units(text: &str, by_letter: bool) -> Vec<Vec<(String, bool)>> {
     lines
 }
 
+
+/// Desenha linhas de segmentos (texto, accent) — *destaque* nos presets
+/// não-animadores (pop/slide/zoom/impact/composition/typewriter), que
+/// antes vazavam os asteriscos crus no export (WHILE, 21/12/2026).
+#[allow(clippy::too_many_arguments)]
+fn draw_accent_lines(
+    filter_parts: &mut Vec<String>,
+    chain_start: &str,
+    label_prefix: &str,
+    lines: &[Vec<(String, bool)>],
+    font_file: &str,
+    color: &str,
+    accent_color: &str,
+    font_size: f64,
+    scale_expr: &str,
+    alpha_expr: &str,
+    stroke_part: &str,
+    anchor_x: f64,
+    y_base_expr: &str,
+    text_align: &str,
+    slide_factor_expr: &str,
+    dx_expr: &str,
+    enable_expr: &str,
+    temp_files: &mut Vec<PathBuf>,
+) -> Result<String, String> {
+    let line_height = font_size * 1.25;
+    let total_height = line_height * lines.len().max(1) as f64;
+    let mut current = chain_start.to_string();
+    let mut seq = 0usize;
+    for (line_index, line) in lines.iter().enumerate() {
+        let line_width: f64 = line.iter().map(|(t, _)| animator_text_width(t, font_size)).sum();
+        let line_start = match text_align {
+            "left" => anchor_x,
+            "right" => anchor_x - line_width,
+            _ => anchor_x - line_width / 2.0,
+        };
+        let mut offset = 0.0;
+        for (seg_text, seg_accent) in line {
+            let seg_width = animator_text_width(seg_text, font_size);
+            if !seg_text.trim().is_empty() {
+                let text_file = write_motion_text_file(seg_text, temp_files)?;
+                let seg_color = if *seg_accent { accent_color } else { color };
+                // x escala com a fonte (pop/zoom/impact) ao redor da âncora;
+                // slide desloca a linha inteira por line_width*(1-eased).
+                let x_expr = ffmpeg_escape_expression(&format!(
+                    "{anchor_x:.2}+({:.2})*({scale_expr})+{line_width:.2}*({slide_factor_expr})+({dx_expr})",
+                    line_start + offset - anchor_x
+                ));
+                let y_expr = ffmpeg_escape_expression(&format!(
+                    "({y_base_expr})+({:.2})*({scale_expr})",
+                    -total_height / 2.0 + line_index as f64 * line_height
+                ));
+                let next = format!("{label_prefix}_{seq}");
+                seq += 1;
+                filter_parts.push(format!("[{current}]drawtext=fontfile='{font_file}':textfile='{text_file}':expansion=none:fontcolor={seg_color}:fontsize='max(1\\,{font_size:.1}*({scale_expr}))'{stroke_part}:alpha='{alpha_expr}':x='{x_expr}':y='{y_expr}':enable='{enable_expr}'[{next}]"));
+                current = next;
+            }
+            offset += seg_width;
+        }
+    }
+    Ok(current)
+}
+
 fn animator_char_width(ch: char, font_size: f64) -> f64 {
     let factor = match ch {
         ' ' => 0.32,
@@ -1111,7 +1174,15 @@ pub async fn export_timeline(
             if item.preset == "typewriter" {
                 // Render successive text prefixes in non-overlapping time slices. This
                 // produces a true character-by-character reveal in the exported frames.
-                let wrapped_text = wrap_text_for_export(&item.text, item.font_size);
+                // *destaque* também no typewriter: caracteres puros com
+                // flag de accent; asteriscos nunca vão pro frame.
+                let accent_lines = animator_units(&item.text, false);
+                let has_accent = accent_lines.iter().flatten().any(|(_, a)| *a);
+                let wrapped_text = if has_accent {
+                    accent_lines.iter().map(|line| line.iter().map(|(t, _)| t.as_str()).collect::<String>()).collect::<Vec<_>>().join("\n")
+                } else {
+                    wrap_text_for_export(&item.text, item.font_size)
+                };
                 let characters: Vec<char> = wrapped_text.chars().collect();
                 if characters.is_empty() { continue; }
                 // A video is rendered at 30 fps. Creating one time slice per
@@ -1124,7 +1195,6 @@ pub async fn export_timeline(
                 for step in 0..steps {
                     let visible_count = ((step + 1) * characters.len() + steps - 1) / steps;
                     let prefix: String = characters[..visible_count].iter().collect();
-                    let text_file = write_motion_text_file(&prefix, &mut text_temp_files)?;
                     let step_start = start + writing_duration * (step as f64 / steps as f64);
                     let step_end = start + writing_duration * ((step + 1) as f64 / steps as f64);
                     let next = format!("typewriter{index}_{step}");
@@ -1151,10 +1221,41 @@ pub async fn export_timeline(
                     } else {
                         format!(":alpha='{}'", ffmpeg_escape_expression(&kf_opacity_factor))
                     };
-                    let x_expr = ffmpeg_escape_expression(&base_x);
-                    let y_expr = ffmpeg_escape_expression(&format!("({draw_anchor_y_expr})-text_h/2"));
-                    filter_parts.push(format!("[{current}]drawtext=fontfile='{font_file}':textfile='{text_file}':expansion=none:fontcolor={color}:fontsize={fontsize}{stroke_part}{alpha_part}:x='{x_expr}':y='{y_expr}':enable='{enable}'[{next}]"));
-                    current = next;
+                    if has_accent {
+                        // Prefixo visível recortado dos segmentos accent.
+                        let mut remaining = visible_count;
+                        let mut prefix_lines: Vec<Vec<(String, bool)>> = Vec::new();
+                        for line in &accent_lines {
+                            if remaining == 0 { break; }
+                            let mut out_line: Vec<(String, bool)> = Vec::new();
+                            for (seg_text, seg_accent) in line {
+                                if remaining == 0 { break; }
+                                let take: String = seg_text.chars().take(remaining).collect();
+                                remaining -= take.chars().count();
+                                if !take.is_empty() { out_line.push((take, *seg_accent)); }
+                            }
+                            prefix_lines.push(out_line);
+                            if remaining > 0 { remaining -= 1; } // a quebra de linha
+                        }
+                        let accent_color = if item.accent.starts_with('#') && item.accent.len() == 7 {
+                            format!("0x{}", &item.accent[1..])
+                        } else { color.clone() };
+                        let alpha_expr = if alpha_part.is_empty() { "1".to_string() } else { ffmpeg_escape_expression(&kf_opacity_factor) };
+                        current = draw_accent_lines(
+                            &mut filter_parts, &current, &format!("typewriter{index}_{step}"),
+                            &prefix_lines, &font_file, &color, &accent_color,
+                            item.font_size.clamp(18, 180) as f64,
+                            &kf_scale_factor, &alpha_expr, &stroke_part,
+                            anchor_x, &draw_anchor_y_expr, &item.text_align,
+                            "0", &kf_dx_expr, &enable, &mut text_temp_files,
+                        )?;
+                    } else {
+                        let text_file = write_motion_text_file(&prefix, &mut text_temp_files)?;
+                        let x_expr = ffmpeg_escape_expression(&base_x);
+                        let y_expr = ffmpeg_escape_expression(&format!("({draw_anchor_y_expr})-text_h/2"));
+                        filter_parts.push(format!("[{current}]drawtext=fontfile='{font_file}':textfile='{text_file}':expansion=none:fontcolor={color}:fontsize={fontsize}{stroke_part}{alpha_part}:x='{x_expr}':y='{y_expr}':enable='{enable}'[{next}]"));
+                        current = next;
+                    }
                 }
                 previous = finish_text_chain(
                     &mut filter_parts, current, &previous, index, start, end,
@@ -1179,11 +1280,30 @@ pub async fn export_timeline(
             let scale_expr = ffmpeg_escape_expression(&scale);
             let alpha_expr = ffmpeg_escape_expression(&alpha);
             let x_expr = ffmpeg_escape_expression(&x);
-            let wrapped_text = wrap_text_for_export(&item.text, item.font_size);
-            let text_file = write_motion_text_file(&wrapped_text, &mut text_temp_files)?;
-            let drawn = format!("textdraw{index}");
-            let y_expr = ffmpeg_escape_expression(&format!("({draw_anchor_y_expr})-text_h/2"));
-            filter_parts.push(format!("[{chain_start}]drawtext=fontfile='{font_file}':textfile='{text_file}':expansion=none:fontcolor={color}:fontsize='max(1\\,{}*({scale_expr}))'{stroke_part}:alpha='{alpha_expr}':x='{x_expr}':y='{y_expr}':enable='between(t\\,{start:.3}\\,{end:.3})'[{drawn}]", item.font_size.clamp(18, 180)));
+            let accent_lines = animator_units(&item.text, false);
+            let has_accent = accent_lines.iter().flatten().any(|(_, a)| *a);
+            let drawn = if has_accent {
+                let accent_color = if item.accent.starts_with('#') && item.accent.len() == 7 {
+                    format!("0x{}", &item.accent[1..])
+                } else { color.clone() };
+                let slide_factor = if item.preset == "slide" { format!("(1-{eased})") } else { "0".to_string() };
+                let enable = ffmpeg_escape_expression(&format!("between(t,{start:.3},{end:.3})"));
+                draw_accent_lines(
+                    &mut filter_parts, &chain_start, &format!("textdraw{index}"),
+                    &accent_lines, &font_file, &color, &accent_color,
+                    item.font_size.clamp(18, 180) as f64,
+                    &scale, &alpha, &stroke_part,
+                    anchor_x, &draw_anchor_y_expr, &item.text_align,
+                    &slide_factor, &kf_dx_expr, &enable, &mut text_temp_files,
+                )?
+            } else {
+                let wrapped_text = wrap_text_for_export(&item.text, item.font_size);
+                let text_file = write_motion_text_file(&wrapped_text, &mut text_temp_files)?;
+                let drawn = format!("textdraw{index}");
+                let y_expr = ffmpeg_escape_expression(&format!("({draw_anchor_y_expr})-text_h/2"));
+                filter_parts.push(format!("[{chain_start}]drawtext=fontfile='{font_file}':textfile='{text_file}':expansion=none:fontcolor={color}:fontsize='max(1\\,{}*({scale_expr}))'{stroke_part}:alpha='{alpha_expr}':x='{x_expr}':y='{y_expr}':enable='between(t\\,{start:.3}\\,{end:.3})'[{drawn}]", item.font_size.clamp(18, 180)));
+                drawn
+            };
             previous = finish_text_chain(
                 &mut filter_parts, drawn, &previous, index, start, end,
                 kf_rotation_deg.clone(), &kf_target_x_expr, &kf_target_y_expr,
@@ -1569,6 +1689,17 @@ pub async fn export_timeline(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn accent_markup_never_leaks_asterisks() {
+        // Bug WHILE 21/12/2026: "5 · *MEANWHILE*" vazava cru.
+        let lines = super::animator_units("5 \u{00b7} *MEANWHILE*", false);
+        let flat: String = lines.iter().flatten().map(|(t, _)| t.as_str()).collect();
+        assert!(!flat.contains('*'), "asterisco vazou: {flat}");
+        assert!(lines.iter().flatten().any(|(t, a)| *a && t == "MEANWHILE"));
+        let lines = super::animator_units("*MEANWHILE*, I'LL\nWASH", false);
+        assert!(lines.iter().flatten().all(|(t, _)| !t.contains('*')));
+    }
+
     use super::*;
 
     #[test]
