@@ -57,7 +57,7 @@ pub async fn prepare_youtube_cache(
     max_height: Option<u32>,
 ) -> Result<crate::infrastructure::youtube_cache::YoutubeCacheEntry, String> {
     let cache = state.youtube_cache.clone();
-    tauri::async_runtime::spawn_blocking(move || cache.prepare(&url, max_height.unwrap_or(1080)))
+    tauri::async_runtime::spawn_blocking(move || cache.prepare(&url, max_height.unwrap_or(0)))
         .await.map_err(|e| format!("A preparação do vídeo foi interrompida: {e}"))?
 }
 

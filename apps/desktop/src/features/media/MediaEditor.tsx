@@ -9,7 +9,7 @@ import { applyCueOps } from "../ai-edit/ops-domains";
 import { loadProduction, subscribeProduction, updateProduction, type AiProduction } from "../ai-edit/production";
 import { completeAgentRequests, createTranslateRequest, isRequestTranslated, loadAgentRequests, pendingAgentRequests, subscribeAgentRequests, upsertAgentRequest, WAITING_AGENT_MESSAGE, waitingAgentMessage, type AgentRequest, type AgentRequestSource } from "../ai-edit/agent-requests";
 import { registerEditorPresence } from "../ai-edit/background-production";
-import { loadStoredDidactics, saveStoredDidactics } from "../ihub/didactics";
+import { enrichDidacticsWithCuts, loadStoredDidactics, saveStoredDidactics } from "../ihub/didactics";
 import SubtitleTimingAdjuster, { type SubtitleTimingCue } from "./SubtitleTimingAdjuster";
 import { loadIhubSend, subscribeIhubSend } from "../ihub/ihub";
 import type { IhubDidactics, IhubSendState } from "../ihub/didactics";
@@ -1086,7 +1086,9 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
               setJob({ kind: "translation", status: "failed", percent: null, message: "Nada para traduzir.", error: null });
             }
           } else if (action.type === "set_didactics") {
-            const didactics = action.didactics as IhubDidactics;
+            // Tempos exatos dos cortes salvos junto à didática (TikTok).
+            const didactics = enrichDidacticsWithCuts(
+              action.didactics as IhubDidactics, result.state.cues as Cue[]);
             saveStoredDidactics(projectId, asset.id, didactics);
             const prod = loadProduction();
             if (prod && prod.projectId === projectId && prod.assetId === asset.id)

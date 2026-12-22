@@ -9,7 +9,7 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import {
-  IHUB_IDLE, type IhubDidactics, type IhubSendState,
+  IHUB_IDLE, stripMomentCuts, type IhubDidactics, type IhubSendState,
 } from "./didactics";
 
 export type IhubConnectionStatus = { connected: boolean; baseUrl: string };
@@ -91,7 +91,8 @@ export async function sendPackageToIhub(
   try {
     const result = await invoke<IhubSendResult>("ihub_send_lesson", {
       package: packagePayload,
-      didactics,
+      // cut (tempo do corte p/ TikTok) é dado local: não vai para a API.
+      didactics: didactics ? stripMomentCuts(didactics) : null,
     });
     if (result.status === "duplicate") {
       return saveIhubSend({

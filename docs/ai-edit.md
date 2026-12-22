@@ -929,7 +929,16 @@ indicador discreto do TaskCenter (que não navega sozinho).
 - `name` opcional; sem ele, o projeto nasce com o título do vídeo.
 - Recorte: `start`/`end` em segundos ou `"mm:ss"`/`"hh:mm:ss"`, ou
   `startMs`/`endMs`. Sem `end`, vai até o fim do vídeo.
-- `quality` (altura máxima, padrão 1080), `language` (transcrição/
+- `quality`: **melhor resolução sempre** por padrão (sem `quality`, ou
+  `quality: 0`/`"best"` = melhor disponível na fonte — o vídeo também
+  vira mídia TikTok). `quality: 720` etc. (altura máxima 144–2160) é
+  teto explícito e continua respeitado. O cache compartilhado registra
+  a altura pedida (`maxHeight` no manifesto) e só reusa se satisfaz o
+  pedido: cache antigo em 1080 não serve para "melhor" — baixa de novo
+  na melhor, sem degradar em silêncio. O mesmo padrão vale para os
+  downloads manuais (Mídia e legendas e TTK): o seletor nasce em
+  "Melhor disponível" e teto é escolha explícita.
+- `language` (transcrição/
   alinhamento), `exportPath` (**obrigatório** para a etapa `export` em
   segundo plano — sem diálogo de salvar; sem ele a produção falha com
   erro claro).
@@ -994,7 +1003,11 @@ aplica as ops sem editor aberto:
   responde com `{ "op": "set_didactics", "didactics": {...} }` (mesma forma
   e validação do `send_to_ihub`, segredo em qualquer nível rejeitado) e
   fecha com `complete_agent_request`. Fechar sem `set_didactics` **não**
-  conclui o pedido — volta erro e o agente corrige sem perder o ponto. A
+  conclui o pedido — volta erro e o agente corrige sem perder o ponto. Ao
+  guardar, o Nova resolve e persiste o **tempo exato de cada corte**
+  (`moments[].cut = {cueId, startMs, endMs}`, das cues do projeto) junto
+  à didática — é o que alimenta o projeto TikTok dos moments. O `cut` é
+  dado local: é removido antes de enviar ao iHub. A
   didática fica guardada na produção e por projeto+mídia: a etapa
   `send_ihub` seguinte a usa automaticamente, e um `send_to_ihub`
   posterior no mesmo projeto também — inclusive o envio headless pelo
@@ -1176,3 +1189,98 @@ produção ou envio headless por projeto, pelo `updatedAt`). Nunca há token
 nesse estado. Ping de referência: `GET /api/v1/integrations/nova/ping`
 → `{ok, user:{name,email}, scopes:[...]}` (401 token inválido, 403 sem
 escopo) — usado só pelo botão Testar conexão.
+
+## Learning Moments → projeto TikTok (21/12/2026)
+
+Ideia do Juliano: os Learning Moments viram mídia TikTok. Ao terminar o
+envio ao iHub — etapa `send_ihub` da produção, envio headless pelo
+contexto `projects` ou op `send_to_ihub` em `media`/`cues` — com
+resultado `created` **ou** `duplicate` (a lesson já existe) e didática
+com moments, o job **continua quieto em segundo plano** e cria UM
+projeto de vídeo vertical (9:16, canvas 1080×1920) chamado
+`TikTok — <título da lesson>`, contendo **todos os cortes dos moments**
+na ordem da didática:
+
+- **Nenhum download novo** (Juliano: "vamos aproveitar o vídeo baixado
+  no início do projeto"): os cortes são referências de tempo (in/out)
+  sobre o mesmo vídeo já baixado — que agora baixa sempre na melhor
+  resolução. O asset no projeto TTK é um **hardlink** para esse arquivo
+  quando ele já vive nos dados do app (zero duplicação em disco); se o
+  link falhar (outro volume/filesystem), cai para **uma cópia única do
+  vídeo inteiro** — nunca um arquivo por corte.
+- Cada corte usa o tempo exato salvo na didática (`moments[].cut`),
+  com folga de **±300ms** (clampada ao início/duração) para não cortar
+  o começo/fim da fala. Cortes contíguos na timeline, sem transição.
+- Cada corte tem **legenda EN + tradução PT simultâneas** (caption
+  bilíngue do TTK: EN em cima, PT menor embaixo, fundo preto 76%),
+  sincronizada à fala dentro do clip (sem a folga), posicionada dentro
+  da safe area útil do TikTok (centro x=43%, largura 76% ⇒ 5–81%;
+  y=68%, dentro de 15–78%). Cue sem tradução PT gera legenda só EN e a
+  mensagem do estado avisa quantas ficaram sem PT.
+- Enquadramento: canvas 9:16 do projeto TTK; no export o clip
+  preenche o canvas com corte central (comportamento atual do TTK para
+  qualquer clip horizontal). Ajuste fino (fundo desfocado, zoom,
+  posição) é edição posterior do agente/Juliano no projeto.
+- **Idempotência**: um projeto TikTok por projeto de origem (registro
+  persistido + nome como reserva). Reenvio/duplicata encontra o
+  existente (`tiktok.status: "exists"`) e não cria outro. Falha ao
+  criar não reprova o envio ao iHub já concluído — vira
+  `tiktok.status: "error"` com o motivo, e projeto vazio criado no
+  caminho é removido (sem órfão).
+- **Narração não nasce automática**: o projeto nasce só com cortes +
+  legendas. O agente apresenta o texto/roteiro da narração da "aula"
+  do TikTok ao Juliano e **espera a aprovação** antes de gerar voz ou
+  montar o vídeo (regra dele: roteiro antes de gerar voz).
+
+### Op manual `create_tiktok_project` (contexto `projects`)
+
+Para lessons já enviadas (ex.: Monstros S.A., Suits) ou para gerar sem
+reenviar ao iHub:
+
+```json
+{ "version": "1.0", "context": "projects", "ops": [
+  { "op": "create_tiktok_project",
+    "projectId": "4cd2caf260f64269b6ab27ae12b2669b" }
+] }
+```
+
+- `projectId` (ou `id`, ou `name`/`projectName`) do projeto de mídia e
+  legendas da lesson; projeto inexistente ou `ttk_media` volta erro.
+- `assetId` opcional (estrito); sem ele, a mídia do projeto/primeiro
+  vídeo — sempre a mídia **já baixada** daquele projeto, sem download.
+- Didática guardada antiga sem `cut`: os tempos são resolvidos das
+  cues persistidas e persistidos junto à didática. Sem didática
+  guardada, sem mídia ou sem cues: erro claro no estado, nada criado.
+- `padMs` opcional (0–2000, padrão 300) ajusta a folga dos cortes;
+  `title` opcional muda o nome (`TikTok — <title>`); `force: true`
+  cria um projeto novo mesmo já existindo um (padrão: idempotente).
+- Projetos antigos baixados em 1080 reusam esse arquivo como está —
+  não há re-download automático para "melhorar" lesson antiga.
+
+### Estado publicado do projeto TikTok
+
+Contexto `projects` publica `tiktok` (último resultado) e
+`tiktokProjects` (registro por projeto de origem); `production.tiktok`
+e o estado `cues` da produção trazem o mesmo objeto, e o estado `cues`
+traz também `momentCuts` (tempo exato de cada moment):
+
+```json
+{ "status": "idle|creating|created|exists|error",
+  "sourceProjectId": "...", "lessonId": 7,
+  "ttkProjectId": "<projeto Nova ttk_media>",
+  "ttkEditorProjectId": "<id do editor TTK / contexto ai-edit ttk>",
+  "name": "TikTok — ...", "cutsCount": 10, "totalMs": 42300,
+  "cuts": [{ "index": 0, "cueOrder": 4, "expression": "...",
+             "meaningPt": "...", "clipId": "...", "captionId": "...",
+             "sourceStartMs": 1000, "sourceEndMs": 3000,
+             "clipSourceStartMs": 700, "clipSourceEndMs": 3300,
+             "timelineStartMs": 0, "timelineEndMs": 2600,
+             "textEn": "...", "textPt": "..." }],
+  "narration": "awaiting_script_approval",
+  "message": "...", "error": null, "updatedAt": "..." }
+```
+
+`clipId`/`captionId` + tempos são o que o agente usa na etapa seguinte
+(roteiro aprovado → narração → montagem) via ops do contexto `ttk` do
+projeto criado (`ttk\projects\<ttkEditorProjectId>\`). Nada abre na
+tela do Juliano em nenhum passo.

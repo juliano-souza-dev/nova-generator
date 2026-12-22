@@ -25,6 +25,18 @@ pub struct YoutubeInspection {
 pub struct YoutubeCacheEntry {
     pub video_id: String, pub title: String, pub duration_ms: Option<u64>,
     pub file_path: String, pub updated_at: u64, pub expires_at: u64, pub reused: bool,
+    /// Altura máxima pedida no download (0 = melhor resolução). O reuso
+    /// só vale se o cache satisfaz o pedido — nunca degradar em silêncio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_height: Option<u32>,
+}
+
+/// O cache satisfaz o pedido? 0 = melhor resolução (só cache 0 serve);
+/// pedido com teto aceita cache 0 ou teto maior/igual. Manifesto antigo
+/// sem maxHeight assume 1080 (padrão histórico dos dois caminhos).
+pub(crate) fn cache_satisfies_height(cached: Option<u32>, requested: u32) -> bool {
+    let cached = cached.unwrap_or(1080);
+    if requested == 0 { cached == 0 } else { cached == 0 || cached >= requested }
 }
 fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64 }
 fn valid_id(v: &str) -> bool { !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') }
@@ -174,20 +186,27 @@ pub async fn nova_prepare_youtube_cache(app: AppHandle, project_id: String, url:
         // TTL na leitura: só reutiliza dentro do lease de 7 dias. Expirado ou
         // sem manifesto válido, apaga e baixa de novo (antes reutilizava para
         // sempre, renovando o manifesto a cada acesso).
-        let manifest_expires_at = fs::read(&manifest).ok()
-            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        // Melhor resolução sempre (o vídeo também vira mídia TikTok):
+        // sem max_height = 0 = melhor disponível na fonte.
+        let height = max_height.unwrap_or(0);
+        if height != 0 && !(144..=2160).contains(&height) { return Err("Qualidade selecionada inválida.".into()); }
+        let manifest_value = fs::read(&manifest).ok()
+            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok());
+        let manifest_expires_at = manifest_value.as_ref()
             .and_then(|value| value.get("expiresAt").and_then(Value::as_u64));
+        let manifest_max_height = manifest_value.as_ref()
+            .and_then(|value| value.get("maxHeight").and_then(Value::as_u64))
+            .map(|h| h as u32);
         let mut reused = video.is_file() && fs::metadata(&video).map(|m| m.len() > 0).unwrap_or(false)
-            && manifest_expires_at.is_some_and(|expires_at| expires_at > now_ms());
+            && manifest_expires_at.is_some_and(|expires_at| expires_at > now_ms())
+            && cache_satisfies_height(manifest_max_height, height);
         if !reused && video.is_file() {
             let _ = fs::remove_file(&video);
             let _ = fs::remove_file(&manifest);
             reused = false;
         }
         if !reused {
-            send("running", 8.0, "Baixando o vídeo original...");
-            let height = max_height.unwrap_or(1080);
-            if height != 0 && !(144..=2160).contains(&height) { return Err("Qualidade selecionada inválida.".into()); }
+            send("running", 8.0, if height == 0 { "Baixando o vídeo original na melhor resolução..." } else { "Baixando o vídeo original..." });
             // Prefere H.264: VP9/AV1 remuxado em MP4 não reproduz no preview (WebView2) nem no TikTok.
             let selector = if height == 0 { "bv*[vcodec^=avc1]+ba/bv*+ba/b".to_string() } else { format!("bv*[vcodec^=avc1][height<={height}]+ba/bv*[height<={height}]+ba/b[height<={height}]") };
             let template = s.media.join(format!(".{}.download.%(ext)s", info.video_id));
@@ -214,7 +233,8 @@ pub async fn nova_prepare_youtube_cache(app: AppHandle, project_id: String, url:
         // Nova Generator owns this cache and its seven-day retention metadata.
         let now = now_ms();
         let entry = YoutubeCacheEntry { video_id: info.video_id, title: info.title, duration_ms: info.duration_ms,
-            file_path: video.to_string_lossy().into_owned(), updated_at: now, expires_at: now.saturating_add(TTL_MS), reused };
+            file_path: video.to_string_lossy().into_owned(), updated_at: now, expires_at: now.saturating_add(TTL_MS), reused,
+            max_height: Some(if reused { manifest_max_height.unwrap_or(1080) } else { height }) };
         crate::fsutil::atomic_write(&manifest,
             &serde_json::to_vec_pretty(&entry).map_err(|e| e.to_string())?)?;
         send("completed", 100.0, if reused { "Vídeo original reutilizado na biblioteca local." } else { "Download concluído. Selecione o trecho." });
@@ -418,3 +438,22 @@ pub(crate) fn project_media_root(app: &AppHandle, project_id: &str) -> Result<Pa
     project_dir(app, project_id)
 }
 
+#[cfg(test)]
+mod cache_height_tests {
+    use super::cache_satisfies_height;
+
+    #[test]
+    fn best_resolution_never_reuses_lower_cache() {
+        assert!(cache_satisfies_height(Some(0), 0));
+        assert!(!cache_satisfies_height(Some(1080), 0));
+        assert!(!cache_satisfies_height(None, 0)); // manifesto antigo = 1080
+    }
+
+    #[test]
+    fn capped_request_accepts_best_or_higher_cache() {
+        assert!(cache_satisfies_height(Some(0), 720));
+        assert!(cache_satisfies_height(Some(1080), 720));
+        assert!(cache_satisfies_height(None, 1080));
+        assert!(!cache_satisfies_height(Some(720), 1080));
+    }
+}

@@ -397,6 +397,31 @@ export function applyProjectOps(initial: ProjectAiState, content: string): AiOpR
           didactics: parsed.didactics });
         return null;
       }
+      case "create_tiktok_project": { // projeto TikTok dos Learning Moments
+        // de um projeto já existente (lesson já enviada), quieto em
+        // segundo plano, reusando o vídeo já baixado (sem download novo).
+        // Idempotente por projeto de origem; force:true cria outro.
+        const secret = findSecretField(op);
+        if (secret)
+          return `campo secreto "${secret}" não entra pelo modo IA.`;
+        const wantedId = str(op.projectId) ?? str(op.id);
+        const wantedName = str(op.projectName) ?? str(op.name);
+        const p = s.projects.find(x => (wantedId && x.id === wantedId)
+          || (wantedName && x.name.toLowerCase() === wantedName.toLowerCase()));
+        if (!p)
+          return "projeto não encontrado: informe projectId (ou name) de um projeto existente — veja a lista no estado publicado.";
+        if (p.project_type === "ttk_media")
+          return "projeto de vídeo (ttk_media) já é o destino: create_tiktok_project vale para o projeto de mídia e legendas da lesson.";
+        const padMs = num(op.padMs);
+        if (padMs !== undefined && (padMs < 0 || padMs > 2000))
+          return "padMs (folga de cada corte) precisa estar entre 0 e 2000.";
+        actions.push({ type: "create_tiktok_project", projectId: p.id, projectName: p.name,
+          assetId: str(op.assetId) ?? null, defaultAssetId: p.media_asset_id ?? null,
+          title: str(op.title) ?? null,
+          padMs: padMs === undefined ? null : Math.round(padMs),
+          force: op.force === true });
+        return null;
+      }
       case "delete_project": {
         const p = find(); if (!p) return "projeto não encontrado.";
         if (op.confirm !== true) return "delete_project é irreversível: repita com \"confirm\": true.";

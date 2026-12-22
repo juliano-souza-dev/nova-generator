@@ -160,8 +160,19 @@ impl MediaStorage {
         let extension = extension.to_ascii_lowercase();
         let filename = format!("{id}.{extension}");
         let destination = media_directory.join(&filename);
-        fs::copy(&source, &destination)
-            .map_err(|error| format!("Falha ao copiar {original_name}: {error}"))?;
+        // Mídia que já vive nos dados do app (ex.: vídeo baixado no
+        // projeto de produção reusado no projeto TikTok) entra por
+        // hardlink: mesmo arquivo, zero duplicação em disco e nenhum
+        // download novo. Fora dos dados do app, ou se o link falhar
+        // (outro volume/filesystem), cai para uma cópia única.
+        let app_data = self.projects_directory.parent()
+            .and_then(|parent| parent.canonicalize().ok());
+        let linked = app_data.is_some_and(|root| source.starts_with(&root))
+            && fs::hard_link(&source, &destination).is_ok();
+        if !linked {
+            fs::copy(&source, &destination)
+                .map_err(|error| format!("Falha ao copiar {original_name}: {error}"))?;
+        }
         let size_bytes = fs::metadata(&destination).map_err(|error| error.to_string())?.len();
 
         let asset = MediaAsset {

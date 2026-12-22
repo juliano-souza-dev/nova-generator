@@ -8,6 +8,7 @@ import AiEditPanel, { useAiEdit } from "./features/ai-edit/AiEditPanel";
 import { applyProjectOps } from "./features/ai-edit/ops-domains";
 import { loadProduction, loadProductionQueue, subscribeProduction, subscribeProductionQueue, type AiProduction, type QueuedProduction } from "./features/ai-edit/production";
 import { loadLastProductionSummary, sendProjectToIhubHeadless, startBackgroundProduction, startOrQueueProduction } from "./features/ai-edit/background-production";
+import { ensureTiktokProject, loadTiktokProjectState, loadTiktokRegistry, subscribeTiktokProject, type TiktokProjectState } from "./features/ai-edit/tiktok-project";
 import { loadAgentRequests, pendingFromList, subscribeAgentRequests, type AgentRequest } from "./features/ai-edit/agent-requests";
 import { loadIhubSend, subscribeIhubSend } from "./features/ihub/ihub";
 import type { IhubSendState } from "./features/ihub/didactics";
@@ -68,6 +69,10 @@ export default function App() {
   const pendingRequests = pendingFromList(agentRequests);
   const [ihubSend, setIhubSend] = useState<IhubSendState>(() => loadIhubSend());
   useEffect(() => subscribeIhubSend(setIhubSend), []);
+  const [tiktok, setTiktok] = useState<TiktokProjectState>(() => loadTiktokProjectState());
+  useEffect(() => subscribeTiktokProject(setTiktok), []);
+  // Projeto TikTok criado em segundo plano entra na lista sem abrir tela.
+  useEffect(() => { if (tiktok.status === "created") void refreshProjects(); }, [tiktok.status, tiktok.ttkProjectId]);
 
   async function refreshProjects() {
     try {
@@ -145,7 +150,15 @@ export default function App() {
         .filter((x): x is IhubSendState => !!x)
         .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0] ?? ihubSend,
       agentRequests: pendingRequests,
-      projects: projects.map(p => ({ id: p.id, name: p.name, status: p.status, project_type: p.project_type, mediaAssetId: p.media_asset_id ?? null })) },
+      // Projeto TikTok dos Learning Moments (pós-iHub ou op manual):
+      // cortes com clipId/captionId/tempos para o agente montar a
+      // narração DEPOIS do roteiro aprovado pelo Juliano.
+      tiktok,
+      tiktokProjects: loadTiktokRegistry().map(e => ({ sourceProjectId: e.sourceProjectId,
+        lessonId: e.lessonId, ttkProjectId: e.ttkProjectId,
+        ttkEditorProjectId: e.ttkEditorProjectId, name: e.name,
+        cutsCount: e.cutsCount, totalMs: e.totalMs })),
+      projects: projects.map(p => ({ id: p.id, name: p.name, status: p.status, project_type: p.project_type, mediaAssetId: p.media_asset_id ?? null, ttkProjectId: p.ttk_project_id ?? null })) },
     onOps: async content => {
       const result = applyProjectOps({ projects }, content);
       const errors = [...result.errors];
@@ -175,6 +188,21 @@ export default function App() {
             const result = await sendProjectToIhubHeadless(action as never);
             if (result.status === "error")
               errors.push(result.error ?? "Falha no envio ao iHub.");
+          } else if (action.type === "create_tiktok_project") {
+            // Projeto TikTok dos moments de lesson já existente, quieto:
+            // reusa o vídeo já baixado, sem download novo, sem abrir tela.
+            const result = await ensureTiktokProject({
+              sourceProjectId: String(action.projectId),
+              sourceProjectName: (action.projectName as string | null) ?? null,
+              assetId: (action.assetId as string | null) ?? null,
+              defaultAssetId: (action.defaultAssetId as string | null) ?? null,
+              title: (action.title as string | null) ?? null,
+              padMs: typeof action.padMs === "number" ? action.padMs : undefined,
+              force: action.force === true,
+            });
+            if (result.status === "error")
+              errors.push(result.error ?? "Falha ao criar o projeto TikTok.");
+            await refreshProjects();
           } else if (action.type === "delete_project") {
             await invoke("delete_project", { id: action.id }); await refreshProjects();
           }

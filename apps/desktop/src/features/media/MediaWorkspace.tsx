@@ -10,7 +10,8 @@ import AiEditPanel, { useAiEdit } from "../ai-edit/AiEditPanel";
 import { applyMediaOps } from "../ai-edit/ops-domains";
 import { loadProduction, subscribeProduction, updateProduction, type AiProduction } from "../ai-edit/production";
 import { startOrQueueProduction } from "../ai-edit/background-production";
-import { loadStoredDidactics } from "../ihub/didactics";
+import { enrichDidacticsWithCuts, loadStoredDidactics, saveStoredDidactics } from "../ihub/didactics";
+import { ensureTiktokProject } from "../ai-edit/tiktok-project";
 import { loadAgentRequests, pendingFromList, subscribeAgentRequests, type AgentRequest } from "../ai-edit/agent-requests";
 import { loadIhubSend, sendPackageToIhub, subscribeIhubSend } from "../ihub/ihub";
 import type { IhubDidactics, IhubSendState } from "../ihub/didactics";
@@ -24,7 +25,7 @@ const size = (n:number) => n < 1048576 ? Math.round(n/1024) + " KB" : (n/1048576
 
 export default function MediaWorkspace({projectId,projectName,mediaAssetId,onProjectUpdated}:{projectId:string;projectName:string;mediaAssetId?:string|null;onProjectUpdated?:()=>void}) {
  const [assets,setAssets]=useState<Asset[]>([]),[url,setUrl]=useState(""),[info,setInfo]=useState<Inspection|null>(null),[cache,setCache]=useState<Cache|null>(null);
- const [quality,setQuality]=useState(1080),[start,setStart]=useState(0),[end,setEnd]=useState(0),[busy,setBusy]=useState(false);
+ const [quality,setQuality]=useState(0),[start,setStart]=useState(0),[end,setEnd]=useState(0),[busy,setBusy]=useState(false);
  const [error,setError]=useState(""),[notice,setNotice]=useState(""),[progress,setProgress]=useState<Progress|null>(null),[exporting,setExporting]=useState(false);
  const [previewUrl,setPreviewUrl]=useState(""),[trimOpen,setTrimOpen]=useState(false),[editingAsset,setEditingAsset]=useState<Asset|null>(null);
  const videoRef=useRef<HTMLVideoElement|null>(null);
@@ -111,12 +112,28 @@ export default function MediaWorkspace({projectId,projectName,mediaAssetId,onPro
  async function sendToIhub(didactics:IhubDidactics|null):Promise<IhubSendState>{
   const payload=await buildMediaPackage();
   // Sem didática na op: usa a autorada pelo agente e guardada neste projeto.
-  const effective=didactics??(media?loadStoredDidactics(projectId,media.id):null);
-  const result=await runTrackedTask("export","Enviar lição ao iHub (rascunho)",()=>sendPackageToIhub(payload,effective));
+  const raw=didactics??(media?loadStoredDidactics(projectId,media.id):null);
+  // Tempos exatos dos cortes persistidos junto à didática (TikTok).
+  let effective=raw;
+  if(raw&&media){
+   const cues=await invoke<any[]>("load_project_subtitles",{projectId,assetId:media.id}).catch(()=>[]);
+   effective=enrichDidacticsWithCuts(raw,cues);
+   saveStoredDidactics(projectId,media.id,effective);
+  }
+  const result=await runTrackedTask("export","Enviar lição ao iHub (rascunho)",()=>sendPackageToIhub(payload,effective,{projectId,projectName}));
   const prod=loadProduction();
   if(prod&&prod.projectId===projectId)updateProduction({ihub:result});
   if(result.message&&(result.status==="created"||result.status==="duplicate"))setNotice(result.message);
   else if(result.error)setError(result.error);
+  // Job continua quieto: projeto TikTok dos moments, reusando o vídeo
+  // já baixado (idempotente; falha aqui não reprova o envio).
+  if((result.status==="created"||result.status==="duplicate")&&effective?.moments.length&&media){
+   const tiktok=await ensureTiktokProject({sourceProjectId:projectId,sourceProjectName:projectName,assetId:media.id,didactics:effective,lessonId:result.lessonId,title:result.title??projectName});
+   if(prod&&prod.projectId===projectId)updateProduction({tiktok});
+   if(tiktok.message)setNotice(tiktok.message);
+   else if(tiktok.error)setError("Projeto TikTok não criado: "+tiktok.error);
+   onProjectUpdated?.();
+  }
   return result;
  }
  async function exportMediaPackage(pathOverride?:string|null):Promise<string|null>{
@@ -139,7 +156,7 @@ export default function MediaWorkspace({projectId,projectName,mediaAssetId,onPro
   const selected=await open({multiple:false,directory:false,title:"Importar mídias",filters:[{name:"Mídias",extensions:["mp4","mov","mkv","webm","mp3","wav","m4a","aac","ogg","flac","jpg","jpeg","png","webp","gif"]}]});
   if(!selected)return;const paths=Array.isArray(selected)?selected:[selected];const result=await runTrackedTask("import","Importar mídias",()=>invoke<Asset[]>("nova_import_media_files",{projectId,paths}));setAssets(v=>[...result,...v]);setNotice("Mídia associada ao projeto.");onProjectUpdated?.();}catch(e){setError(String(e));}finally{setBusy(false);}
  }
- async function inspectYoutube(){if(!url.trim()||busy)return;setBusy(true);setError("");setInfo(null);setCache(null);setPreviewUrl("");try{const v=await runTrackedTask("download","Consultar vídeo do YouTube",()=>invoke<Inspection>("nova_inspect_youtube",{url}));setInfo(v);setQuality(v.qualities.find(h=>h<=1080)??v.qualities[0]??0);}catch(e){setError(String(e));}finally{setBusy(false);}}
+ async function inspectYoutube(){if(!url.trim()||busy)return;setBusy(true);setError("");setInfo(null);setCache(null);setPreviewUrl("");try{const v=await runTrackedTask("download","Consultar vídeo do YouTube",()=>invoke<Inspection>("nova_inspect_youtube",{url}));setInfo(v);setQuality(0);}catch(e){setError(String(e));}finally{setBusy(false);}}
  async function download(){
   if(!info||busy)return;setBusy(true);setError("");setProgress({projectId,status:"running",percent:1,message:"Verificando a biblioteca local do Nova..."});
   try{

@@ -31,7 +31,7 @@ impl YoutubeDownloader {
         F: Fn(DownloadProgress) + Send + Sync + 'static,
     {
         let info = inspect_source(raw_url)?;
-        let selected_height = max_height.unwrap_or(1080);
+        let selected_height = max_height.unwrap_or(0);
         if selected_height != 0 && !(144..=2160).contains(&selected_height) {
             return Err("Qualidade selecionada inválida.".into());
         }

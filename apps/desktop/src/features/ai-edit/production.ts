@@ -1,4 +1,5 @@
 import { findSecretField, validateDidactics, type IhubDidactics, type IhubSendState } from "../ihub/didactics";
+import type { TiktokProjectState } from "./tiktok-project";
 
 /**
  * Produção ponta a ponta pelo modo IA (Mídia e legendas), QUIETA em
@@ -39,6 +40,8 @@ export type AiProduction = {
   didactics: IhubDidactics | null;
   /** Resultado do envio ao iHub (draft/duplicata/erro; nunca token). */
   ihub: IhubSendState | null;
+  /** Projeto TikTok dos moments, criado após o envio ao iHub. */
+  tiktok?: TiktokProjectState | null;
   stage: ProductionStage;
   /** waiting_agent: etapa editorial esperando o agente (sem erro).
    *  paused: conflito com tela aberta pelo Juliano (editor do mesmo
@@ -65,7 +68,8 @@ export function loadProduction(): AiProduction | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as AiProduction;
     return { ...parsed, agentRequestId: parsed.agentRequestId ?? null,
-      didactics: parsed.didactics ?? null, ihub: parsed.ihub ?? null };
+      didactics: parsed.didactics ?? null, ihub: parsed.ihub ?? null,
+      tiktok: parsed.tiktok ?? null };
   } catch { return null; }
 }
 
@@ -173,7 +177,22 @@ export function parseProductionFields(op: Record<string, unknown>):
     // ordem canônica do pipeline, independente da ordem pedida
     steps = PRODUCTION_STEPS.filter(s => steps.includes(s));
   }
-  const quality = typeof op.quality === "number" && op.quality >= 0 ? Math.round(op.quality) : 1080;
+  // Melhor resolução sempre (Juliano, 21/12/2026: o vídeo também vira
+  // mídia TikTok): sem quality = 0 = melhor disponível na fonte.
+  // quality explícito (altura máxima 144–2160, ou "best") é respeitado.
+  let quality = 0;
+  if (op.quality !== undefined && op.quality !== null) {
+    if (typeof op.quality === "string"
+      && ["best", "melhor", "max", "máxima", "maxima"].includes(op.quality.trim().toLowerCase())) {
+      quality = 0;
+    } else if (typeof op.quality === "number" && Number.isFinite(op.quality)) {
+      quality = Math.round(op.quality);
+      if (quality !== 0 && (quality < 144 || quality > 2160))
+        return { error: "quality precisa ser 0/\"best\" (melhor resolução) ou altura máxima entre 144 e 2160." };
+    } else {
+      return { error: "quality precisa ser número (altura máxima) ou \"best\" (melhor resolução)." };
+    }
+  }
   let didactics: IhubDidactics | null = null;
   if (op.didactics !== undefined && op.didactics !== null) {
     const validated = validateDidactics(op.didactics);

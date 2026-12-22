@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import { applyCueOps, applyMediaOps, applyProjectOps, applySettingsOps, applyVoiceOps } from "./ops-domains";
 import { completeInList, createAgentRequest, createTranslateRequest, isRequestTranslated, mergeAgentRequest, pendingFromList, WAITING_AGENT_MESSAGE, waitingAgentMessage } from "./agent-requests";
 import { DEFAULT_PRODUCTION_STEPS, isProductionActive, parseProductionFields, productionStepsAfter, productionWaitingAgentPatch } from "./production";
-import { findSecretField, validateDidactics, validateIhubBaseUrl, validateIhubTokenFormat } from "../ihub/didactics";
+import { enrichDidacticsWithCuts, findSecretField, resolveMomentCuts, stripMomentCuts, validateDidactics, validateIhubBaseUrl, validateIhubTokenFormat } from "../ihub/didactics";
+import { buildTiktokTimeline, tiktokProjectName } from "./tiktok-timeline";
 
 const env = (context: string, ops: unknown[]) => JSON.stringify({ version: "1.0", context, ops });
 
@@ -299,5 +300,99 @@ assert.ok(sendProj.errors[0].includes("projeto não encontrado"));
 assert.ok(sendProj.errors[2].includes("ttk_media"));
 assert.ok(sendProj.errors[3].includes("campo secreto"));
 assert.ok(sendProj.errors[4].includes("campo secreto"));
+
+
+// Melhor resolução sempre: sem quality = 0 (melhor); explícito respeitado
+const prodBest = parseProductionFields({ url: "https://youtu.be/x", start: 0, end: 30 });
+assert.ok(!("error" in prodBest));
+if (!("error" in prodBest)) assert.equal(prodBest.quality, 0);
+const prod720 = parseProductionFields({ url: "https://youtu.be/x", quality: 720 });
+assert.ok(!("error" in prod720));
+if (!("error" in prod720)) assert.equal(prod720.quality, 720);
+const prodBestWord = parseProductionFields({ url: "https://youtu.be/x", quality: "best" });
+assert.ok(!("error" in prodBestWord));
+if (!("error" in prodBestWord)) assert.equal(prodBestWord.quality, 0);
+assert.ok("error" in parseProductionFields({ url: "https://youtu.be/x", quality: 100 }));
+assert.ok("error" in parseProductionFields({ url: "https://youtu.be/x", quality: "alta" }));
+
+// Cortes dos moments: tempo exato resolvido das cues, persistido na
+// didática guardada e removido antes de enviar ao iHub
+const momentCues = [
+  { id: "c1", startMs: 1000, endMs: 3000, text: "Wait while I cook." },
+  { id: "c2", startMs: 3500, endMs: 5000, text: "Trust me." },
+];
+const enriched = enrichDidacticsWithCuts(didactics, momentCues);
+assert.deepEqual(enriched.moments[0].cut, { cueId: "c1", startMs: 1000, endMs: 3000 });
+assert.ok("didactics" in validateDidactics(enriched));
+assert.ok("error" in validateDidactics({ moments: [{ ...didactics.moments[0], cut: { startMs: 5000, endMs: 1000 } }] }));
+const resolvedCuts = resolveMomentCuts(enriched, []);
+assert.ok(!("error" in resolvedCuts));
+if (!("error" in resolvedCuts)) {
+  assert.equal(resolvedCuts.cuts[0].startMs, 1000);
+  assert.equal(resolvedCuts.cuts[0].cueId, "c1");
+}
+// didática antiga sem cut: resolve das cues persistidas; cue ausente = erro
+const resolvedOld = resolveMomentCuts(didactics, momentCues);
+assert.ok(!("error" in resolvedOld));
+if (!("error" in resolvedOld)) assert.equal(resolvedOld.cuts[0].endMs, 3000);
+assert.ok("error" in resolveMomentCuts(didactics, []));
+assert.equal(stripMomentCuts(enriched).moments[0].cut, undefined);
+
+// Timeline TikTok: cortes sequenciais sobre a MESMA mídia, folga com
+// clamp, legenda EN+PT simultânea dentro da safe area (x 4–82, y 15–78)
+let idSeq = 0;
+const timeline = buildTiktokTimeline({
+  ttkAssetId: "asset-ttk-1",
+  mediaDurationMs: 6000,
+  createId: () => `id-${++idSeq}`,
+  cuts: [
+    { cueOrder: 1, cueId: "c1", startMs: 1000, endMs: 3000, expression: "while",
+      meaningPt: "enquanto", textEn: "Wait while I cook.", textPt: "Espera enquanto eu cozinho." },
+    { cueOrder: 2, cueId: "c2", startMs: 5800, endMs: 6000, expression: "trust me",
+      meaningPt: "confia em mim", textEn: "Trust me.", textPt: "" },
+  ],
+});
+const payload = timeline.payload as { clips: any[]; captions: any[]; version: number };
+assert.equal(payload.version, 1);
+assert.equal(payload.clips.length, 2);
+assert.ok(payload.clips.every(c => c.assetId === "asset-ttk-1")); // um vídeo só
+assert.equal(payload.clips[0].sourceStartMs, 700); // folga de 300ms
+assert.equal(payload.clips[0].sourceEndMs, 3300);
+assert.equal(payload.clips[1].timelineStartMs, payload.clips[0].sourceEndMs - payload.clips[0].sourceStartMs);
+assert.equal(payload.clips[1].sourceEndMs, 6000); // clamp na duração
+assert.equal(payload.captions[0].captionMode, "bilingual");
+assert.equal(payload.captions[0].captionEnglish, "Wait while I cook.");
+assert.equal(payload.captions[0].captionTranslation, "Espera enquanto eu cozinho.");
+assert.equal(payload.captions[0].startMs, 300); // sincronizada à fala, sem a folga
+assert.equal(payload.captions[1].captionMode, "source"); // sem PT: só EN
+for (const caption of payload.captions) {
+  assert.ok(caption.x - caption.captionWidth / 2 >= 4);
+  assert.ok(caption.x + caption.captionWidth / 2 <= 82);
+  assert.ok(caption.y >= 15 && caption.y <= 78);
+}
+assert.equal(timeline.cuts[0].clipId, payload.clips[0].id);
+assert.equal(timeline.cuts[0].captionId, payload.captions[0].id);
+assert.equal(timeline.cuts[0].sourceStartMs, 1000); // tempo exato, sem folga
+assert.equal(tiktokProjectName("Donna's Salary | Suits"), "TikTok — Donna's Salary | Suits");
+assert.ok(tiktokProjectName("x".repeat(200)).length <= 80);
+
+// Op manual create_tiktok_project: válida, inválida, ttk_media, segredo
+const ttkOp = applyProjectOps(sendProjectsState, env("projects", [
+  { op: "create_tiktok_project", projectId: "suits-1" },
+  { op: "create_tiktok_project", name: "donna's salary is actually insane | suits", padMs: 500, force: true },
+  { op: "create_tiktok_project", projectId: "inexistente" },
+  { op: "create_tiktok_project" },
+  { op: "create_tiktok_project", projectId: "ttk-1" },
+  { op: "create_tiktok_project", projectId: "suits-1", padMs: 9999 },
+  { op: "create_tiktok_project", projectId: "suits-1", token: "segredo" },
+]));
+assert.equal(ttkOp.applied, 2); assert.equal(ttkOp.errors.length, 5);
+assert.deepEqual(ttkOp.actions[0], { type: "create_tiktok_project", projectId: "suits-1",
+  projectName: "Donna's Salary Is Actually Insane | Suits", assetId: null,
+  defaultAssetId: "asset-1", title: null, padMs: null, force: false });
+assert.equal(ttkOp.actions[1].padMs, 500);
+assert.equal(ttkOp.actions[1].force, true);
+assert.ok(ttkOp.errors[2].includes("ttk_media"));
+assert.ok(ttkOp.errors[4].includes("campo secreto"));
 
 console.log("ops-domains: todos os testes passaram");

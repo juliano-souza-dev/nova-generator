@@ -24,6 +24,10 @@ pub struct YoutubeCacheEntry {
     pub file_path: String,
     pub last_attempt_at: u64,
     pub expires_at: u64,
+    /// Altura máxima pedida no download (0 = melhor resolução); o reuso
+    /// só vale se satisfaz o pedido (ver media::cache_satisfies_height).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_height: Option<u32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -79,6 +83,7 @@ fn read_manifest(path: &Path) -> Option<YoutubeCacheEntry> {
             .and_then(|v| v.as_u64())
             .unwrap_or_default(),
         expires_at: value.get("expiresAt")?.as_u64()?,
+        max_height: value.get("maxHeight").and_then(|v| v.as_u64()).map(|h| h as u32),
     })
 }
 
@@ -195,7 +200,8 @@ impl YoutubeCache {
 
         if video.is_file() && fs::metadata(&video).map(|m| m.len() > 0).unwrap_or(false) {
             if let Some(mut cached) = read_manifest(&metadata) {
-                if cached.video_id == video_id && cached.expires_at > now {
+                if cached.video_id == video_id && cached.expires_at > now
+                    && crate::media::cache_satisfies_height(cached.max_height, max_height) {
                     cached.file_path = video.to_string_lossy().into_owned();
                     cached.last_attempt_at = now;
                     cached.expires_at = now.saturating_add(TTL_MS);
@@ -215,7 +221,7 @@ impl YoutubeCache {
 
         // Write the lease before downloading so interrupted downloads can be cleaned
         // by the same seven-day expiration policy on a later cache access.
-        let pending = entry_from(&info, &video, now);
+        let pending = entry_from(&info, &video, now, max_height);
         write_manifest(&metadata, &pending)?;
 
         let (program, prefix) = ytdlp_command()?;
@@ -281,7 +287,7 @@ impl YoutubeCache {
         }
         fs::rename(&downloaded, &video).map_err(|e| e.to_string())?;
 
-        let entry = entry_from(&info, &video, now);
+        let entry = entry_from(&info, &video, now, max_height);
         write_manifest(&metadata, &entry)?;
         Ok(entry)
     }
@@ -381,7 +387,7 @@ fn extract_video_id(raw: &str) -> Result<String, String> {
     Ok(id)
 }
 
-fn entry_from(info: &YoutubeInspection, path: &Path, now: u64) -> YoutubeCacheEntry {
+fn entry_from(info: &YoutubeInspection, path: &Path, now: u64, max_height: u32) -> YoutubeCacheEntry {
     YoutubeCacheEntry {
         video_id: info.video_id.clone(),
         title: info.title.clone(),
@@ -389,6 +395,7 @@ fn entry_from(info: &YoutubeInspection, path: &Path, now: u64) -> YoutubeCacheEn
         file_path: path.to_string_lossy().into_owned(),
         last_attempt_at: now,
         expires_at: now.saturating_add(TTL_MS),
+        max_height: Some(max_height),
     }
 }
 
@@ -444,6 +451,7 @@ mod tests {
             file_path: "x".into(),
             last_attempt_at: now,
             expires_at: now + TTL_MS,
+            max_height: Some(0),
         };
         assert_eq!(entry.expires_at - entry.last_attempt_at, 7 * 24 * 60 * 60 * 1000);
     }

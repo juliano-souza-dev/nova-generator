@@ -9,6 +9,13 @@
  */
 
 export type IhubDidacticExample = { en: string; pt: string; audioBase64?: string; [key: string]: unknown };
+/**
+ * Tempo exato do corte de um Learning Moment na mídia do projeto de
+ * origem (Juliano, 21/12/2026: os moments viram cortes no TikTok).
+ * Resolvido das cues ao guardar a didática (set_didactics/envio) e
+ * persistido junto dela; NÃO vai para o iHub (removido antes do envio).
+ */
+export type MomentCut = { cueId?: string; startMs: number; endMs: number };
 export type IhubMoment = {
   cueOrder: number;
   expression: string;
@@ -16,6 +23,7 @@ export type IhubMoment = {
   explanation: string;
   structure?: unknown;
   examples: IhubDidacticExample[];
+  cut?: MomentCut;
   [key: string]: unknown;
 };
 export type IhubDidactics = {
@@ -132,6 +140,14 @@ export function validateDidactics(value: unknown): { didactics: IhubDidactics } 
       return { error: `${at}.explanation é obrigatória (até ${IHUB_LIMITS.explanationChars} caracteres).` };
     if (moment.structure !== undefined && typeof moment.structure !== "string" && !isObj(moment.structure))
       return { error: `${at}.structure precisa ser texto ou objeto.` };
+    if (moment.cut !== undefined) {
+      const cut = moment.cut;
+      if (!isObj(cut) || typeof cut.startMs !== "number" || typeof cut.endMs !== "number"
+        || !Number.isFinite(cut.startMs) || !Number.isFinite(cut.endMs)
+        || cut.startMs < 0 || cut.endMs <= cut.startMs
+        || (cut.cueId !== undefined && typeof cut.cueId !== "string"))
+        return { error: `${at}.cut precisa ser {startMs, endMs} com endMs > startMs >= 0.` };
+    }
     if (!Array.isArray(moment.examples)) return { error: `${at}.examples precisa ser uma lista.` };
     if (moment.examples.length > IHUB_LIMITS.examplesPerMoment)
       return { error: `${at}.examples excede ${IHUB_LIMITS.examplesPerMoment} itens.` };
@@ -213,4 +229,63 @@ export function loadStoredDidactics(projectId: string, assetId: string): IhubDid
     const validated = validateDidactics(JSON.parse(raw));
     return "didactics" in validated ? validated.didactics : null;
   } catch { return null; }
+}
+
+/* ---------------- Cortes dos moments (Learning Moments → TikTok) ----------------
+ * cueOrder é 1-based na ordem das cues do pacote/estado publicado (a
+ * mesma ordem em que as cues são carregadas do projeto). O tempo exato
+ * de cada corte é resolvido dessas cues e guardado junto à didática,
+ * para o projeto TikTok reusar o vídeo já baixado com in/out por corte
+ * — sem baixar nada de novo (Juliano, 21/12/2026). */
+export type MomentCue = { id: string; startMs: number; endMs: number; text: string };
+export type ResolvedMomentCut = {
+  cueOrder: number; cueId: string | null;
+  startMs: number; endMs: number;
+  expression: string; meaningPt: string;
+};
+
+/** Resolve o corte de cada moment: cut guardado vence; senão, a cue. */
+export function resolveMomentCuts(
+  didactics: IhubDidactics, cues: MomentCue[] = [],
+): { cuts: ResolvedMomentCut[] } | { error: string } {
+  const cuts: ResolvedMomentCut[] = [];
+  for (const moment of didactics.moments) {
+    const cue = cues[moment.cueOrder - 1];
+    const startMs = moment.cut?.startMs ?? cue?.startMs;
+    const endMs = moment.cut?.endMs ?? cue?.endMs;
+    if (startMs === undefined || endMs === undefined || endMs <= startMs)
+      return { error: `moment da cue ${moment.cueOrder} ("${moment.expression}") sem tempo de corte: cue não encontrada nas cues do projeto.` };
+    cuts.push({
+      cueOrder: moment.cueOrder,
+      cueId: moment.cut?.cueId ?? cue?.id ?? null,
+      startMs: Math.round(startMs), endMs: Math.round(endMs),
+      expression: moment.expression, meaningPt: moment.meaningPt,
+    });
+  }
+  return { cuts };
+}
+
+/** Devolve cópia da didática com cut {cueId,startMs,endMs} em cada moment. */
+export function enrichDidacticsWithCuts(
+  didactics: IhubDidactics, cues: MomentCue[],
+): IhubDidactics {
+  return {
+    ...didactics,
+    moments: didactics.moments.map(moment => {
+      const cue = cues[moment.cueOrder - 1];
+      if (!cue) return moment;
+      return { ...moment, cut: { cueId: cue.id, startMs: Math.round(cue.startMs), endMs: Math.round(cue.endMs) } };
+    }),
+  };
+}
+
+/** Remove os cortes antes de enviar ao iHub (contrato da API não os conhece). */
+export function stripMomentCuts(didactics: IhubDidactics): IhubDidactics {
+  return {
+    ...didactics,
+    moments: didactics.moments.map(moment => {
+      const { cut: _cut, ...rest } = moment;
+      return rest as IhubMoment;
+    }),
+  };
 }

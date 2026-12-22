@@ -16,7 +16,7 @@ type Options = {
 export function useYoutubeImport({ project, setAssets, setBusy, setError, setNotice, setMediaModal }: Options) {
   const [youtubeUrl, setYoutubeUrl] = useState("");
   const [youtubeInfo, setYoutubeInfo] = useState<YoutubeInspection | null>(null);
-  const [quality, setQuality] = useState(1080);
+  const [quality, setQuality] = useState(0); // 0 = melhor resolução (padrão)
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
   const [youtubeCache, setYoutubeCache] = useState<YoutubeCacheEntry | null>(null);
   const [trimStartMs, setTrimStartMs] = useState(0);
@@ -36,8 +36,7 @@ export function useYoutubeImport({ project, setAssets, setBusy, setError, setNot
     try {
       const info = await desktopApi.inspectYoutube(youtubeUrl.trim());
       setYoutubeInfo(info);
-      const preferred = info.qualities.find(item => item.height <= 1080) ?? info.qualities[0];
-      setQuality(preferred?.height ?? 0);
+      setQuality(0); // melhor resolução por padrão; teto é escolha explícita
     } catch (error) {
       setError(String(error));
     } finally {

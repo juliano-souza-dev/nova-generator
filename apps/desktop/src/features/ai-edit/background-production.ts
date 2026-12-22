@@ -37,7 +37,8 @@ import {
   pendingAgentRequests, subscribeAgentRequests, upsertAgentRequest,
   waitingAgentMessage, type AgentRequestKind,
 } from "./agent-requests";
-import { loadStoredDidactics, saveStoredDidactics, type IhubDidactics, type IhubSendState } from "../ihub/didactics";
+import { enrichDidacticsWithCuts, loadStoredDidactics, saveStoredDidactics, type IhubDidactics, type IhubSendState } from "../ihub/didactics";
+import { ensureTiktokProject, loadTiktokProjectState, type TiktokProjectState } from "./tiktok-project";
 import { loadIhubSend, saveIhubSend, sendPackageToIhub } from "../ihub/ihub";
 
 type Asset = { id: string; name: string; kind: string; sizeBytes: number; source: string;
@@ -311,8 +312,15 @@ async function runSteps(prodIn: AiProduction, steps: ProductionStep[]) {
         updateProduction({ artifacts: [...(loadProduction()?.artifacts ?? []),
           { kind: "package", path: prod.exportPath }] });
       } else if (step === "send_ihub") {
-        const didactics = prod.didactics
+        const rawDidactics = prod.didactics
           ?? loadStoredDidactics(prod.projectId, prod.assetId);
+        // Tempos exatos dos cortes persistidos junto à didática.
+        const didactics = rawDidactics
+          ? enrichDidacticsWithCuts(rawDidactics, await loadCues(prod)) : null;
+        if (didactics) {
+          saveStoredDidactics(prod.projectId, prod.assetId, didactics);
+          updateProduction({ didactics });
+        }
         const result = await enqueueIhubSend(async () =>
           sendPackageToIhub(await buildPackage(prod), didactics,
             { projectId: prod.projectId, projectName: prod.projectName }));
@@ -324,6 +332,19 @@ async function runSteps(prodIn: AiProduction, steps: ProductionStep[]) {
             { kind: result.status === "duplicate" ? "ihub_duplicate" : "ihub_lesson",
               id: result.lessonId != null ? String(result.lessonId) : undefined,
               name: result.adminUrl }] });
+        // Job continua: projeto TikTok dos moments (quieto, idempotente).
+        updateProduction({ stage: "send_ihub", percent: null,
+          message: "Criando projeto TikTok dos Learning Moments…" });
+        const tiktok = await afterIhubSend(result,
+          { projectId: prod.projectId, projectName: prod.projectName, assetId: prod.assetId },
+          didactics);
+        if (tiktok) {
+          updateProduction({ tiktok,
+            artifacts: [...(loadProduction()?.artifacts ?? []),
+              ...(tiktok.ttkProjectId
+                ? [{ kind: "tiktok_project", id: tiktok.ttkProjectId, name: tiktok.name ?? undefined }]
+                : [])] });
+        }
       }
     }
     finishProduction(loadProduction() ?? prodIn);
@@ -333,14 +354,23 @@ async function runSteps(prodIn: AiProduction, steps: ProductionStep[]) {
 }
 
 function finishProduction(prod: AiProduction) {
-  const ihub = loadProduction()?.ihub ?? prod.ihub;
+  const current = loadProduction();
+  const ihub = current?.ihub ?? prod.ihub;
+  const tiktok = current?.tiktok ?? prod.tiktok ?? null;
+  const tiktokNote = tiktok?.status === "created"
+    ? ` Projeto TikTok criado com ${tiktok.cutsCount} corte(s); narração aguarda roteiro aprovado.`
+    : tiktok?.status === "exists"
+      ? " Projeto TikTok já existia (não duplicado)."
+      : tiktok?.status === "error"
+        ? ` Projeto TikTok não criado: ${tiktok.error}`
+        : "";
   updateProduction({ stage: "done", status: "completed", percent: 100, error: null,
     agentRequestId: null,
-    message: ihub?.status === "duplicate"
+    message: (ihub?.status === "duplicate"
       ? "Produção concluída: lição já existia no iHub (duplicata bloqueada)."
       : ihub?.status === "created"
         ? "Produção concluída: lição criada como rascunho no iHub."
-        : "Produção concluída em segundo plano." });
+        : "Produção concluída em segundo plano.") + tiktokNote });
   const done = loadProduction();
   if (done) saveLastProductionSummary(done);
   scheduleEvaluate(); // próxima da fila, se houver
@@ -439,6 +469,33 @@ function enqueueIhubSend<T>(fn: () => Promise<T>): Promise<T> {
   return run;
 }
 
+
+/**
+ * Continuação do job pós-iHub (Juliano, 21/12/2026): envio criado (ou
+ * duplicata — lesson já existe) com Learning Moments gera o projeto
+ * TikTok dos cortes, quieto, reusando o vídeo já baixado. Idempotente:
+ * duplicata/reenvio não cria outro projeto. Falha aqui NÃO desfaz nem
+ * reprova o envio ao iHub — vira estado `tiktok` com o erro. Sem
+ * didática/moments, não há cortes: pula sem ruído. Narração nunca é
+ * gerada aqui (roteiro → aprovação do Juliano → voz).
+ */
+async function afterIhubSend(
+  result: IhubSendState,
+  origin: { projectId: string; projectName: string | null; assetId?: string | null },
+  didactics: IhubDidactics | null,
+): Promise<TiktokProjectState | null> {
+  if (result.status !== "created" && result.status !== "duplicate") return null;
+  if (!didactics?.moments.length) return null;
+  return ensureTiktokProject({
+    sourceProjectId: origin.projectId,
+    sourceProjectName: origin.projectName,
+    assetId: origin.assetId ?? null,
+    didactics,
+    lessonId: result.lessonId,
+    title: result.title ?? origin.projectName,
+  });
+}
+
 /**
  * Envio HEADLESS de qualquer projeto existente (concluído ou não, aberto
  * ou fechado) — op send_to_ihub no contexto projects. Roda aqui, no
@@ -465,11 +522,19 @@ export function sendProjectToIhubHeadless(input: {
         input.assetId ?? input.defaultAssetId, !!input.assetId);
       if (!cuesCount)
         throw new Error("Projeto sem cues: transcreva (e traduza) antes de enviar ao iHub.");
-      const didactics = input.didactics
+      const rawDidactics = input.didactics
         ?? loadStoredDidactics(input.projectId, asset.id);
-      if (input.didactics) saveStoredDidactics(input.projectId, asset.id, input.didactics);
-      return await runTrackedTask("export", "Enviar lição ao iHub (segundo plano)",
+      const didactics = rawDidactics
+        ? enrichDidacticsWithCuts(rawDidactics, await loadCuesFor(input.projectId, asset.id))
+        : null;
+      if (didactics) saveStoredDidactics(input.projectId, asset.id, didactics);
+      const result = await runTrackedTask("export", "Enviar lição ao iHub (segundo plano)",
         () => sendPackageToIhub(payload, didactics, origin));
+      // Job continua: projeto TikTok dos moments (quieto, idempotente).
+      await afterIhubSend(result,
+        { projectId: input.projectId, projectName: input.projectName, assetId: asset.id },
+        didactics);
+      return result;
     } catch (e) {
       // sendPackageToIhub já gravou o estado de erro; erros anteriores ao
       // envio (sem mídia/cues) gravam aqui. Mensagem sanitizada, sem token.
@@ -501,7 +566,8 @@ async function publishCuesState(prod: AiProduction, force = false) {
   if (!prod.projectId || !prod.assetId) return;
   if (isEditorPresent(prod.projectId, prod.assetId)) return; // editor publica
   const publishKey = [prod.id, prod.stage, prod.status, prod.agentRequestId,
-    prod.cuesCount, prod.translationsCount, lastOpsErrors.join("|")].join(":");
+    prod.cuesCount, prod.translationsCount, lastOpsErrors.join("|"),
+    prod.ihub?.status, prod.tiktok?.status, prod.tiktok?.ttkProjectId].join(":");
   if (!force && publishKey === lastPublishKey) return;
   lastPublishKey = publishKey;
   const [cues, translations] = await Promise.all([
@@ -510,6 +576,10 @@ async function publishCuesState(prod: AiProduction, force = false) {
     version: "1.0", context: "cues", projectId: prod.projectId, assetId: prod.assetId,
     assetName: prod.assetName, background: true,
     production: loadProduction(), ihub: loadProduction()?.ihub ?? loadIhubSend(),
+    tiktok: loadProduction()?.tiktok ?? loadTiktokProjectState(),
+    momentCuts: (loadStoredDidactics(prod.projectId, prod.assetId)?.moments ?? [])
+      .map(m => ({ cueOrder: m.cueOrder, expression: m.expression,
+        meaningPt: m.meaningPt, startMs: m.cut?.startMs ?? null, endMs: m.cut?.endMs ?? null })),
     agentRequests: pendingAgentRequests(prod.projectId, prod.assetId),
     cuesCount: cues.length, translationsCount: translations.length,
     alignedCues: cues.filter(c => c.wordAlignment === "whisperx").length,
@@ -543,7 +613,9 @@ async function onCuesOps(payload: { context: string; contextId: string | null; c
   for (const action of result.actions) {
     try {
       if (action.type === "set_didactics") {
-        const didactics = action.didactics as IhubDidactics;
+        // Tempos exatos dos cortes salvos junto à didática (TikTok).
+        const didactics = enrichDidacticsWithCuts(
+          action.didactics as IhubDidactics, result.state.cues);
         saveStoredDidactics(prod.projectId, prod.assetId, didactics);
         updateProduction({ didactics });
       } else if (action.type === "complete_agent_request") {
@@ -562,14 +634,21 @@ async function onCuesOps(payload: { context: string; contextId: string | null; c
           errors.push(`complete_agent_request: pedido "${String(action.id)}" não encontrado ou já concluído.`);
         completable.forEach(r => completeAgentRequests({ id: r.id }));
       } else if (action.type === "send_to_ihub") {
-        const didactics = (action.didactics as IhubDidactics | null)
+        const rawDidactics = (action.didactics as IhubDidactics | null)
           ?? loadProduction()?.didactics
           ?? loadStoredDidactics(prod.projectId, prod.assetId);
+        const didactics = rawDidactics
+          ? enrichDidacticsWithCuts(rawDidactics, result.state.cues) : null;
+        if (didactics) saveStoredDidactics(prod.projectId, prod.assetId, didactics);
         const sendResult = await enqueueIhubSend(async () =>
           sendPackageToIhub(await buildPackage(prod), didactics,
             { projectId: prod.projectId, projectName: prod.projectName }));
         updateProduction({ ihub: sendResult });
         if (sendResult.status === "error") errors.push(sendResult.error ?? "Falha no envio ao iHub.");
+        const tiktok = await afterIhubSend(sendResult,
+          { projectId: prod.projectId, projectName: prod.projectName, assetId: prod.assetId },
+          didactics);
+        if (tiktok) updateProduction({ tiktok });
       } else if (action.type === "export_package") {
         if (!action.path) errors.push("export_package em segundo plano exige path (sem diálogo).");
         else {
