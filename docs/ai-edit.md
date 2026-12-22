@@ -1347,7 +1347,7 @@ IA quem ordena a IA interna é o Jokeborg. Modelo **Qwen3 4B Q4_K_M**
 runtime ~25 MB baixado sob demanda). Arquitetura: sistema faz o
 determinístico, IA local rascunha offline, Jokeborg revisa/aplica, Juliano
 aprova roteiro antes de voz e publica. **Nada baixa sem ação explícita**:
-clique no painel "IA local do Nova" (home, custo avisado antes) ou op
+clique no painel "IA local do Nova" (Configurações → aba IA local, custo avisado antes; na home só um indicador discreto 🟢/🟡/⚪) ou op
 `local_ai_download` com `confirmDownload:true`. Download com progresso,
 cancelável (retoma do parcial), checksum SHA-256 conferido (modelo fixo;
 runtime pelo digest publicado na API do GitHub). Sem modelo, tudo segue

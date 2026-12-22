@@ -13,7 +13,6 @@ import { ensureTiktokProject, loadTiktokProjectState, loadTiktokRegistry, subscr
 import { buildTiktokMomentProject, loadTiktokMomentProjectState, subscribeTiktokMomentProject, type TiktokMomentProjectState } from "./features/ai-edit/tiktok-moment-project";
 import { loadAgentRequests, pendingFromList, subscribeAgentRequests, type AgentRequest } from "./features/ai-edit/agent-requests";
 import { loadIhubSend, subscribeIhubSend } from "./features/ihub/ihub";
-import LocalAiPanel from "./features/local-ai/LocalAiPanel";
 import { cancelLocalAiTask, enqueueLocalAiTask, fetchLocalAiStatus, loadLocalAiTasks, runQueue, subscribeLocalAiTasks, type LocalAiStatus, type LocalAiTask } from "./features/local-ai/local-ai";
 import type { IhubSendState } from "./features/ihub/didactics";
 import { invoke } from "@tauri-apps/api/core";
@@ -50,6 +49,9 @@ function AppContent() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProject, setActiveProject] = useState<Project | null>(null);
   const [view, setView] = useState<View>("home");
+  // Aba inicial de Configurações: o indicador discreto da IA local na home
+  // abre direto na aba dela (painel completo mora em Configurações).
+  const [settingsTab, setSettingsTab] = useState<"voices" | "local-ai">("voices");
   const [filter, setFilter] = useState<"all" | ProjectStatus>("all");
   const [search, setSearch] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
@@ -305,7 +307,7 @@ function AppContent() {
 
 
   if (view === "settings") {
-    return <div className="home-shell"><TaskCenter />{audioVisited && <div style={{ display: "none" }} aria-hidden="true"><AudioStudio onBack={() => setView("home")} /></div>}<header className="home-topbar"><div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div></header><Settings onBack={() => setView("home")} /></div>;
+    return <div className="home-shell"><TaskCenter />{audioVisited && <div style={{ display: "none" }} aria-hidden="true"><AudioStudio onBack={() => setView("home")} /></div>}<header className="home-topbar"><div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div></header><Settings onBack={() => setView("home")} initialTab={settingsTab} /></div>;
   }
 
   if (view === "audio") {
@@ -350,7 +352,7 @@ function AppContent() {
     {audioVisited && <div style={{ display: "none" }} aria-hidden="true"><AudioStudio onBack={() => setView("home")} /></div>}
     <header className="home-topbar">
       <div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div>
-      <div className="home-top-actions"><span className="local-status"><i/> Ambiente local</span><button className="secondary-button" onClick={() => { setAudioVisited(true); setView("audio"); }}><AudioLines size={15}/> Audio Studio</button><button className="secondary-button" onClick={() => setView("settings")}><Settings2 size={15}/> Configurações</button><TaskCenter inline /><button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={17}/> Novo projeto</button></div>
+      <div className="home-top-actions"><span className="local-status"><i/> Ambiente local</span><button className="local-status" style={{ background: "none", border: 0, cursor: "pointer", padding: 0 }} title={localAiTasks.some(task => task.status === "running") || localAiStatus?.downloading ? "IA local rodando agora — abrir em Configurações" : localAiStatus?.loaded ? "IA local carregada, ociosa — abrir em Configurações" : "IA local descarregada — abrir em Configurações"} onClick={() => { setSettingsTab("local-ai"); setView("settings"); }}>{localAiTasks.some(task => task.status === "running") || localAiStatus?.downloading ? "🟢" : localAiStatus?.loaded ? "🟡" : "⚪"} IA local</button><button className="secondary-button" onClick={() => { setAudioVisited(true); setView("audio"); }}><AudioLines size={15}/> Audio Studio</button><button className="secondary-button" onClick={() => { setSettingsTab("voices"); setView("settings"); }}><Settings2 size={15}/> Configurações</button><TaskCenter inline /><button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={17}/> Novo projeto</button></div>
     </header>
     <main className="home-content">
       <section className="overview-head">
@@ -359,7 +361,6 @@ function AppContent() {
       </section>
 
       {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError("")}><X size={15}/></button></div>}
-      <LocalAiPanel />
       <AiEditPanel agentRequests={pendingRequests} title="Projetos" hint="A IA cria, renomeia, conclui e abre projetos em JSON. Excluir exige confirm:true na op." ai={projectsAi}/>
 
       {sorted.length > 0 && <section className="featured-section">

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowLeft, AudioLines, Check, ChevronRight, Cloud, Download, GraduationCap, HardDrive, KeyRound, LoaderCircle, RefreshCw, Settings2, ShieldCheck, Trash2, Volume2, WandSparkles } from "lucide-react";
+import { ArrowLeft, AudioLines, Brain, Check, ChevronRight, Cloud, Download, GraduationCap, HardDrive, KeyRound, LoaderCircle, RefreshCw, Settings2, ShieldCheck, Trash2, Volume2, WandSparkles } from "lucide-react";
 import AiEditPanel, { useAiEdit } from "../ai-edit/AiEditPanel";
 import { applySettingsOps } from "../ai-edit/ops-domains";
 import { runTrackedTask } from "../tasks/TaskCenter";
@@ -8,6 +8,7 @@ import { formatBytes } from "../../format";
 import { deleteDependency, installDependency, listDependencyCatalog, type DependencyCatalog, type DependencyCatalogItem } from "../../dependencies";
 import { ihubConnectionStatus, ihubDisconnect, ihubSaveConnection, ihubTestConnection, type IhubPing } from "../ihub/ihub";
 import { IHUB_DEFAULT_BASE_URL, validateIhubBaseUrl, validateIhubTokenFormat } from "../ihub/didactics";
+import LocalAiPanel from "../local-ai/LocalAiPanel";
 import "./Settings.css";
 
 type Dependency = { id: string; required: boolean; version?: string | null; installed: boolean; path?: string | null };
@@ -17,10 +18,10 @@ type Queue = { status?: string; progress?: number | null; progressMode?: "determ
 type CatalogProvider = { id: string; name: string; endpoint: string; defaultModel: string; models?: string[]; keyUrl?: string };
 type Snapshot = { root: string; dependencies: Dependency[]; providers: Provider[]; providerCatalog: { providers: CatalogProvider[] }; voices: { default_voice_id?: string | null; voices?: Voice[] }; queue: Queue };
 
-type Tab = "dependencies" | "voices" | "providers" | "ihub";
+type Tab = "dependencies" | "voices" | "providers" | "ihub" | "local-ai";
 
-export default function Settings({ onBack }: { onBack: () => void }) {
-  const [tab, setTab] = useState<Tab>("voices");
+export default function Settings({ onBack, initialTab }: { onBack: () => void; initialTab?: Tab }) {
+  const [tab, setTab] = useState<Tab>(initialTab ?? "voices");
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [catalog, setCatalog] = useState<DependencyCatalog | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(false);
@@ -367,6 +368,7 @@ export default function Settings({ onBack }: { onBack: () => void }) {
     <nav className="settings-tabs">
       <button className={tab === "voices" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("voices")}><AudioLines size={16}/> Biblioteca de vozes</button>
       <button className={tab === "dependencies" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("dependencies")}><Download size={16}/> Biblioteca de dependências</button>
+      <button className={tab === "local-ai" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("local-ai")}><Brain size={16}/> IA local</button>
       <button className={tab === "providers" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("providers")}><Cloud size={16}/> Provedores de API</button>
       <button className={tab === "ihub" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("ihub")}><GraduationCap size={16}/> Conexão iHub</button>
     </nav>
@@ -374,6 +376,8 @@ export default function Settings({ onBack }: { onBack: () => void }) {
     <AiEditPanel title="Configurações" hint="A IA ajusta voz padrão, cria voz por descrição e salva provedor (sem chave) em JSON. Chaves e dependências ficam na UI, de propósito." ai={settingsAi}/>
     {error && <div className="settings-alert error">{error}</div>}
     {notice && <div className="settings-alert success">{notice}</div>}
+
+    {tab === "local-ai" && <LocalAiPanel />}
 
     {tab === "dependencies" && <section className="settings-panel">
       <div className="settings-panel-head"><div><span className="eyebrow">RECURSOS DO SISTEMA</span><h2>Biblioteca de dependências</h2><p>Veja quanto cada modelo e recurso ocupa, delete o que não estiver usando e baixe de novo quando precisar. Projetos, vozes e áudios nunca são apagados aqui.</p></div><button className="primary-button" onClick={() => void synchronize()} disabled={busy || queueActive || busyItemId !== null}><RefreshCw size={15}/>{queueActive ? "Sincronizando..." : "Sincronizar dependências"}</button></div>
