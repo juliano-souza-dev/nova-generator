@@ -10,7 +10,7 @@ use std::{
 /// O Nova é GUI (windows_subsystem = "windows", sem console próprio):
 /// qualquer filho de console spawnado sem esta flag ganha uma janela
 /// de terminal visível no Windows — foi o "abrindo e fechando vários
-/// terminais" relatado pelo Juliano (o tasklist do status da IA local,
+/// terminais" relatado pelo Juliano (o tasklist do antigo status da IA local,
 /// chamado em polling, piscava a cada poucos segundos).
 /// TODO Command que sai do Nova passa por aqui — direto via
 /// `hidden_command` ou chamando `hide_console` num Command já montado.

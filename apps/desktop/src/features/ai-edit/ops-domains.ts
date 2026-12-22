@@ -403,50 +403,23 @@ export function applyProjectOps(initial: ProjectAiState, content: string): AiOpR
         if (typeof op.enabled !== "boolean") return "enabled (true|false) é obrigatório.";
         actions.push({ type: "set_ml_guided", lessonId, enabled: op.enabled }); return null;
       }
-      // IA local interna (Juliano, 22/12/2026): no Modo IA quem ordena a
-      // IA de dentro do Nova é o Jokeborg. Ele pede rascunhos, ela rascunha
-      // offline, ele revisa/aplica — resultado em state.localAi.tasks.
+      // IA local APOSENTADA (Juliano, 22/12/2026): lenta demais pro uso
+      // real, a economia não se pagava. Produção é Jokeborg direto, sem
+      // rascunho local. Ops antigas respondem erro claro (não quebram
+      // produções antigas); só status/limpeza de disco continuam.
       case "local_ai_status":
         actions.push({ type: "local_ai_status" }); return null;
-      case "local_ai_download": { // pesado (~2,5 GB): exige confirmação explícita
-        if (op.confirmDownload !== true)
-          return "download da IA local é ~2,5 GB (modelo) + ~25 MB (motor): confirme com confirmDownload:true depois de avisar o Juliano.";
-        actions.push({ type: "local_ai_download" }); return null;
-      }
-      case "local_ai_cancel_download":
-        actions.push({ type: "local_ai_cancel_download" }); return null;
-      case "local_ai_load":
-        actions.push({ type: "local_ai_load" }); return null;
-      case "local_ai_unload":
-        actions.push({ type: "local_ai_unload" }); return null;
       case "local_ai_delete": {
-        if (op.confirm !== true) return "apagar a IA local exige confirm:true.";
+        if (op.confirm !== true) return "apagar o modelo antigo da IA local exige confirm:true.";
         actions.push({ type: "local_ai_delete" }); return null;
       }
-      case "local_ai_task": { // enfileira rascunho pra IA interna
-        const kind = str(op.kind);
-        if (!["translate_draft", "moment_candidates", "script_draft", "free"].includes(kind ?? ""))
-          return "kind: translate_draft | moment_candidates | script_draft | free.";
-        const cues = Array.isArray(op.cues) ? op.cues.filter(isObj).map(c => ({
-          id: String(c.id ?? ""), text: String(c.text ?? ""),
-          ...(num(c.startMs) !== undefined ? { startMs: num(c.startMs) } : {}),
-          ...(num(c.endMs) !== undefined ? { endMs: num(c.endMs) } : {}),
-          ...(str(c.translation) !== undefined ? { translation: str(c.translation) } : {}),
-        })).filter(c => c.id && c.text) : undefined;
-        if ((kind === "translate_draft" || kind === "moment_candidates") && !cues?.length)
-          return "cues [{id,text}] são obrigatórias pra esse kind.";
-        if ((kind === "script_draft" || kind === "free") && !str(op.text)?.trim() && !cues?.length)
-          return "text (material) é obrigatório pra esse kind.";
-        actions.push({ type: "local_ai_task", kind,
-          projectId: str(op.projectId) ?? null,
-          instructions: str(op.instructions) ?? null,
-          cues: cues ?? null, text: str(op.text) ?? null });
-        return null;
-      }
-      case "local_ai_cancel_task": {
-        if (!str(op.taskId)) return "taskId é obrigatório.";
-        actions.push({ type: "local_ai_cancel_task", taskId: op.taskId }); return null;
-      }
+      case "local_ai_download":
+      case "local_ai_cancel_download":
+      case "local_ai_load":
+      case "local_ai_unload":
+      case "local_ai_task":
+      case "local_ai_cancel_task":
+        return "IA local aposentada (22/12/2026): lenta demais, produção é Jokeborg direto, sem rascunho local. Só restam local_ai_status e local_ai_delete (confirm:true) pra liberar ~2,5 GB.";
       // HyperFrames (motor motion, Juliano 22/12/2026): Jokeborg gera a
       // composição (template iHub ou HTML próprio) e ordena o render;
       // fila/progresso na Central, resultado em state.hyperframes.renders.

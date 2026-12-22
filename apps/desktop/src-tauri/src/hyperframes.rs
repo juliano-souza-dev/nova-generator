@@ -3,7 +3,7 @@
 //! Motor de exportação motion AO LADO do TTK atual (fallback intacto):
 //! vídeo = HTML animado (GSAP), Chrome headless captura frame a frame,
 //! FFmpeg codifica — determinístico, Apache-2.0, grátis, sem conta.
-//! Runtime sob demanda igual à IA local: nada baixa sem clique explícito
+//! Runtime sob demanda: nada baixa sem clique explícito
 //! ou op com confirmDownload:true (custo avisado antes: Node 22 ~35 MB +
 //! CLI hyperframes + Chrome headless ~286 MB ≈ 350 MB no total).
 //! Quem ordena render é o Jokeborg pelo Modo IA (ops hyperframes_*);

@@ -14,7 +14,6 @@ import { buildTiktokMomentProject, loadTiktokMomentProjectState, subscribeTiktok
 import { loadAgentRequests, pendingFromList, subscribeAgentRequests, type AgentRequest } from "./features/ai-edit/agent-requests";
 import { loadIhubSend, subscribeIhubSend } from "./features/ihub/ihub";
 import { cancelHyperframesRender, enqueueHyperframesRender, fetchHyperframesStatus, ihubMomentComposition, loadHyperframesRenders, runRenderQueue, subscribeHyperframesRenders, type HyperframesRender, type HyperframesStatus, type IhubMomentVars } from "./features/hyperframes/hyperframes";
-import { cancelLocalAiTask, enqueueLocalAiTask, fetchLocalAiStatus, loadLocalAiTasks, runQueue, subscribeLocalAiTasks, type LocalAiStatus, type LocalAiTask } from "./features/local-ai/local-ai";
 import type { IhubSendState } from "./features/ihub/didactics";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -50,8 +49,6 @@ function AppContent() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProject, setActiveProject] = useState<Project | null>(null);
   const [view, setView] = useState<View>("home");
-  // Aba inicial de Configurações: o indicador discreto da IA local na home
-  // abre direto na aba dela (painel completo mora em Configurações).
   const [settingsTab, setSettingsTab] = useState<"voices" | "local-ai" | "hyperframes">("voices");
   const [filter, setFilter] = useState<"all" | ProjectStatus>("all");
   const [search, setSearch] = useState("");
@@ -84,11 +81,6 @@ function AppContent() {
   useEffect(() => { if (tiktok.status === "created") void refreshProjects(); }, [tiktok.status, tiktok.ttkProjectId]);
   const [tiktokMoment, setTiktokMoment] = useState<TiktokMomentProjectState>(() => loadTiktokMomentProjectState());
   useEffect(() => subscribeTiktokMomentProject(setTiktokMoment), []);
-  // IA local interna: status + fila de rascunhos publicados pro Jokeborg
-  // ordenar/revisar pelo Modo IA (state.localAi).
-  const [localAiStatus, setLocalAiStatus] = useState<LocalAiStatus | null>(null);
-  const [localAiTasks, setLocalAiTasks] = useState<LocalAiTask[]>(() => loadLocalAiTasks());
-  useEffect(() => subscribeLocalAiTasks(setLocalAiTasks), []);
   // HyperFrames: status + fila de renders publicados pro Jokeborg
   // ordenar/acompanhar pelo Modo IA (state.hyperframes).
   const [hyperframesStatus, setHyperframesStatus] = useState<HyperframesStatus | null>(null);
@@ -99,13 +91,6 @@ function AppContent() {
     refresh();
     const timer = window.setInterval(refresh, 4000);
     void runRenderQueue(); // retoma fila de renders de sessão anterior
-    return () => window.clearInterval(timer);
-  }, []);
-  useEffect(() => {
-    const refresh = () => { void fetchLocalAiStatus().then(setLocalAiStatus); };
-    refresh();
-    const timer = window.setInterval(refresh, 4000);
-    void runQueue(); // retoma fila de rascunhos de sessão anterior
     return () => window.clearInterval(timer);
   }, []);
 
@@ -185,7 +170,8 @@ function AppContent() {
         .filter((x): x is IhubSendState => !!x)
         .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0] ?? ihubSend,
       agentRequests: pendingRequests,
-      localAi: { status: localAiStatus, tasks: localAiTasks },
+      // IA local aposentada (22/12/2026): marcador pro agente não ordenar rascunhos locais.
+      localAi: { retired: true },
       hyperframes: { status: hyperframesStatus, renders: hyperframesRenders },
       // Projeto TikTok dos Learning Moments (pós-iHub ou op manual):
       // cortes com clipId/captionId/tempos para o agente montar a
@@ -295,21 +281,9 @@ function AppContent() {
               if (project) openProject(project);
             }
           } else if (action.type === "local_ai_status") {
-            setLocalAiStatus(await fetchLocalAiStatus());
-          } else if (action.type === "local_ai_download") {
-            await invoke("local_ai_download"); setLocalAiStatus(await fetchLocalAiStatus());
-          } else if (action.type === "local_ai_cancel_download") {
-            await invoke("local_ai_cancel_download");
-          } else if (action.type === "local_ai_load") {
-            await invoke("local_ai_load"); setLocalAiStatus(await fetchLocalAiStatus());
-          } else if (action.type === "local_ai_unload") {
-            await invoke("local_ai_unload"); setLocalAiStatus(await fetchLocalAiStatus());
+            await invoke("local_ai_status"); // aposentada: só limpeza em disco
           } else if (action.type === "local_ai_delete") {
-            await invoke("local_ai_delete"); setLocalAiStatus(await fetchLocalAiStatus());
-          } else if (action.type === "local_ai_task") {
-            enqueueLocalAiTask(action as never);
-          } else if (action.type === "local_ai_cancel_task") {
-            if (!cancelLocalAiTask(String(action.taskId))) errors.push("tarefa da IA local não encontrada ou já encerrada.");
+            await invoke("local_ai_delete");
           } else if (action.type === "hyperframes_status") {
             setHyperframesStatus(await fetchHyperframesStatus());
           } else if (action.type === "hyperframes_download") {
@@ -387,7 +361,7 @@ function AppContent() {
     {audioVisited && <div style={{ display: "none" }} aria-hidden="true"><AudioStudio onBack={() => setView("home")} /></div>}
     <header className="home-topbar">
       <div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div>
-      <div className="home-top-actions"><span className="local-status"><i/> Ambiente local</span><button className="local-status" style={{ background: "none", border: 0, cursor: "pointer", padding: 0 }} title={localAiTasks.some(task => task.status === "running") || localAiStatus?.downloading ? "IA local rodando agora — abrir em Configurações" : localAiStatus?.loaded ? "IA local carregada, ociosa — abrir em Configurações" : "IA local descarregada — abrir em Configurações"} onClick={() => { setSettingsTab("local-ai"); setView("settings"); }}>{localAiTasks.some(task => task.status === "running") || localAiStatus?.downloading ? "🟢" : localAiStatus?.loaded ? "🟡" : "⚪"} IA local</button><button className="secondary-button" onClick={() => { setAudioVisited(true); setView("audio"); }}><AudioLines size={15}/> Audio Studio</button><button className="secondary-button" onClick={() => { setSettingsTab("voices"); setView("settings"); }}><Settings2 size={15}/> Configurações</button><TaskCenter inline /><button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={17}/> Novo projeto</button></div>
+      <div className="home-top-actions"><span className="local-status"><i/> Ambiente local</span><button className="secondary-button" onClick={() => { setAudioVisited(true); setView("audio"); }}><AudioLines size={15}/> Audio Studio</button><button className="secondary-button" onClick={() => { setSettingsTab("voices"); setView("settings"); }}><Settings2 size={15}/> Configurações</button><TaskCenter inline /><button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={17}/> Novo projeto</button></div>
     </header>
     <main className="home-content">
       <section className="overview-head">

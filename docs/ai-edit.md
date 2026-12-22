@@ -1339,47 +1339,25 @@ agente depois do roteiro aprovado — nada de voz automática aqui).
 - Exportar MP4 continua sendo ação do editor (botão Exportar); este
   fluxo entrega o projeto editável aberto para validação/ajuste.
 
-## IA local interna — Jokeborg ordena, ela rascunha (22/12/2026)
+## IA local — APOSENTADA (22/12/2026)
 
-Pedido do Juliano: uma "mini IA" dentro do Nova, rodando local, e no Modo
-IA quem ordena a IA interna é o Jokeborg. Modelo **Qwen3 4B Q4_K_M**
-(Apache-2.0, ~2,5 GB) via **llama.cpp** (`llama-server` só em 127.0.0.1,
-runtime ~25 MB baixado sob demanda). Arquitetura: sistema faz o
-determinístico, IA local rascunha offline, Jokeborg revisa/aplica, Juliano
-aprova roteiro antes de voz e publica. **Nada baixa sem ação explícita**:
-clique no painel "IA local do Nova" (Configurações → aba IA local, custo avisado antes; na home só um indicador discreto 🟢/🟡/⚪) ou op
-`local_ai_download` com `confirmDownload:true`. Download com progresso,
-cancelável (retoma do parcial), checksum SHA-256 conferido (modelo fixo;
-runtime pelo digest publicado na API do GitHub). Sem modelo, tudo segue
-como hoje (Jokeborg direto) — fallback honesto, nada publica sozinho.
+Decisão do Juliano no mesmo dia em que ela entrou: o Qwen3 4B em CPU
+era **lento demais pro uso real** ("muito lento se for comparar o que
+usamos dela, a economia não se paga" — ~12 min pra rascunhar 24 cues,
+ainda exigindo revisão cue a cue). A produção voltou **100% pro
+Jokeborg direto**: tradução, moments e roteiro sem rascunho local, sem
+fila, sem polling, sem indicador na home.
 
-Ops (contexto `projects`): `local_ai_status`, `local_ai_download`
-(confirmDownload:true), `local_ai_cancel_download`, `local_ai_load`,
-`local_ai_unload`, `local_ai_delete` (confirm:true),
-`local_ai_task` (kind `translate_draft`|`moment_candidates` com
-`cues:[{id,text,translation?}]`, ou `script_draft`|`free` com `text`;
-`projectId`/`instructions` opcionais), `local_ai_cancel_task` (taskId).
-Estado publicado em `localAi: {status, tasks}` — cada tarefa com status
-(queued|running|done|failed|cancelled) e `result` marcado
-`{draft:true, source:"local-ai", ...}` para o Jokeborg revisar antes de
-aplicar (traduções por id, candidatos a moment, roteiros). Fila sequencial
-visível no painel, ligável/desligável; carregar o modelo usa ~4 GB de RAM
-(descarregar libera). Exemplo: `docs/examples/ai-edit-local-ai.json`.
-
-**Visibilidade total (v0.3.1, pedido do Juliano):** cada tarefa publica
-`progressDone`/`progressTotal`/`progressMessage` ao vivo (ex. "rascunhando
-cues 6–10 de 23…", resultado parcial já em `result`), aparece como etapa
-na **Central de processamento** igual às outras, e o painel mostra tarefa
-atual, fila, histórico clicável com o rascunho, erro com motivo, tempo
-decorrido e indicador carregada/rodando/ociosa com RAM do processo
-(`status.memory_bytes`). Cues vão em **blocos internos de 5** (lote de 10
-voltava vazio no teste real), com retry cue a cue se um bloco voltar
-vazio/incompleto e reasoning do Qwen3 desligado no payload.
-
-Limites honestos: modelo 4B em CPU gera ~12–15 tok/s (minutos por lição,
-não segundos); rascunho de tradução aproveitável na maioria das cues, mas
-erra idiom/contexto; connected speech e exemplos criativos continuam
-fracos sozinhos — revisão do Jokeborg é obrigatória, não opcional.
+O que restou é só **limpeza de disco**: Configurações → aba **IA local**
+mostra quanto o modelo/motor antigos ainda ocupam (**~2,5 GB** =
+modelo Qwen3 4B Q4_K_M 2.497.280.256 bytes + motor llama.cpp ~25 MB) e
+apaga com confirmação. Ops (contexto `projects`): `local_ai_status` e
+`local_ai_delete` (confirm:true) continuam; `local_ai_download`,
+`local_ai_cancel_download`, `local_ai_load`, `local_ai_unload`,
+`local_ai_task` e `local_ai_cancel_task` respondem **erro claro de
+aposentadoria** (produções antigas não quebram, só não rascunham mais).
+Estado publicado: `localAi: {retired: true}`. Exemplo:
+`docs/examples/ai-edit-local-ai.json`.
 
 ## HyperFrames — motor motion (v0.4.0, 22/12/2026)
 
@@ -1387,7 +1365,7 @@ Pedido do Juliano após ler a documentação oficial: HyperFrames
 (HeyGen, **Apache-2.0 — grátis, comercial livre, sem conta**) como
 motor de exportação motion **ao lado do TTK atual** (fallback intacto).
 Vídeo = HTML animado (GSAP), Chrome headless captura frame a frame,
-FFmpeg codifica; determinístico. Runtime sob demanda igual à IA local:
+FFmpeg codifica; determinístico. Runtime sob demanda:
 **nada baixa sem ação explícita** — clique em Configurações → aba
 HyperFrames (custo avisado antes: **~350 MB** = Node 22 ~35 MB +
 CLI `hyperframes@0.10.63` pinado + Chrome headless ~286 MB) ou op
