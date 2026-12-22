@@ -1,0 +1,107 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versão a publicar (ex.: 0.2.1). Vazio usa a versão dos arquivos."
+        required: false
+        type: string
+      draft:
+        description: "Criar como rascunho (não chega ao atualizador até publicar)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-windows
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, sign and publish Windows installer
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Require updater signing secret
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::Secret TAURI_SIGNING_PRIVATE_KEY ausente. Configure em Settings > Secrets and variables > Actions antes de publicar uma release."
+            exit 1
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund --no-package-lock
+
+      - name: Apply dispatched version
+        if: github.event_name == 'workflow_dispatch' && inputs.version != ''
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: node scripts/set-version.mjs "$RELEASE_VERSION"
+
+      - name: Validate tag version
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: node scripts/set-version.mjs --check-tag "$RELEASE_TAG"
+
+      - name: Validate aligned versions
+        run: node scripts/set-version.mjs --check
+
+      # O icon.png antigo é paletizado e o generate_context! exige RGBA.
+      # A fonte versionada é icon.svg; os binários são gerados aqui.
+      - name: Generate RGBA icons
+        run: npm run icons
+
+      - name: Build, sign and publish release
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps/desktop
+          tagName: v__VERSION__
+          releaseName: Nova Generator v__VERSION__
+          releaseBody: |
+            Instalador Windows do Nova Generator.
+
+            Primeira instalação: baixe o arquivo `-setup.exe`, execute e instale.
+            Se o Windows SmartScreen alertar (o instalador ainda não tem assinatura
+            Authenticode), clique em "Mais informações" e depois "Executar assim mesmo".
+
+            Depois de instalado, o Nova verifica esta página ao abrir e se
+            atualiza sozinho quando houver versão nova assinada.
+          releaseDraft: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}
+          prerelease: false
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
+          args: --target x86_64-pc-windows-msvc

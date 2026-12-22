@@ -26,7 +26,13 @@ jobs:
         with:
           node-version: 22
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --no-audit --no-fund --no-package-lock
+      - name: Validate aligned versions
+        run: node scripts/set-version.mjs --check
+      # icon.png antigo é paletizado; generate_context! exige RGBA.
+      # A fonte versionada é icon.svg e os binários são gerados aqui.
+      - name: Generate RGBA icons
+        run: npm run icons
       - name: TypeScript and Vite build
         run: npm run build-web
       - name: Install Tauri Linux build dependencies
