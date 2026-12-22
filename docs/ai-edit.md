@@ -837,7 +837,8 @@ timing invalida o alinhamento de palavras, salvo `keepAlignment:true`),
 `merge_cues` (ids), `set_translation`, `set_speaker` (id ou fromSpeaker),
 `shift_cues` (deltaMs/fromMs), `select_cue` (seek opcional),
 `clear_cues` (exige `confirm:true`), jobs `start_transcription`/
-`start_alignment`/`start_translation`/`export_package` (ver produção).
+`start_alignment`/`start_translation`/`export_package`/`send_to_ihub`
+(ver produção e conexão iHub).
 Autosave imediato
 (save_project_subtitles/translations); o playhead não se move sozinho.
 Exemplo: [`examples/ai-edit-cues.json`](examples/ai-edit-cues.json).
@@ -852,15 +853,19 @@ Exemplo: [`examples/ai-edit-projects.json`](examples/ai-edit-projects.json).
 Ops: `import_media` (um path absoluto; associa direto ao projeto),
 `import_from_url`/`create_production` (link + recorte + pipeline, ver
 produção completa), `rename_media`, `open_editor`, `export_package`
-(path opcional; sem path abre o salvar do pacote iHub).
+(path opcional; sem path abre o salvar do pacote iHub), `send_to_ihub`
+(envia o pacote em memória ao iHub como draft; ver conexão iHub).
 Exemplo: [`examples/ai-edit-media.json`](examples/ai-edit-media.json).
 
 ### `settings` — Configurações
 Ops: `set_default_voice`, `create_voice_design` (name/instruction),
 `save_provider` (provider/name/endpoint/model — **sem chave**),
-`select_tab`. Segredos nunca entram pelo modo IA (campo apiKey/secret/
-password/token é rejeitado) e instalar/remover dependências continua na
-UI, de propósito: são ações destrutivas/pesadas com confirmação visual.
+`select_tab` (dependencies|voices|providers|ihub — só navega). Segredos
+nunca entram pelo modo IA (campo apiKey/secret/password/token, em qualquer
+nível, é rejeitado) e instalar/remover dependências e conectar o iHub
+continuam na UI, de propósito: são ações destrutivas/pesadas ou com
+credencial, com confirmação visual. Estado traz `ihub: {connected,
+baseUrl}` — nunca o token.
 Exemplo: [`examples/ai-edit-settings.json`](examples/ai-edit-settings.json).
 
 Limites honestos: clonagem de voz por áudio de referência (upload de
@@ -929,7 +934,8 @@ transcribe|align|translate|export|done|failed), `status`, `percent`,
 `start_transcription` (language/localModel; com cues existentes exige
 `confirm:true`, pois apaga cues/traduções), `start_alignment` (language),
 `start_translation` (com tradução existente exige `confirm:true`),
-`export_package` (path/exportPath opcional). Mesmos handlers dos botões.
+`export_package` (path/exportPath opcional), `send_to_ihub` (didactics
+opcional; ver conexão iHub). Mesmos handlers dos botões.
 
 ### Tradução é pedido ao agente (sem provedor externo)
 A etapa `translate` da produção, o job `start_translation` e o botão manual
@@ -980,3 +986,97 @@ x ≤ 82 e y entre 15 e 78.
 `*palavra*` = destaque na cor `accent` em TODOS os presets de texto
 (pop/slide/zoom/impact/composition/typewriter/words/letters/
 words-slide), preview e export. Asterisco sem par é literal.
+
+
+## Conexão iHub: enviar lição draft + didática (21/12/2026)
+
+O Nova envia a lição direto para o iHub English pela API autenticada,
+**sempre como rascunho** (`draft` é garantia do servidor; o Nova não tem
+rota nem escopo para publicar). O Juliano valida e publica no admin.
+Speaker/shadowing continuam manuais dele; a didática enviada é a completa
+(Learning Moments, ditado, revisão).
+
+### Conexão é UI-only (token nunca entra por op)
+
+Configurações → aba **Conexão iHub**: URL base (padrão
+`https://ihubenglish.com`, HTTPS obrigatório; http só localhost em dev) +
+token pessoal de admin (`ihub_pat_...`, escopos `lessons:import` e
+`lessons:didactics`, gerado no admin do iHub). **Salvar** guarda o token
+no cofre do sistema operacional (keyring/Windows Credential Manager,
+serviço `nova-generator-ihub`) pelo backend Rust e limpa o campo;
+**Testar conexão** faz ping autenticado e mostra nome/email/escopos;
+**Desconectar** remove o token do cofre. Depois de salvo, o frontend nunca
+mais vê o token: quem lê do cofre e faz HTTP é o backend. Token não vai
+para arquivo (só a URL base fica em `ihub-connection.json`), localStorage,
+log, estado publicado nem mensagem de erro. Qualquer campo
+`token`/`apiKey`/`secret`/`password` (e variações) em op — em qualquer
+nível, inclusive dentro de `didactics` — é rejeitado antes de enviar.
+Sem conexão, o envio falha com "conecte o iHub nas Configurações".
+
+### Op `send_to_ihub` (contextos `media` e `cues`)
+
+```json
+{ "version": "1.0", "context": "cues", "ops": [
+  { "op": "send_to_ihub",
+    "didactics": {
+      "moments": [
+        { "cueOrder": 1, "expression": "while", "meaningPt": "enquanto",
+          "explanation": "Liga duas ações ao mesmo tempo.",
+          "structure": "while + sujeito + verbo",
+          "examples": [
+            { "en": "Wait while I cook.", "pt": "Espera enquanto eu cozinho." }
+          ] }
+      ],
+      "dictation": { "cueOrders": [1, 2] },
+      "review": { "fromMoments": true }
+    } }
+] }
+```
+
+Gera o pacote em memória (mesmo payload do `export_package`, sem diálogo
+nem arquivo) e faz `POST /api/v1/integrations/nova/lessons/import`. Se
+`didactics` estiver presente **e** o import criar (201), envia
+`POST /api/v1/integrations/nova/lessons/{id}/didactics` com
+`{moments:[{cueOrder, expression, meaningPt, explanation, structure?,
+examples:[{en, pt, audioBase64?}]}], dictation:{cueOrders:[]},
+review:{...}}` (review opcional, alimentada pelos moments). Forma e
+tamanhos são validados no frontend e de novo no backend (limites de
+itens/caracteres/payload); campos extras são tolerados.
+
+- **Duplicata (409 `duplicate_lesson`)**: bloqueia e avisa — a didática
+  **não** é enviada e o estado publicado vira `ihub.status: "duplicate"`
+  com `lessonId`/`adminUrl` da lição existente. Não é erro da produção.
+- **Didática recusada depois do import**: a lição draft já existe; o estado
+  vira `error` com `lessonId`/`adminUrl` preservados e aviso para não
+  reenviar o import (viraria duplicata).
+- **Sem retry automático** de import (nem de didática): falha de
+  rede/HTTP vira erro sanitizado (sem headers/corpo bruto/token) e a
+  decisão de tentar de novo é humana/do agente, via nova op.
+
+### Etapa `send_ihub` na produção
+
+`create_production`/`import_from_url` aceita o step opcional
+`send_ihub` (ordem canônica: transcribe → align → translate → export →
+send_ihub) e o campo opcional `didactics` (mesma forma da op; presença de
+`didactics` implica a etapa). Sem step nem `didactics`, a produção
+clássica não envia nada ao iHub. A etapa roda depois de translate/export
+conforme os steps pedidos — inclusive na retomada após a tradução do
+agente (`waiting_agent` → export/send_ihub).
+
+### Estado publicado
+
+Contextos `projects`/`media`/`cues` publicam `ihub` (e `production.ihub`
+quando a produção tem a etapa):
+
+```json
+{ "status": "idle|sending|created|duplicate|error",
+  "lessonId": 123, "adminUrl": "https://ihubenglish.com/admin/...",
+  "title": "...", "message": "...", "error": null,
+  "didactics": { "moments": 5, "dictation": 8 },
+  "updatedAt": "2026-12-21T..." }
+```
+
+`didactics` traz as contagens devolvidas pelo servidor. Nunca há token
+nesse estado. Ping de referência: `GET /api/v1/integrations/nova/ping`
+→ `{ok, user:{name,email}, scopes:[...]}` (401 token inválido, 403 sem
+escopo) — usado só pelo botão Testar conexão.

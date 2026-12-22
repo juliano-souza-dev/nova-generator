@@ -8,6 +8,7 @@
  * rejeitado explicitamente.
  */
 import { parseProductionFields } from "./production";
+import { findSecretField, validateDidactics } from "../ihub/didactics";
 
 export type AiOpResult<S> = { state: S; applied: number; errors: string[]; actions: AiAction[] };
 export type AiAction = { type: string; [key: string]: unknown };
@@ -42,6 +43,26 @@ function boxRun<S>(initial: S, content: string, context: string,
     } catch (e) { errors.push(`op ${i + 1} (${String(op.op ?? "?")}): ${String(e)}`); }
   });
   return { state: box.state, applied, errors, actions };
+}
+
+/**
+ * Op send_to_ihub (media/cues): gera o pacote em memória (mesmo
+ * export_package, sem diálogo) e envia ao iHub como draft, com didática
+ * editorial opcional. O token NUNCA vem na op — campo secreto em qualquer
+ * nível rejeita; a conexão é UI-only (Configurações → Conexão iHub).
+ */
+function parseSendToIhub(op: Raw, actions: AiAction[]): string | null {
+  const secret = findSecretField(op);
+  if (secret)
+    return `campo secreto "${secret}" não entra pelo modo IA — o token do iHub fica só nas Configurações.`;
+  let didactics = null;
+  if (op.didactics !== undefined && op.didactics !== null) {
+    const validated = validateDidactics(op.didactics);
+    if ("error" in validated) return validated.error;
+    didactics = validated.didactics;
+  }
+  actions.push({ type: "send_to_ihub", didactics });
+  return null;
 }
 
 /* ---------------- Voz (Audio Studio) ---------------- */
@@ -289,6 +310,8 @@ export function applyCueOps(initial: CueAiState, content: string): AiOpResult<Cu
         actions.push({ type: "export_package", path: str(op.path) ?? str(op.exportPath) ?? null });
         return null;
       }
+      case "send_to_ihub":
+        return parseSendToIhub(op, actions);
       // Fecha um pedido ao agente (agentRequests do estado publicado) depois
       // de traduzir via set_translation. id opcional: sem id, fecha o(s)
       // pendente(s) deste projeto+mídia. Também conclui sozinho quando todas
@@ -378,6 +401,8 @@ export function applyMediaOps(initial: MediaAiState, content: string): AiOpResul
       case "export_package":
         actions.push({ type: "export_package", path: str(op.path) ?? str(op.exportPath) ?? null });
         return null;
+      case "send_to_ihub":
+        return parseSendToIhub(op, actions);
       default: return "op desconhecida neste contexto.";
     }
   });
@@ -387,8 +412,8 @@ export type SettingsAiState = { voices: { id: string; name: string }[]; defaultV
 export function applySettingsOps(initial: SettingsAiState, content: string): AiOpResult<SettingsAiState> {
   return boxRun(initial, content, "settings", (box, op, actions) => {
     const s = box.state;
-    if (["apiKey", "secret", "password", "token"].some(k => k in op))
-      return "segredos não entram pelo modo IA — cadastre a chave na tela de Configurações.";
+    if (findSecretField(op))
+      return "segredos não entram pelo modo IA — cadastre a chave/token na tela de Configurações.";
     switch (op.op) {
       case "set_default_voice": {
         const voice = s.voices.find(v => v.id === str(op.voiceId))
@@ -407,10 +432,10 @@ export function applySettingsOps(initial: SettingsAiState, content: string): AiO
           endpoint: op.endpoint, model: op.model }); return null;
       }
       case "select_tab": {
-        if (!["dependencies", "voices", "providers"].includes(str(op.tab) ?? "")) return "tab: dependencies | voices | providers.";
+        if (!["dependencies", "voices", "providers", "ihub"].includes(str(op.tab) ?? "")) return "tab: dependencies | voices | providers | ihub.";
         actions.push({ type: "select_tab", tab: op.tab }); return null;
       }
-      default: return "op desconhecida neste contexto (instalar/remover dependências e chaves ficam na UI, de propósito).";
+      default: return "op desconhecida neste contexto (instalar/remover dependências, chaves e a conexão iHub ficam na UI, de propósito).";
     }
   });
 }

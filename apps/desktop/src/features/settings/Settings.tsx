@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowLeft, AudioLines, Check, ChevronRight, Cloud, Download, HardDrive, KeyRound, LoaderCircle, RefreshCw, Settings2, ShieldCheck, Trash2, Volume2, WandSparkles } from "lucide-react";
+import { ArrowLeft, AudioLines, Check, ChevronRight, Cloud, Download, GraduationCap, HardDrive, KeyRound, LoaderCircle, RefreshCw, Settings2, ShieldCheck, Trash2, Volume2, WandSparkles } from "lucide-react";
 import AiEditPanel, { useAiEdit } from "../ai-edit/AiEditPanel";
 import { applySettingsOps } from "../ai-edit/ops-domains";
 import { runTrackedTask } from "../tasks/TaskCenter";
 import { formatBytes } from "../../format";
 import { deleteDependency, installDependency, listDependencyCatalog, type DependencyCatalog, type DependencyCatalogItem } from "../../dependencies";
+import { ihubConnectionStatus, ihubDisconnect, ihubSaveConnection, ihubTestConnection, type IhubPing } from "../ihub/ihub";
+import { IHUB_DEFAULT_BASE_URL, validateIhubBaseUrl, validateIhubTokenFormat } from "../ihub/didactics";
 import "./Settings.css";
 
 type Dependency = { id: string; required: boolean; version?: string | null; installed: boolean; path?: string | null };
@@ -15,7 +17,7 @@ type Queue = { status?: string; progress?: number | null; progressMode?: "determ
 type CatalogProvider = { id: string; name: string; endpoint: string; defaultModel: string; models?: string[]; keyUrl?: string };
 type Snapshot = { root: string; dependencies: Dependency[]; providers: Provider[]; providerCatalog: { providers: CatalogProvider[] }; voices: { default_voice_id?: string | null; voices?: Voice[] }; queue: Queue };
 
-type Tab = "dependencies" | "voices" | "providers";
+type Tab = "dependencies" | "voices" | "providers" | "ihub";
 
 export default function Settings({ onBack }: { onBack: () => void }) {
   const [tab, setTab] = useState<Tab>("voices");
@@ -38,6 +40,14 @@ export default function Settings({ onBack }: { onBack: () => void }) {
   const [voiceAudio, setVoiceAudio] = useState<File | null>(null);
   const [voiceReferenceText, setVoiceReferenceText] = useState("");
   const [transcribingReference, setTranscribingReference] = useState(false);
+  // Conexão iHub (UI-only): o token digitado vai uma vez ao backend, que
+  // guarda no cofre do sistema; o campo é limpo ao salvar/testar e o valor
+  // nunca volta para esta tela.
+  const [ihubBaseUrl, setIhubBaseUrl] = useState(IHUB_DEFAULT_BASE_URL);
+  const [ihubToken, setIhubToken] = useState("");
+  const [ihubConnected, setIhubConnected] = useState(false);
+  const [ihubPing, setIhubPing] = useState<IhubPing | null>(null);
+  const [ihubBusy, setIhubBusy] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -61,6 +71,15 @@ export default function Settings({ onBack }: { onBack: () => void }) {
   }, [refresh, refreshCatalog]);
 
   useEffect(() => { void refresh(); }, [refresh]);
+
+  const refreshIhub = useCallback(async () => {
+    try {
+      const status = await ihubConnectionStatus();
+      setIhubConnected(status.connected);
+      setIhubBaseUrl(status.baseUrl);
+    } catch (e) { setError(String(e)); }
+  }, []);
+  useEffect(() => { void refreshIhub(); }, [refreshIhub]);
 
   // O catálogo mede o disco: só carrega ao abrir a aba (e recarrega a cada
   // visita, para refletir downloads/remoções feitos em outras telas).
@@ -253,6 +272,62 @@ export default function Settings({ onBack }: { onBack: () => void }) {
     finally { setBusy(false); }
   }
 
+  async function saveIhub() {
+    const url = validateIhubBaseUrl(ihubBaseUrl);
+    if ("error" in url) { setError(url.error); return; }
+    const token = ihubToken.trim();
+    if (token) {
+      const format = validateIhubTokenFormat(token);
+      if ("error" in format) { setError(format.error); return; }
+    } else if (!ihubConnected) {
+      setError("Cole o token pessoal do iHub para conectar.");
+      return;
+    }
+    setIhubBusy(true); setError(""); setNotice("");
+    try {
+      const status = await ihubSaveConnection(url.baseUrl, token || null);
+      setIhubConnected(status.connected);
+      setIhubBaseUrl(status.baseUrl);
+      setIhubPing(null);
+      setNotice('Conexão iHub salva. O token ficou no cofre do sistema e não é exibido de novo. Use "Testar conexão" para confirmar.');
+    } catch (e) { setError(String(e)); }
+    finally { setIhubToken(""); setIhubBusy(false); }
+  }
+
+  async function testIhub() {
+    const url = validateIhubBaseUrl(ihubBaseUrl);
+    if ("error" in url) { setError(url.error); return; }
+    const token = ihubToken.trim();
+    if (token) {
+      const format = validateIhubTokenFormat(token);
+      if ("error" in format) { setError(format.error); return; }
+    } else if (!ihubConnected) {
+      setError("Cole o token pessoal do iHub (ou salve a conexão antes de testar).");
+      return;
+    }
+    setIhubBusy(true); setError(""); setNotice("");
+    try {
+      const ping = await ihubTestConnection(url.baseUrl, token || null);
+      setIhubPing(ping);
+      setNotice(token
+        ? "Token válido. Salve a conexão para guardar o token no cofre (o campo foi limpo por segurança)."
+        : "Conexão iHub funcionando.");
+    } catch (e) { setIhubPing(null); setError(String(e)); }
+    finally { setIhubToken(""); setIhubBusy(false); }
+  }
+
+  async function disconnectIhub() {
+    if (!window.confirm("Desconectar o iHub? O token será removido do cofre deste computador. As lições já criadas no iHub não são afetadas.")) return;
+    setIhubBusy(true); setError(""); setNotice("");
+    try {
+      const status = await ihubDisconnect();
+      setIhubConnected(status.connected);
+      setIhubPing(null);
+      setNotice("iHub desconectado. O token foi removido do cofre.");
+    } catch (e) { setError(String(e)); }
+    finally { setIhubToken(""); setIhubBusy(false); }
+  }
+
   const voices = snapshot?.voices.voices ?? [];
   const defaultVoice = snapshot?.voices.default_voice_id ?? "";
 
@@ -261,7 +336,8 @@ export default function Settings({ onBack }: { onBack: () => void }) {
     state: { version: "1.0", context: "settings", tab,
       voices: (snapshot?.voices.voices ?? []).map(v => ({ id: v.id, name: v.name })),
       defaultVoiceId: snapshot?.voices.default_voice_id ?? null,
-      providers: (snapshot?.providers ?? []).map(p => ({ id: p.id, name: p.name, endpoint: p.endpoint, model: p.model })) },
+      providers: (snapshot?.providers ?? []).map(p => ({ id: p.id, name: p.name, endpoint: p.endpoint, model: p.model })),
+      ihub: { connected: ihubConnected, baseUrl: ihubBaseUrl } },
     onOps: async content => {
       const result = applySettingsOps({ voices: snapshot?.voices.voices ?? [],
         defaultVoiceId: snapshot?.voices.default_voice_id ?? null }, content);
@@ -292,6 +368,7 @@ export default function Settings({ onBack }: { onBack: () => void }) {
       <button className={tab === "voices" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("voices")}><AudioLines size={16}/> Biblioteca de vozes</button>
       <button className={tab === "dependencies" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("dependencies")}><Download size={16}/> Biblioteca de dependências</button>
       <button className={tab === "providers" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("providers")}><Cloud size={16}/> Provedores de API</button>
+      <button className={tab === "ihub" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("ihub")}><GraduationCap size={16}/> Conexão iHub</button>
     </nav>
 
     <AiEditPanel title="Configurações" hint="A IA ajusta voz padrão, cria voz por descrição e salva provedor (sem chave) em JSON. Chaves e dependências ficam na UI, de propósito." ai={settingsAi}/>
@@ -371,6 +448,26 @@ export default function Settings({ onBack }: { onBack: () => void }) {
         </div>
       </div>
       <p className="settings-footnote">As chaves são armazenadas pelo gerenciador seguro do sistema operacional. Elas não são exibidas novamente nesta tela.</p>
+    </section>}
+
+    {tab === "ihub" && <section className="settings-panel">
+      <div className="settings-panel-head"><div><span className="eyebrow">IHUB ENGLISH</span><h2>Conexão iHub</h2><p>Envie lições do Nova direto para o iHub como <strong>rascunho</strong>, com a didática completa (exceto speaker/shadowing, que continuam seus). Você valida e publica no admin do iHub — o Nova nunca publica.</p></div><span className="settings-count">{ihubConnected ? "Conectado" : "Não conectado"}</span></div>
+      <div className="provider-layout">
+        <div className="provider-list">
+          <article className="provider-row"><div className="provider-logo"><GraduationCap size={17}/></div><div className="provider-copy"><strong>iHub English</strong><span>{ihubBaseUrl}</span><small>Token pessoal de admin · escopos lessons:import e lessons:didactics</small></div>{ihubConnected ? <span className="default-voice"><ShieldCheck size={13}/> Conectado</span> : <span className="resource-status pending">Não conectado</span>}</article>
+          {ihubPing && <article className="provider-row"><div className="provider-logo"><Check size={17}/></div><div className="provider-copy"><strong>{ihubPing.user.name || "Usuário do iHub"}</strong><span>{ihubPing.user.email}</span><small>Escopos: {ihubPing.scopes.length ? ihubPing.scopes.join(", ") : "nenhum informado"}</small></div><span className="default-voice"><Check size={13}/> Ping OK</span></article>}
+          <p className="settings-footnote">Como conectar: no admin do iHub, gere um token pessoal com os escopos <code>lessons:import</code> e <code>lessons:didactics</code>, cole aqui e salve. O token fica no cofre do Windows (Credential Manager), nunca em arquivo, log ou estado do modo IA — e não é exibido de novo. Sem conexão, o envio avisa para conectar aqui.</p>
+        </div>
+        <div className="provider-form">
+          <div className="form-title"><KeyRound size={16}/> Token pessoal do iHub</div>
+          <label>URL base</label><input value={ihubBaseUrl} onChange={e => setIhubBaseUrl(e.target.value)} placeholder={IHUB_DEFAULT_BASE_URL} autoComplete="off"/>
+          <label>Token (ihub_pat_…)</label><input type="password" autoComplete="off" placeholder={ihubConnected ? "Token salvo no cofre — cole outro para trocar" : "Cole o token gerado no admin do iHub"} value={ihubToken} onChange={e => setIhubToken(e.target.value)}/>
+          <button className="primary-button provider-save" onClick={() => void saveIhub()} disabled={ihubBusy || !ihubBaseUrl.trim()}>{ihubBusy ? <LoaderCircle size={15} className="spin"/> : <Check size={15}/>} Salvar conexão</button>
+          <button className="text-action" onClick={() => void testIhub()} disabled={ihubBusy || !ihubBaseUrl.trim()}>Testar conexão</button>
+          {ihubConnected && <button className="text-action" onClick={() => void disconnectIhub()} disabled={ihubBusy}>Desconectar</button>}
+        </div>
+      </div>
+      <p className="settings-footnote">A URL precisa ser HTTPS (http só para localhost, em desenvolvimento). Testar com um token colado valida sem salvar e limpa o campo; para guardar, salve primeiro e depois teste a conexão salva. Duplicata é bloqueada pelo iHub: se a lição já existir, nada é reenviado.</p>
     </section>}
   </div>;
 }

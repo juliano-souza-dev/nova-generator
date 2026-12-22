@@ -1,0 +1,187 @@
+/**
+ * Contrato Nova → iHub English (lado Nova): tipos e validação pura.
+ *
+ * Segurança: o token pessoal de admin do iHub NUNCA passa por aqui — ele é
+ * cadastrado só na tela de Configurações, guardado no cofre do sistema
+ * operacional (keyring) pelo backend Rust e usado só lá. Ops do modo IA
+ * carregam apenas conteúdo editorial (pacote + didática); qualquer campo
+ * com nome de segredo, em qualquer nível, é rejeitado antes de enviar.
+ */
+
+export type IhubDidacticExample = { en: string; pt: string; audioBase64?: string; [key: string]: unknown };
+export type IhubMoment = {
+  cueOrder: number;
+  expression: string;
+  meaningPt: string;
+  explanation: string;
+  structure?: unknown;
+  examples: IhubDidacticExample[];
+  [key: string]: unknown;
+};
+export type IhubDidactics = {
+  moments: IhubMoment[];
+  dictation?: { cueOrders: number[]; [key: string]: unknown };
+  review?: Record<string, unknown>;
+  [key: string]: unknown;
+};
+
+export type IhubSendStatus = "idle" | "sending" | "created" | "duplicate" | "error";
+/** Estado publicado do envio (ai-edit-state.json). Nunca contém token. */
+export type IhubSendState = {
+  status: IhubSendStatus;
+  lessonId: string | number | null;
+  adminUrl: string | null;
+  title: string | null;
+  message: string | null;
+  error: string | null;
+  didactics: Record<string, unknown> | null;
+  updatedAt: string | null;
+};
+
+export const IHUB_IDLE: IhubSendState = {
+  status: "idle", lessonId: null, adminUrl: null, title: null,
+  message: null, error: null, didactics: null, updatedAt: null,
+};
+
+export const IHUB_DEFAULT_BASE_URL = "https://ihubenglish.com";
+export const IHUB_NOT_CONNECTED_MESSAGE =
+  "iHub não conectado: conecte o iHub nas Configurações (aba \"Conexão iHub\") antes de enviar.";
+
+/* Limites de payload (espelhados no backend Rust). */
+export const IHUB_LIMITS = {
+  moments: 200,
+  examplesPerMoment: 10,
+  dictationCues: 500,
+  expressionChars: 500,
+  meaningChars: 500,
+  explanationChars: 4000,
+  exampleChars: 1000,
+  audioBase64Chars: 8 * 1024 * 1024,
+  didacticsBytes: 25 * 1024 * 1024,
+} as const;
+
+const SECRET_KEYS = new Set([
+  "token", "apikey", "secret", "password", "authorization",
+  "accesstoken", "refreshtoken", "credential", "credentials", "privatekey",
+]);
+const normalizeKey = (key: string) => key.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+/**
+ * Procura campo com nome de segredo em qualquer nível (objetos e listas).
+ * Retorna o caminho do primeiro achado, ou null. É a guarda que mantém o
+ * invariante "segredo não entra por op" também dentro da didática.
+ */
+export function findSecretField(value: unknown, path = ""): string | null {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const found = findSecretField(value[i], `${path}[${i}]`);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (typeof value !== "object" || value === null) return null;
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    const childPath = path ? `${path}.${key}` : key;
+    if (SECRET_KEYS.has(normalizeKey(key))) return childPath;
+    const found = findSecretField(child, childPath);
+    if (found) return found;
+  }
+  return null;
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const isBoundedString = (v: unknown, max: number): v is string =>
+  typeof v === "string" && v.trim().length > 0 && v.length <= max;
+const isCueOrder = (v: unknown): v is number =>
+  typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 100000;
+
+/**
+ * Valida a didática do contrato iHub. Campos extras são tolerados (o
+ * servidor decide), mas forma/tamanhos dos campos conhecidos são checados
+ * e qualquer campo secreto, em qualquer nível, rejeita o todo.
+ */
+export function validateDidactics(value: unknown): { didactics: IhubDidactics } | { error: string } {
+  const secret = findSecretField(value, "didactics");
+  if (secret)
+    return { error: `campo secreto "${secret}" não entra pelo modo IA — o token do iHub fica só nas Configurações.` };
+  if (!isObj(value)) return { error: "didactics precisa ser um objeto {moments:[...], dictation:{cueOrders:[...]}}." };
+  let bytes = 0;
+  try { bytes = new TextEncoder().encode(JSON.stringify(value)).length; }
+  catch { return { error: "didactics não é serializável em JSON." }; }
+  if (bytes > IHUB_LIMITS.didacticsBytes)
+    return { error: `didactics excede o limite de ${Math.round(IHUB_LIMITS.didacticsBytes / 1024 / 1024)} MB.` };
+
+  if (!Array.isArray(value.moments)) return { error: "didactics.moments precisa ser uma lista." };
+  if (value.moments.length > IHUB_LIMITS.moments)
+    return { error: `didactics.moments excede ${IHUB_LIMITS.moments} itens.` };
+  for (let i = 0; i < value.moments.length; i++) {
+    const moment = value.moments[i];
+    const at = `didactics.moments[${i}]`;
+    if (!isObj(moment)) return { error: `${at} precisa ser um objeto.` };
+    if (!isCueOrder(moment.cueOrder)) return { error: `${at}.cueOrder precisa ser inteiro >= 1 (ordem da cue no pacote).` };
+    if (!isBoundedString(moment.expression, IHUB_LIMITS.expressionChars))
+      return { error: `${at}.expression é obrigatória (até ${IHUB_LIMITS.expressionChars} caracteres).` };
+    if (!isBoundedString(moment.meaningPt, IHUB_LIMITS.meaningChars))
+      return { error: `${at}.meaningPt é obrigatório (até ${IHUB_LIMITS.meaningChars} caracteres).` };
+    if (!isBoundedString(moment.explanation, IHUB_LIMITS.explanationChars))
+      return { error: `${at}.explanation é obrigatória (até ${IHUB_LIMITS.explanationChars} caracteres).` };
+    if (moment.structure !== undefined && typeof moment.structure !== "string" && !isObj(moment.structure))
+      return { error: `${at}.structure precisa ser texto ou objeto.` };
+    if (!Array.isArray(moment.examples)) return { error: `${at}.examples precisa ser uma lista.` };
+    if (moment.examples.length > IHUB_LIMITS.examplesPerMoment)
+      return { error: `${at}.examples excede ${IHUB_LIMITS.examplesPerMoment} itens.` };
+    for (let j = 0; j < moment.examples.length; j++) {
+      const example = moment.examples[j];
+      const exAt = `${at}.examples[${j}]`;
+      if (!isObj(example)) return { error: `${exAt} precisa ser um objeto {en, pt}.` };
+      if (!isBoundedString(example.en, IHUB_LIMITS.exampleChars))
+        return { error: `${exAt}.en é obrigatório (até ${IHUB_LIMITS.exampleChars} caracteres).` };
+      if (!isBoundedString(example.pt, IHUB_LIMITS.exampleChars))
+        return { error: `${exAt}.pt é obrigatório (até ${IHUB_LIMITS.exampleChars} caracteres).` };
+      if (example.audioBase64 !== undefined) {
+        const audio = example.audioBase64;
+        if (typeof audio !== "string" || audio.length > IHUB_LIMITS.audioBase64Chars
+          || !/^[A-Za-z0-9+/=\s]+$/.test(audio))
+          return { error: `${exAt}.audioBase64 inválido ou grande demais.` };
+      }
+    }
+  }
+
+  if (value.dictation !== undefined) {
+    if (!isObj(value.dictation) || !Array.isArray(value.dictation.cueOrders))
+      return { error: "didactics.dictation precisa ser {cueOrders:[...]}." };
+    if (value.dictation.cueOrders.length > IHUB_LIMITS.dictationCues)
+      return { error: `didactics.dictation.cueOrders excede ${IHUB_LIMITS.dictationCues} itens.` };
+    if (!value.dictation.cueOrders.every(isCueOrder))
+      return { error: "didactics.dictation.cueOrders só aceita inteiros >= 1." };
+  }
+  if (value.review !== undefined && !isObj(value.review))
+    return { error: "didactics.review precisa ser um objeto." };
+
+  return { didactics: value as IhubDidactics };
+}
+
+/** Valida a URL base da conexão (espelho da validação do backend). */
+export function validateIhubBaseUrl(value: string): { baseUrl: string } | { error: string } {
+  const text = value.trim();
+  if (!text) return { error: "Informe a URL base do iHub." };
+  let url: URL;
+  try { url = new URL(text); } catch { return { error: "URL base inválida." }; }
+  if (url.username || url.password) return { error: "A URL base não pode conter usuário/senha." };
+  if (url.search || url.hash) return { error: "A URL base não pode conter query nem fragmento." };
+  const local = ["localhost", "127.0.0.1", "::1"].includes(url.hostname);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && local))
+    return { error: "A URL base precisa ser HTTPS (http só para localhost, em desenvolvimento)." };
+  const path = url.pathname.replace(/\/+$/, "");
+  return { baseUrl: `${url.origin}${path}` };
+}
+
+/** Formato básico do token pessoal (sem ecoar o valor em erro/log). */
+export function validateIhubTokenFormat(value: string): { ok: true } | { error: string } {
+  const token = value.trim();
+  if (!token.startsWith("ihub_pat_") || token.length < 20 || token.length > 512
+    || !/^ihub_pat_[A-Za-z0-9_-]+$/.test(token))
+    return { error: "Token em formato inesperado: cole o token pessoal gerado no admin do iHub (começa com ihub_pat_)." };
+  return { ok: true };
+}

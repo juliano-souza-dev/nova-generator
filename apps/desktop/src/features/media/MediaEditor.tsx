@@ -9,6 +9,8 @@ import { applyCueOps } from "../ai-edit/ops-domains";
 import { loadProduction, productionStepsAfterTranslate, productionWaitingAgentPatch, subscribeProduction, updateProduction, type AiProduction, type ProductionStep } from "../ai-edit/production";
 import { completeAgentRequests, createTranslateRequest, isRequestTranslated, loadAgentRequests, pendingAgentRequests, subscribeAgentRequests, upsertAgentRequest, WAITING_AGENT_MESSAGE, type AgentRequest, type AgentRequestSource } from "../ai-edit/agent-requests";
 import SubtitleTimingAdjuster, { type SubtitleTimingCue } from "./SubtitleTimingAdjuster";
+import { loadIhubSend, subscribeIhubSend } from "../ihub/ihub";
+import type { IhubDidactics, IhubSendState } from "../ihub/didactics";
 
 type Cue = { id: string; startMs: number; endMs: number; text: string; speaker?: string | null; language?: string | null; wordAlignment?: string | null; wordAlignmentHash?: string | null; words?: { text: string; startMs: number; endMs: number }[] };
 type AlignmentProgress = { projectId: string; assetId: string; completed: number; total: number; message: string };
@@ -82,7 +84,7 @@ const fmt = (ms: number) => {
   return String(Math.floor(total / 60)).padStart(2, "0") + ":" + String(total % 60).padStart(2, "0") + "." + String(Math.floor(ms % 1000 / 100));
 };
 
-export default function MediaEditor({ projectId, asset, onClose, onExportPackage }: { projectId: string; projectName: string; asset: Asset; onClose: () => void; onProjectUpdated?: () => void; onExportPackage?: (path: string | null) => Promise<string | null> }) {
+export default function MediaEditor({ projectId, asset, onClose, onExportPackage, onSendToIhub }: { projectId: string; projectName: string; asset: Asset; onClose: () => void; onProjectUpdated?: () => void; onExportPackage?: (path: string | null) => Promise<string | null>; onSendToIhub?: (didactics: IhubDidactics | null) => Promise<IhubSendState> }) {
   const video = useRef<HTMLVideoElement>(null);
   const translationFileInput = useRef<HTMLInputElement>(null);
   const timelineDragMoved = useRef(false);
@@ -117,6 +119,8 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
   const [transcriptionInfo, setTranscriptionInfo] = useState("");
   const [production, setProduction] = useState<AiProduction | null>(() => loadProduction());
   useEffect(() => subscribeProduction(setProduction), []);
+  const [ihubSend, setIhubSend] = useState<IhubSendState>(() => loadIhubSend());
+  useEffect(() => subscribeIhubSend(setIhubSend), []);
   const [job, setJob] = useState<{ kind: string; status: string; percent: number | null; message: string; error: string | null; agentRequestId?: string | null } | null>(null);
   const productionRan = useRef<string | null>(null);
   const productionRunning = useRef(false);
@@ -990,6 +994,25 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
     return saved;
   }
 
+  // Envio ao iHub: pacote em memória (mesmo export_package) + didática,
+  // lição sempre draft; duplicata não é falha nem reenvia didática.
+  async function sendToIhubViaAi(didactics: IhubDidactics | null): Promise<IhubSendState> {
+    if (!onSendToIhub) throw new Error("Envio ao iHub indisponível nesta tela.");
+    setJob({ kind: "send_ihub", status: "running", percent: null, message: "Enviando lição (rascunho) para o iHub…", error: null });
+    try {
+      const result = await onSendToIhub(didactics);
+      setJob({ kind: "send_ihub",
+        status: result.status === "error" ? "failed" : "completed",
+        percent: result.status === "error" ? null : 100,
+        message: result.message ?? "Envio ao iHub concluído.",
+        error: result.error });
+      return result;
+    } catch (e) {
+      setJob({ kind: "send_ihub", status: "failed", percent: null, message: "Falha no envio ao iHub.", error: String(e) });
+      throw e;
+    }
+  }
+
   // Pipeline da produção IA: transcrever → alinhar → traduzir (pedido ao
   // agente: pausa em waiting_agent, sem erro) → exportar. Retomável: ao
   // reabrir o editor, continua da etapa salva; tradução concluída retoma
@@ -1012,7 +1035,7 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
         }
         updateProduction({ stage: step, status: "running", percent: null, error: null,
           message: { transcribe: "Transcrevendo…", align: "Alinhando palavras…",
-            export: "Exportando pacote…" }[step as "transcribe" | "align" | "export"] });
+            export: "Exportando pacote…", send_ihub: "Enviando lição (rascunho) para o iHub…" }[step as "transcribe" | "align" | "export" | "send_ihub"] });
         setJob({ kind: step, status: "running", percent: null, message: "Executando pela IA…", error: null });
         if (step === "transcribe") {
           const ok = await transcribe({ skipConfirm: true, language: prod.language });
@@ -1026,15 +1049,30 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
           const path = await exportPackageViaAi(prod.exportPath);
           if (!path) throw new Error("Exportação cancelada (sem caminho).");
           updateProduction({ artifacts: [...(loadProduction()?.artifacts ?? []), { kind: "package", path }] });
+        } else if (step === "send_ihub") {
+          const result = await sendToIhubViaAi(loadProduction()?.didactics ?? prod.didactics ?? null);
+          updateProduction({ ihub: result });
+          if (result.status === "error")
+            throw new Error(result.error ?? "Falha no envio ao iHub.");
+          if (result.adminUrl)
+            updateProduction({ artifacts: [...(loadProduction()?.artifacts ?? []),
+              { kind: result.status === "duplicate" ? "ihub_duplicate" : "ihub_lesson",
+                id: result.lessonId != null ? String(result.lessonId) : undefined,
+                name: result.adminUrl }] });
         }
       }
       const [storedCues, storedTranslations] = await Promise.all([
         invoke<Cue[]>("load_project_subtitles", { projectId, assetId: asset.id }).catch(() => []),
         invoke<TranslationCue[]>("load_project_translations", { projectId, assetId: asset.id }).catch(() => []),
       ]);
+      const ihubFinal = loadProduction()?.ihub;
       updateProduction({ stage: "done", status: "completed", percent: 100, error: null, agentRequestId: null,
         cuesCount: storedCues.length, translationsCount: storedTranslations.length,
-        message: "Produção concluída: cues e tradução prontas." });
+        message: ihubFinal?.status === "duplicate"
+          ? "Produção concluída: lição já existia no iHub (duplicata bloqueada)."
+          : ihubFinal?.status === "created"
+            ? "Produção concluída: lição criada como rascunho no iHub."
+            : "Produção concluída: cues e tradução prontas." });
       setJob({ kind: "production", status: "completed", percent: 100, message: "Produção concluída.", error: null });
     } catch (e) {
       updateProduction({ stage: "failed", status: "failed", error: String(e), message: "Falha na produção." });
@@ -1106,7 +1144,7 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
     context: "cues",
     contextId: `${projectId}-${asset.id}`,
     state: { version: "1.0", context: "cues", projectId, assetId: asset.id, assetName: asset.name,
-      production, job, cuesCount: cues.length, translationsCount: translations.length,
+      production, ihub: production?.ihub ?? ihubSend, job, cuesCount: cues.length, translationsCount: translations.length,
       // Pedidos ao agente com as cues completas: traduzir direto daqui via
       // ops set_translation e fechar com complete_agent_request.
       agentRequests: pendingRequests,
@@ -1158,6 +1196,10 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
               await completeTranslationFlow(completed, result.state.translations, result.state.cues as Cue[]);
           } else if (action.type === "export_package") {
             await exportPackageViaAi(action.path as string | null);
+          } else if (action.type === "send_to_ihub") {
+            const result = await sendToIhubViaAi(action.didactics as IhubDidactics | null);
+            if (result.status === "error")
+              errors.push(result.error ?? "Falha no envio ao iHub.");
           }
         } catch (e) {
           errors.push(String(e));

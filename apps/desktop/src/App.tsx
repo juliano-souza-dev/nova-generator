@@ -8,6 +8,8 @@ import AiEditPanel, { useAiEdit } from "./features/ai-edit/AiEditPanel";
 import { applyProjectOps } from "./features/ai-edit/ops-domains";
 import { loadProduction, newProduction, saveProduction, subscribeProduction, updateProduction, type AiProduction } from "./features/ai-edit/production";
 import { loadAgentRequests, pendingFromList, subscribeAgentRequests, type AgentRequest } from "./features/ai-edit/agent-requests";
+import { loadIhubSend, subscribeIhubSend } from "./features/ihub/ihub";
+import type { IhubSendState } from "./features/ihub/didactics";
 import { runTrackedTask } from "./features/tasks/TaskCenter";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -59,6 +61,8 @@ export default function App() {
   const [agentRequests, setAgentRequests] = useState<AgentRequest[]>(() => loadAgentRequests());
   useEffect(() => subscribeAgentRequests(setAgentRequests), []);
   const pendingRequests = pendingFromList(agentRequests);
+  const [ihubSend, setIhubSend] = useState<IhubSendState>(() => loadIhubSend());
+  useEffect(() => subscribeIhubSend(setIhubSend), []);
 
   async function refreshProjects() {
     try {
@@ -126,7 +130,7 @@ export default function App() {
 
   const projectsAi = useAiEdit({
     context: "projects",
-    state: { version: "1.0", context: "projects", view, production, agentRequests: pendingRequests,
+    state: { version: "1.0", context: "projects", view, production, ihub: production?.ihub ?? ihubSend, agentRequests: pendingRequests,
       projects: projects.map(p => ({ id: p.id, name: p.name, status: p.status, project_type: p.project_type, mediaAssetId: p.media_asset_id ?? null })) },
     onOps: async content => {
       const result = applyProjectOps({ projects }, content);

@@ -1,3 +1,5 @@
+import { findSecretField, validateDidactics, type IhubDidactics, type IhubSendState } from "../ihub/didactics";
+
 /**
  * Produção ponta a ponta pelo modo IA (Mídia e legendas):
  * link + recorte → projeto → download → recorte → transcrição →
@@ -9,7 +11,7 @@
  * executada pelos mesmos handlers/comandos da interface (TaskCenter mostra
  * o progresso como se fosse clique).
  */
-export type ProductionStep = "transcribe" | "align" | "translate" | "export";
+export type ProductionStep = "transcribe" | "align" | "translate" | "export" | "send_ihub";
 export type ProductionStage =
   | "inspect" | "create_project" | "download" | "trim"
   | ProductionStep | "done" | "failed";
@@ -27,6 +29,10 @@ export type AiProduction = {
   language: string | null;
   steps: ProductionStep[];
   exportPath: string | null;
+  /** Didática editorial da etapa send_ihub (sem segredo; validada na op). */
+  didactics: IhubDidactics | null;
+  /** Resultado do envio ao iHub (draft/duplicata/erro; nunca token). */
+  ihub: IhubSendState | null;
   stage: ProductionStage;
   /** waiting_agent: etapa translate esperando o agente traduzir (sem erro). */
   status: "running" | "waiting_agent" | "completed" | "failed";
@@ -50,7 +56,8 @@ export function loadProduction(): AiProduction | null {
     const raw = localStorage.getItem(KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as AiProduction;
-    return { ...parsed, agentRequestId: parsed.agentRequestId ?? null };
+    return { ...parsed, agentRequestId: parsed.agentRequestId ?? null,
+      didactics: parsed.didactics ?? null, ihub: parsed.ihub ?? null };
   } catch { return null; }
 }
 
@@ -93,13 +100,19 @@ export function parseTimeMs(value: unknown): number | null {
   return Math.round(seconds * 1000);
 }
 
-export const PRODUCTION_STEPS: ProductionStep[] = ["transcribe", "align", "translate", "export"];
+export const PRODUCTION_STEPS: ProductionStep[] =
+  ["transcribe", "align", "translate", "export", "send_ihub"];
 
 /** Valida/normaliza os campos de uma op de produção. Erro = string. */
 export function parseProductionFields(op: Record<string, unknown>):
   | { url: string; name: string | null; startMs: number; endMs: number | null;
-      quality: number; language: string | null; steps: ProductionStep[]; exportPath: string | null }
+      quality: number; language: string | null; steps: ProductionStep[]; exportPath: string | null;
+      didactics: IhubDidactics | null }
   | { error: string } {
+  // Segredo não entra por op, em nenhum nível (token do iHub é UI-only).
+  const secret = findSecretField(op);
+  if (secret)
+    return { error: `campo secreto "${secret}" não entra pelo modo IA — o token do iHub fica só nas Configurações.` };
   const url = typeof op.url === "string" ? op.url.trim() : "";
   if (!url) return { error: "url do vídeo é obrigatória." };
   let parsed: URL;
@@ -117,7 +130,9 @@ export function parseProductionFields(op: Record<string, unknown>):
   }
   if (endMs !== null && endMs - startMs < 300)
     return { error: "recorte precisa ter pelo menos 0,3s (end depois do start)." };
-  let steps: ProductionStep[] = [...PRODUCTION_STEPS];
+  // Padrão clássico sem send_ihub: enviar ao iHub é sempre pedido explícito
+  // (step na lista ou didactics presente).
+  let steps: ProductionStep[] = ["transcribe", "align", "translate", "export"];
   if (op.steps !== undefined) {
     if (!Array.isArray(op.steps)) return { error: "steps precisa ser uma lista." };
     const aliases: Record<string, ProductionStep> = {
@@ -125,17 +140,28 @@ export function parseProductionFields(op: Record<string, unknown>):
       align: "align", alignment: "align", alinhar: "align",
       translate: "translate", translation: "translate", traduzir: "translate",
       export: "export", export_package: "export", exportar: "export",
+      send_ihub: "send_ihub", send_to_ihub: "send_ihub", ihub: "send_ihub",
+      enviar_ihub: "send_ihub",
     };
     steps = [];
     for (const raw of op.steps) {
       const step = typeof raw === "string" ? aliases[raw.toLowerCase()] : undefined;
-      if (!step) return { error: `step desconhecido: "${String(raw)}" (transcribe|align|translate|export).` };
+      if (!step) return { error: `step desconhecido: "${String(raw)}" (transcribe|align|translate|export|send_ihub).` };
       if (!steps.includes(step)) steps.push(step);
     }
     // ordem canônica do pipeline, independente da ordem pedida
     steps = PRODUCTION_STEPS.filter(s => steps.includes(s));
   }
   const quality = typeof op.quality === "number" && op.quality >= 0 ? Math.round(op.quality) : 1080;
+  let didactics: IhubDidactics | null = null;
+  if (op.didactics !== undefined && op.didactics !== null) {
+    const validated = validateDidactics(op.didactics);
+    if ("error" in validated) return { error: validated.error };
+    didactics = validated.didactics;
+    // Didática só faz sentido enviando: implica a etapa send_ihub.
+    if (!steps.includes("send_ihub"))
+      steps = PRODUCTION_STEPS.filter(s => s === "send_ihub" || steps.includes(s));
+  }
   return {
     url,
     name: typeof op.name === "string" && op.name.trim() ? op.name.trim().slice(0, 80) : null,
@@ -143,6 +169,7 @@ export function parseProductionFields(op: Record<string, unknown>):
     language: typeof op.language === "string" && op.language.trim() ? op.language.trim() : null,
     steps,
     exportPath: typeof op.exportPath === "string" && op.exportPath.trim() ? op.exportPath.trim() : null,
+    didactics,
   };
 }
 
@@ -154,6 +181,11 @@ export function newProduction(fields: ReturnType<typeof parseProductionFields> &
     projectId: null, projectName: null, assetId: null, assetName: null,
     startMs: f.startMs, endMs: f.endMs, quality: f.quality, language: f.language,
     steps: f.steps, exportPath: f.exportPath,
+    didactics: f.didactics ?? null,
+    ihub: f.steps.includes("send_ihub")
+      ? { status: "idle", lessonId: null, adminUrl: null, title: null,
+          message: null, error: null, didactics: null, updatedAt: null }
+      : null,
     stage: "inspect", status: "running", agentRequestId: null, percent: null,
     message: "Consultando o vídeo…", error: null, artifacts: [],
     cuesCount: null, translationsCount: null, startedAt: now, updatedAt: now,
@@ -171,7 +203,7 @@ export function productionWaitingAgentPatch(agentRequestId: string, cuesCount: n
 
 /**
  * O que falta depois que a tradução do agente conclui: os steps pedidos
- * depois de "translate" (na prática, export) ou nada (produção termina).
+ * depois de "translate" (export e/ou send_ihub) ou nada (produção termina).
  */
 export function productionStepsAfterTranslate(prod: Pick<AiProduction, "steps">): ProductionStep[] {
   const at = prod.steps.indexOf("translate");

@@ -7,7 +7,8 @@
 import assert from "node:assert/strict";
 import { applyCueOps, applyMediaOps, applyProjectOps, applySettingsOps, applyVoiceOps } from "./ops-domains";
 import { completeInList, createTranslateRequest, isRequestTranslated, mergeAgentRequest, pendingFromList, WAITING_AGENT_MESSAGE } from "./agent-requests";
-import { productionStepsAfterTranslate, productionWaitingAgentPatch } from "./production";
+import { parseProductionFields, productionStepsAfterTranslate, productionWaitingAgentPatch } from "./production";
+import { findSecretField, validateDidactics, validateIhubBaseUrl, validateIhubTokenFormat } from "../ihub/didactics";
 
 const env = (context: string, ops: unknown[]) => JSON.stringify({ version: "1.0", context, ops });
 
@@ -157,5 +158,61 @@ assert.deepEqual(explicit.actions, [
 const byScope = completeInList([req], { projectId: "p1", assetId: "a1" });
 assert.equal(byScope.completed.length, 1);
 assert.equal(completeInList([req], { id: "inexistente" }).completed.length, 0);
+
+// Conexão iHub: op send_to_ihub, etapa send_ihub e guarda de segredos
+const didactics = {
+  moments: [{ cueOrder: 1, expression: "while", meaningPt: "enquanto",
+    explanation: "Liga duas ações ao mesmo tempo.", structure: "while + sujeito + verbo",
+    examples: [{ en: "Wait while I cook.", pt: "Espera enquanto eu cozinho." }] }],
+  dictation: { cueOrders: [1, 2] },
+  review: { fromMoments: true },
+};
+assert.ok("didactics" in validateDidactics(didactics));
+assert.ok("error" in validateDidactics({ moments: [{ cueOrder: 0 }] }));
+assert.ok("error" in validateDidactics({ moments: [], token: "x" }));
+assert.equal(findSecretField({ a: [{ access_token: "x" }] }), "a[0].access_token");
+assert.equal(findSecretField(didactics), null);
+const sendCues = applyCueOps(cue0, env("cues", [
+  { op: "send_to_ihub", didactics },
+  { op: "send_to_ihub" },
+  { op: "send_to_ihub", didactics: { moments: [], apiKey: "segredo" } },
+  { op: "send_to_ihub", token: "ihub_pat_nao-pode" },
+]));
+assert.equal(sendCues.applied, 2); assert.equal(sendCues.errors.length, 2);
+assert.equal(sendCues.actions[0].type, "send_to_ihub");
+assert.deepEqual(sendCues.actions[0].didactics, didactics);
+assert.equal(sendCues.actions[1].didactics, null);
+const sendMedia = applyMediaOps({ assets: [{ id: "a1", name: "cena.mp4", kind: "video" }] },
+  env("media", [{ op: "send_to_ihub", didactics }, { op: "send_to_ihub", didactics: { moments: "não" } }]));
+assert.equal(sendMedia.applied, 1); assert.equal(sendMedia.errors.length, 1);
+// create_production: send_ihub explícito, didactics implica a etapa,
+// padrão clássico não envia, segredo em qualquer nível rejeita
+const prodSend = parseProductionFields({ url: "https://youtu.be/x", start: 0, end: 30,
+  steps: ["transcribe", "translate", "send_ihub"], didactics });
+assert.ok(!("error" in prodSend));
+if (!("error" in prodSend)) {
+  assert.deepEqual(prodSend.steps, ["transcribe", "translate", "send_ihub"]);
+  assert.deepEqual(prodSend.didactics, didactics);
+}
+const prodImplied = parseProductionFields({ url: "https://youtu.be/x", start: 0, end: 30, didactics });
+assert.ok(!("error" in prodImplied));
+if (!("error" in prodImplied))
+  assert.deepEqual(prodImplied.steps, ["transcribe", "align", "translate", "export", "send_ihub"]);
+const prodClassic = parseProductionFields({ url: "https://youtu.be/x", start: 0, end: 30 });
+assert.ok(!("error" in prodClassic));
+if (!("error" in prodClassic)) {
+  assert.deepEqual(prodClassic.steps, ["transcribe", "align", "translate", "export"]);
+  assert.equal(prodClassic.didactics, null);
+}
+assert.ok("error" in parseProductionFields({ url: "https://youtu.be/x", didactics: { moments: [], review: { password: "x" } } }));
+assert.deepEqual(productionStepsAfterTranslate({ steps: ["translate", "export", "send_ihub"] }),
+  ["export", "send_ihub"]);
+// URL/token da conexão (validação espelhada no Rust)
+assert.deepEqual(validateIhubBaseUrl("https://ihubenglish.com/"), { baseUrl: "https://ihubenglish.com" });
+assert.ok("error" in validateIhubBaseUrl("http://ihubenglish.com"));
+assert.ok(!("error" in validateIhubBaseUrl("http://localhost:3000")));
+assert.ok("error" in validateIhubBaseUrl("https://user:pass@ihubenglish.com"));
+assert.ok("ok" in validateIhubTokenFormat("ihub_pat_abcDEF123456"));
+assert.ok("error" in validateIhubTokenFormat("outra-coisa-qualquer"));
 
 console.log("ops-domains: todos os testes passaram");
