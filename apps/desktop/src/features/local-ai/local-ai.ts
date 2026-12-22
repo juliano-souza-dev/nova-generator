@@ -84,8 +84,15 @@ function loadStored(): StoredTask[] {
     const raw = localStorage.getItem(KEY);
     const list = raw ? JSON.parse(raw) as StoredTask[] : [];
     // Tarefa "running" de uma sessão anterior morreu com o app: volta pra fila.
-    return list.map(t => ({ progressDone: 0, progressTotal: t.cuesCount ?? 0, progressMessage: null, ...t,
-      ...(t.status === "running" ? { status: "queued" as const, startedAt: null } : {}) }));
+    return list.map(t => {
+      const merged = { ...t,
+        ...(t.status === "running" ? { status: "queued" as const, startedAt: null } : {}) };
+      // Defaults pra tarefas salvas antes dos campos de progresso existirem.
+      return { ...merged,
+        progressDone: merged.progressDone ?? 0,
+        progressTotal: merged.progressTotal ?? merged.cuesCount ?? 0,
+        progressMessage: merged.progressMessage ?? null };
+    });
   } catch { return []; }
 }
 
