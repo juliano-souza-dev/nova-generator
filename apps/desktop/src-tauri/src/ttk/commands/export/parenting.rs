@@ -363,7 +363,7 @@ mod tests {
              scale=w='max(2\\,566*({scale}))':h='max(2\\,566*({scale}))':eval=frame[src];\
              [base][src]overlay=x='{x_expr}':y='{y_expr}':format=auto:eof_action=pass:shortest=0,format=yuv420p[vout]"
         );
-        let result = std::process::Command::new("ffmpeg")
+        let result = crate::process::hidden_command("ffmpeg")
             .args(["-y", "-hide_banner", "-loglevel", "error", "-filter_complex"])
             .arg(&graph)
             .args(["-map", "[vout]", "-frames:v", "36", "-f", "null", "-"])

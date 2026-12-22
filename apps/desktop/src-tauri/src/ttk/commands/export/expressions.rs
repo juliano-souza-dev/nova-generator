@@ -549,7 +549,7 @@ mod tests {
             x_expr = ffmpeg_escape_expression(&format!("({x})*10.8-overlay_w/2")),
             y_expr = ffmpeg_escape_expression(&format!("({y})*19.2-overlay_h/2")),
         );
-        let result = std::process::Command::new("ffmpeg")
+        let result = crate::process::hidden_command("ffmpeg")
             .args(["-y", "-hide_banner", "-loglevel", "error", "-filter_complex"])
             .arg(&graph)
             .args(["-map", "[vout]", "-frames:v", "36", "-f", "null", "-"])

@@ -26,6 +26,7 @@ fn run_cancellable(command: &mut Command, description: &str) -> Result<()> {
         command.env("PIP_PROGRESS_BAR", "on");
         command.env("PYTHONUNBUFFERED", "1");
     }
+    crate::process::hide_console(command);
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -150,11 +151,7 @@ fn directory_size(path: &Path) -> u64 {
 
 fn silent_command<S: AsRef<OsStr>>(program: S) -> Command {
     let mut command = Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
+    crate::process::hide_console(&mut command);
     let _ = super::manager::configure_huggingface_command(&mut command);
     command
 }

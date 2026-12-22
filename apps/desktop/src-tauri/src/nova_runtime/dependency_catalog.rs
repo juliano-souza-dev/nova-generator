@@ -725,7 +725,7 @@ fn free_bytes_for(path: &Path) -> Option<u64> {
 #[cfg(not(windows))]
 fn free_bytes_for(path: &Path) -> Option<u64> {
     let ancestor = nearest_existing_ancestor(path);
-    let output = std::process::Command::new("df")
+    let output = crate::process::hidden_command("df")
         .args(["-k", "-P"])
         .arg(&ancestor)
         .output()
@@ -1057,11 +1057,7 @@ fn download_whisper_small_model() -> Result<()> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
     super::manager::configure_huggingface_command(&mut command)?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
+    crate::process::hide_console(&mut command);
     let mut child = command
         .spawn()
         .context("Não foi possível iniciar o download do modelo Whisper")?;

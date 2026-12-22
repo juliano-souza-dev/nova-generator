@@ -49,11 +49,7 @@ fn resource_root() -> Result<PathBuf, String> {
 
 fn hidden_command(path: &Path) -> Command {
     let mut command = Command::new(path);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
+    crate::process::hide_console(&mut command);
     command
 }
 

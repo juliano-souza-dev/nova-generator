@@ -6,6 +6,27 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// CREATE_NO_WINDOW: filho de console sem abrir janela de terminal.
+/// O Nova é GUI (windows_subsystem = "windows", sem console próprio):
+/// qualquer filho de console spawnado sem esta flag ganha uma janela
+/// de terminal visível no Windows — foi o "abrindo e fechando vários
+/// terminais" relatado pelo Juliano (o tasklist do status da IA local,
+/// chamado em polling, piscava a cada poucos segundos).
+/// TODO Command que sai do Nova passa por aqui — direto via
+/// `hidden_command` ou chamando `hide_console` num Command já montado.
+pub(crate) fn hide_console(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = command;
+    }
+}
+
 /// Launch a native tool without opening a separate console window on Windows.
 /// Output and progress remain owned by the application.
 pub(crate) fn hidden_command<S: AsRef<OsStr>>(program: S) -> Command {
@@ -13,11 +34,7 @@ pub(crate) fn hidden_command<S: AsRef<OsStr>>(program: S) -> Command {
     // Filhos nunca leem do terminal: sem isso, ffmpeg/yt-dlp podem ficar
     // esperando confirmação de overwrite numa GUI sem console.
     command.stdin(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
+    hide_console(&mut command);
     command
 }
 
@@ -126,6 +143,8 @@ pub(crate) fn output_with_timeout(
     cancellable: bool,
 ) -> Result<Output, String> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Mesmo se o chamador montou o Command na mão, nunca abre terminal.
+    hide_console(command);
     let mut child = command
         .spawn()
         .map_err(|error| format!("Não foi possível iniciar {label}: {error}"))?;

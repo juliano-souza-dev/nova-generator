@@ -618,7 +618,7 @@ mod tests {
         )
         .expect("apply");
         parts.push(format!("[{out}]format=rgba[vout]"));
-        let result = std::process::Command::new("ffmpeg")
+        let result = crate::process::hidden_command("ffmpeg")
             .args(["-y", "-hide_banner", "-loglevel", "error"])
             .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "512x512"])
             .arg("-i")

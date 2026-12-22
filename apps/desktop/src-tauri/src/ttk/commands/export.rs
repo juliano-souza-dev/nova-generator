@@ -1756,7 +1756,7 @@ mod tests {
             rotation, "540", &target_y, 0.0, &[], (0.0, 0.0, 1080.0, 248.0),
         );
         parts.push(format!("[{label}]format=yuv420p[vout]"));
-        let result = std::process::Command::new("ffmpeg")
+        let result = crate::process::hidden_command("ffmpeg")
             .args(["-y", "-hide_banner", "-loglevel", "error", "-filter_complex"])
             .arg(parts.join(";\n"))
             .args(["-map", "[vout]", "-frames:v", "36", "-f", "null", "-"])

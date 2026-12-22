@@ -410,7 +410,7 @@ mod tests {
         let out = apply_effects(&mut parts, &mut required, "src", &stack, &ctx, &mut counter);
         parts.push(format!("[base][{out}]overlay=0:0:format=auto:eof_action=pass:shortest=0[mix]"));
         parts.push("[mix]format=yuv420p[vout]".to_string());
-        let result = std::process::Command::new("ffmpeg")
+        let result = crate::process::hidden_command("ffmpeg")
             .args(["-y", "-hide_banner", "-loglevel", "error", "-filter_complex"])
             .arg(parts.join(";\n"))
             .args(["-map", "[vout]", "-frames:v", "30", "-f", "null", "-"])

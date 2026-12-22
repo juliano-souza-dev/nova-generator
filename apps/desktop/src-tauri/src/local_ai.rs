@@ -377,11 +377,7 @@ pub fn local_ai_load(app: tauri::AppHandle) -> Result<LocalAiStatus, String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+    crate::process::hide_console(&mut command);
     let child = command.spawn().map_err(|e| format!("não consegui subir o llama-server: {e}"))?;
     {
         let mut guard = SERVER.lock().map_err(|e| e.to_string())?;
@@ -521,7 +517,7 @@ pub fn local_ai_chat(app: tauri::AppHandle, request: ChatRequest) -> Result<Chat
 fn process_memory_bytes(pid: u32) -> Option<u64> {
     #[cfg(target_os = "windows")]
     {
-        let output = std::process::Command::new("tasklist")
+        let output = crate::process::hidden_command("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
             .output()
             .ok()?;

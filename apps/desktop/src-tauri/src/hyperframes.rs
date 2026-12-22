@@ -232,11 +232,7 @@ fn run_child(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
+    crate::process::hide_console(&mut command);
     let mut child = command
         .spawn()
         .map_err(|e| format!("não consegui executar o processo: {e}"))?;
@@ -299,7 +295,7 @@ fn run_child(
 }
 
 fn node_command(app: &tauri::AppHandle) -> Result<Command, String> {
-    let mut command = Command::new(node_exe(app)?);
+    let mut command = crate::process::hidden_command(node_exe(app)?);
     // Cache do Chrome/CLI dentro da pasta do Nova (apagar = apagar tudo).
     command.env("HOME", base_dir(app)?);
     command.env("USERPROFILE", base_dir(app)?);

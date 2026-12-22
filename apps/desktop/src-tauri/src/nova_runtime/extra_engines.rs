@@ -156,21 +156,13 @@ fn report(message: &str) -> Result<()> {
 fn python_script_succeeds(python: &Path, script: &str) -> bool {
     let mut command = Command::new(python);
     command.args(["-c", script]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
+    crate::process::hide_console(&mut command);
     command.output().is_ok_and(|output| output.status.success())
 }
 
 fn run_checked(command: &mut Command, label: &str) -> Result<()> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
+    crate::process::hide_console(command);
     let _ = super::manager::configure_huggingface_command(command);
     command.env("HF_HUB_DISABLE_TELEMETRY", "1");
     let mut child = command.spawn().with_context(|| format!("Não foi possível iniciar {label}"))?;

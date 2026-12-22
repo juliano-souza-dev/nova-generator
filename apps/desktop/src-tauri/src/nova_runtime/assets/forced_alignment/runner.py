@@ -18,6 +18,21 @@ os.environ.setdefault("TORCH_HOME", str(_SHARED_MODELS / "torch"))
 os.environ.setdefault("XDG_CACHE_HOME", str(_SHARED_ROOT / "cache" / "forced-alignment"))
 
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
+# O Nova roda sem console (GUI); sem isto, o ffmpeg que o WhisperX chama
+# via subprocess a cada bloco ganharia uma janela de terminal visível no
+# Windows. CREATE_NO_WINDOW em todo filho deste worker.
+if sys.platform == "win32":
+    import subprocess as _subprocess
+
+    _orig_popen = _subprocess.Popen
+
+    class _HiddenPopen(_orig_popen):
+        def __init__(self, *args, **kwargs):
+            kwargs["creationflags"] = kwargs.get("creationflags", 0) | 0x08000000
+            super().__init__(*args, **kwargs)
+
+    _subprocess.Popen = _HiddenPopen
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 
 _models = {}

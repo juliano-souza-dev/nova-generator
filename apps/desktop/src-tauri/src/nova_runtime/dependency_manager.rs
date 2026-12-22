@@ -23,11 +23,7 @@ const YT_DLP_LINUX: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/dow
 /// All stdout/stderr handling stays inside the Nova Generator runtime.
 fn silent_command<S: AsRef<OsStr>>(program: S) -> Command {
     let mut command = Command::new(program);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
+    crate::process::hide_console(&mut command);
     let _ = super::manager::configure_huggingface_command(&mut command);
     command
 }

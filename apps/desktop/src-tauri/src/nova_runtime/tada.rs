@@ -91,11 +91,7 @@ fn has_weights(path: &Path) -> bool {
 fn python_script_succeeds(python: &Path, script: &str) -> bool {
     let mut command = Command::new(python);
     command.args(["-c", script]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
+    crate::process::hide_console(&mut command);
     command.output().is_ok_and(|output| output.status.success())
 }
 
@@ -143,11 +139,7 @@ fn run_checked(command: &mut Command, label: &str, track_download: bool) -> Resu
         .env("HF_TOKEN_PATH", hf_token_path)
         .env("HF_HUB_DISABLE_TELEMETRY", "1")
         .stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
+    crate::process::hide_console(command);
     let mut child = command.spawn().with_context(|| format!("Não foi possível iniciar {label}"))?;
     let (sender, receiver) = mpsc::channel::<(&'static str, String)>();
     let stdout_reader = child.stdout.take().map(|mut pipe| {

@@ -1220,7 +1220,7 @@ mod tests {
         let mut parts = vec!["color=c=black:s=1080x1920:r=30:d=1.2[base0]".to_string()];
         parts.extend(output.parts.iter().cloned());
         parts.push(format!("[{}]format=yuv420p[vout]", output.label));
-        let result = std::process::Command::new("ffmpeg")
+        let result = crate::process::hidden_command("ffmpeg")
             .args(["-y", "-hide_banner", "-loglevel", "error", "-filter_complex"])
             .arg(parts.join(";\n"))
             .args(["-map", "[vout]", "-frames:v", "36", "-f", "null", "-"])
@@ -1290,7 +1290,7 @@ mod tests {
         let mut parts = vec!["color=c=black:s=1080x1920:r=30:d=1.2[base0]".to_string()];
         parts.extend(output.parts.iter().cloned());
         parts.push(format!("[{}]format=yuv420p[vout]", output.label));
-        let result = std::process::Command::new("ffmpeg")
+        let result = crate::process::hidden_command("ffmpeg")
             .args(["-y", "-hide_banner", "-loglevel", "error", "-filter_complex"])
             .arg(parts.join(";\n"))
             .args(["-map", "[vout]", "-frames:v", "36", "-f", "null", "-"])
@@ -1357,7 +1357,7 @@ mod tests {
         let mut parts = vec!["color=c=white:s=1080x1920:r=30:d=2[base0]".to_string()];
         parts.extend(output.parts.iter().cloned());
         parts.push(format!("[{}]format=yuv420p[vout]", output.label));
-        let result = std::process::Command::new("ffmpeg")
+        let result = crate::process::hidden_command("ffmpeg")
             .args(["-y", "-hide_banner", "-loglevel", "error", "-filter_complex"])
             .arg(parts.join(";\n"))
             .args(["-map", "[vout]", "-frames:v", "60", "-f", "null", "-"])
@@ -1447,7 +1447,7 @@ mod tests {
         parts.push(format!("[{}]format=yuv420p[vout]", output.label));
         let script = std::env::temp_dir().join(format!("framelab-vector-test-{}.txt", uuid::Uuid::new_v4()));
         std::fs::write(&script, parts.join(";\n")).expect("write filter script");
-        let result = std::process::Command::new("ffmpeg")
+        let result = crate::process::hidden_command("ffmpeg")
             .args(["-y", "-hide_banner", "-loglevel", "error", "-/filter_complex"])
             .arg(&script)
             .args(["-map", "[vout]", "-frames:v", "60", "-f", "null", "-"])
@@ -1484,7 +1484,7 @@ mod tests {
         parts.push(format!("[{}]format=yuv420p[vout]", output.label));
         let script = std::env::temp_dir().join(format!("framelab-elements-test-{}.txt", uuid::Uuid::new_v4()));
         std::fs::write(&script, parts.join(";\n")).expect("write filter script");
-        let result = std::process::Command::new("ffmpeg")
+        let result = crate::process::hidden_command("ffmpeg")
             .args(["-y", "-hide_banner", "-loglevel", "error", "-filter_complex_script"])
             .arg(&script)
             .args(["-map", "[vout]", "-frames:v", "36", "-f", "null", "-"])
