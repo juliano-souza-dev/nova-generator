@@ -50,6 +50,8 @@ pub struct LocalAiStatus {
     pub loaded: bool,
     pub port: Option<u16>,
     pub downloading: bool,
+    pub server_pid: Option<u32>,
+    pub memory_bytes: Option<u64>,
     pub progress: DownloadProgress,
 }
 
@@ -137,6 +139,11 @@ pub fn status(app: &tauri::AppHandle) -> Result<LocalAiStatus, String> {
         }
         (guard.child.is_some(), guard.port)
     };
+    let server_pid = {
+        let mut guard = SERVER.lock().map_err(|e| e.to_string())?;
+        guard.child.as_mut().map(|c| c.id())
+    };
+    let memory_bytes = server_pid.and_then(process_memory_bytes);
     let progress = PROGRESS.lock().map(|g| g.clone()).unwrap_or_default();
     Ok(LocalAiStatus {
         model_name: MODEL_NAME.into(),
@@ -148,6 +155,8 @@ pub fn status(app: &tauri::AppHandle) -> Result<LocalAiStatus, String> {
         loaded,
         port,
         downloading: DOWNLOADING.load(Ordering::SeqCst),
+        server_pid,
+        memory_bytes,
         progress,
     })
 }
@@ -479,6 +488,9 @@ pub fn local_ai_chat(app: tauri::AppHandle, request: ChatRequest) -> Result<Chat
         "max_tokens": request.max_tokens.unwrap_or(2048),
         "temperature": request.temperature.unwrap_or(0.3),
         "stream": false,
+        // Qwen3 sem raciocínio: o thinking comia os tokens e o lote
+        // voltava vazio (teste de 22/12/2026).
+        "chat_template_kwargs": { "enable_thinking": false },
     });
     let response = client
         .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
@@ -503,6 +515,27 @@ pub fn local_ai_chat(app: tauri::AppHandle, request: ChatRequest) -> Result<Chat
         prompt_tokens: value.pointer("/usage/prompt_tokens").and_then(|v| v.as_u64()),
         completion_tokens: value.pointer("/usage/completion_tokens").and_then(|v| v.as_u64()),
     })
+}
+
+/// RAM do processo do llama-server (visibilidade pro Juliano).
+fn process_memory_bytes(pid: u32) -> Option<u64> {
+    #[cfg(target_os = "windows")]
+    {
+        let output = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        // "llama-server.exe","1234","Console","1","3.456.789 K"
+        let mem = text.rsplit(',').next()?.trim().trim_matches('"');
+        let kb: u64 = mem.trim_end_matches('K').trim().replace(['.', ','], "").parse().ok()?;
+        Some(kb * 1024)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = pid;
+        None
+    }
 }
 
 pub fn shutdown() {

@@ -1366,6 +1366,16 @@ aplicar (traduções por id, candidatos a moment, roteiros). Fila sequencial
 visível no painel, ligável/desligável; carregar o modelo usa ~4 GB de RAM
 (descarregar libera). Exemplo: `docs/examples/ai-edit-local-ai.json`.
 
+**Visibilidade total (v0.3.1, pedido do Juliano):** cada tarefa publica
+`progressDone`/`progressTotal`/`progressMessage` ao vivo (ex. "rascunhando
+cues 6–10 de 23…", resultado parcial já em `result`), aparece como etapa
+na **Central de processamento** igual às outras, e o painel mostra tarefa
+atual, fila, histórico clicável com o rascunho, erro com motivo, tempo
+decorrido e indicador carregada/rodando/ociosa com RAM do processo
+(`status.memory_bytes`). Cues vão em **blocos internos de 5** (lote de 10
+voltava vazio no teste real), com retry cue a cue se um bloco voltar
+vazio/incompleto e reasoning do Qwen3 desligado no payload.
+
 Limites honestos: modelo 4B em CPU gera ~12–15 tok/s (minutos por lição,
 não segundos); rascunho de tradução aproveitável na maioria das cues, mas
 erra idiom/contexto; connected speech e exemplos criativos continuam

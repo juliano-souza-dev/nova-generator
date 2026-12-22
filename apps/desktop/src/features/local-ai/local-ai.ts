@@ -11,6 +11,7 @@
  * segue como hoje (Jokeborg direto).
  */
 import { invoke } from "@tauri-apps/api/core";
+import { publishTaskEvent } from "../tasks/TaskCenter";
 
 export type LocalAiProgress = {
   phase: string;
@@ -29,6 +30,8 @@ export type LocalAiStatus = {
   loaded: boolean;
   port: number | null;
   downloading: boolean;
+  server_pid: number | null;
+  memory_bytes: number | null;
   progress: LocalAiProgress;
 };
 
@@ -50,6 +53,10 @@ export type LocalAiTask = {
   /** Resultado SEMPRE marcado como rascunho — Jokeborg revisa antes de aplicar. */
   result: unknown;
   error: string | null;
+  /** Visibilidade (Juliano, 22/12): progresso ao vivo da tarefa. */
+  progressDone: number;
+  progressTotal: number;
+  progressMessage: string | null;
 };
 
 type StoredTask = LocalAiTask & { cues?: LocalAiCue[]; text?: string | null };
@@ -58,7 +65,8 @@ const KEY = "nova-local-ai-tasks";
 const ENABLED_KEY = "nova-local-ai-enabled";
 const EVENT = "nova:local-ai-tasks";
 const MAX_KEPT = 30;
-const CUES_PER_BATCH = 20;
+// Blocos de 5: lote de 10 voltava vazio no teste real (22/12/2026).
+const CUES_PER_BATCH = 5;
 
 let counter = 0;
 let running = false;
@@ -76,7 +84,8 @@ function loadStored(): StoredTask[] {
     const raw = localStorage.getItem(KEY);
     const list = raw ? JSON.parse(raw) as StoredTask[] : [];
     // Tarefa "running" de uma sessão anterior morreu com o app: volta pra fila.
-    return list.map(t => t.status === "running" ? { ...t, status: "queued" as const, startedAt: null } : t);
+    return list.map(t => ({ progressDone: 0, progressTotal: t.cuesCount ?? 0, progressMessage: null, ...t,
+      ...(t.status === "running" ? { status: "queued" as const, startedAt: null } : {}) }));
   } catch { return []; }
 }
 
@@ -164,6 +173,25 @@ function mergeBatchResults(kind: LocalAiTaskKind, batches: unknown[]): unknown {
 
 /* ---------------- Fila ---------------- */
 
+export const LOCAL_AI_KIND_LABEL: Record<string, string> = {
+  translate_draft: "Rascunho de tradução",
+  moment_candidates: "Candidatos a moment",
+  script_draft: "Rascunho de roteiro",
+  free: "Tarefa livre",
+};
+
+/** Espelha a tarefa na Central de processamento (visível na tela dele). */
+function publishToTaskCenter(task: StoredTask, type: "started" | "progress" | "completed" | "failed", message: string) {
+  const total = task.progressTotal || task.cuesCount;
+  const pct = type === "completed" ? 100
+    : total > 0 ? Math.round((task.progressDone / total) * 100) : null;
+  publishTaskEvent({
+    type, id: task.id, kind: "local-ai",
+    title: `IA local — ${LOCAL_AI_KIND_LABEL[task.kind] ?? task.kind}${task.projectId ? ` · projeto ${task.projectId.slice(0, 8)}` : ""}`,
+    message, progress: pct, timestamp: Date.now(),
+  });
+}
+
 export function enqueueLocalAiTask(input: {
   kind: LocalAiTaskKind;
   projectId?: string | null;
@@ -183,6 +211,9 @@ export function enqueueLocalAiTask(input: {
     finishedAt: null,
     result: null,
     error: null,
+    progressDone: 0,
+    progressTotal: input.cues?.length ?? 0,
+    progressMessage: "na fila",
     cues: input.cues,
     text: input.text ?? null,
   };
@@ -211,12 +242,51 @@ function updateTask(id: string, patch: Partial<StoredTask>) {
   save(list);
 }
 
+async function chatBatch(task: StoredTask, batch: LocalAiCue[]): Promise<unknown> {
+  const { system, user } = buildPrompt(task, batch);
+  const response = await invoke<{ text: string }>("local_ai_chat", {
+    request: { system, user, max_tokens: 1536, temperature: 0.3 },
+  });
+  return parseDraftJson(response.text);
+}
+
+function batchItems(kind: LocalAiTaskKind, result: unknown): unknown[] {
+  const key = kind === "translate_draft" ? "translations" : "candidates";
+  const items = (result as Record<string, unknown>)?.[key];
+  return Array.isArray(items) ? items : [];
+}
+
+/**
+ * Um bloco de até 5 cues. Se voltar vazio/incompleto (lote de 10 voltava
+ * vazio no teste de 22/12), tenta de novo cue a cue antes de desistir.
+ */
+async function runBatch(task: StoredTask, batch: LocalAiCue[]): Promise<unknown> {
+  const first = await chatBatch(task, batch);
+  if (task.kind !== "translate_draft" && task.kind !== "moment_candidates") return first;
+  const items = batchItems(task.kind, first);
+  const covered = task.kind === "translate_draft"
+    ? new Set(items.map(i => String((i as { id?: unknown })?.id ?? "")))
+    : null;
+  const missing = covered ? batch.filter(c => !covered.has(c.id)) : (items.length ? [] : batch);
+  if (!missing.length) return first;
+  const key = task.kind === "translate_draft" ? "translations" : "candidates";
+  const extra: unknown[] = [];
+  for (const cue of missing) {
+    const retry = await chatBatch(task, [cue]);
+    extra.push(...batchItems(task.kind, retry));
+  }
+  return { [key]: [...items, ...extra] };
+}
+
 async function runTask(task: StoredTask): Promise<void> {
   const status = await fetchLocalAiStatus();
   if (!status?.model_installed || !status.runtime_installed)
     throw new Error("IA local não baixada — baixe o modelo (~2,5 GB) na tela ou via op local_ai_download com confirmDownload:true. Fallback: Jokeborg direto.");
-  if (!status.loaded)
+  if (!status.loaded) {
+    updateTask(task.id, { progressMessage: "carregando o modelo…" });
+    publishToTaskCenter({ ...task, progressMessage: "carregando o modelo…" }, "progress", "Carregando o modelo Qwen3 4B…");
     await invoke("local_ai_load");
+  }
 
   const cues = task.cues ?? [];
   const batches: LocalAiCue[][] = [];
@@ -229,23 +299,43 @@ async function runTask(task: StoredTask): Promise<void> {
   }
 
   const results: unknown[] = [];
+  let done = 0;
   for (const batch of batches) {
     const current = loadStored().find(t => t.id === task.id);
     if (current?.status === "cancelled") return;
-    const { system, user } = buildPrompt(task, batch);
-    const response = await invoke<{ text: string }>("local_ai_chat", {
-      request: { system, user, max_tokens: 2048, temperature: 0.3 },
+    const total = cues.length;
+    const message = total > 0
+      ? `rascunhando cues ${done + 1}–${Math.min(done + batch.length, total)} de ${total}…`
+      : "rascunhando…";
+    updateTask(task.id, { progressDone: done, progressTotal: total, progressMessage: message });
+    publishToTaskCenter({ ...task, progressDone: done, progressTotal: total }, "progress", message);
+    results.push(await runBatch(task, batch));
+    done += batch.length;
+    // Resultado parcial visível já, sem esperar a tarefa inteira.
+    updateTask(task.id, {
+      progressDone: done,
+      progressMessage: total > 0 ? `${done}/${total} cues rascunhadas` : "rascunho pronto",
+      result: mergeBatchResults(task.kind, results),
     });
-    results.push(parseDraftJson(response.text));
+    publishToTaskCenter({ ...task, progressDone: done, progressTotal: total }, "progress",
+      total > 0 ? `${done}/${total} cues rascunhadas` : "rascunho pronto");
   }
   const current = loadStored().find(t => t.id === task.id);
   if (current?.status === "cancelled") return;
+  const result = mergeBatchResults(task.kind, results);
+  const empty = (task.kind === "translate_draft" || task.kind === "moment_candidates")
+    && batchItems(task.kind, result).length === 0;
+  if (empty) throw new Error("IA local respondeu vazio mesmo em blocos de 5 e cue a cue — rascunho descartado, Jokeborg faz direto.");
   updateTask(task.id, {
     status: "done",
     finishedAt: new Date().toISOString(),
-    result: mergeBatchResults(task.kind, results),
+    progressDone: cues.length,
+    progressMessage: "pronto pra revisão do Jokeborg",
+    result,
     error: null,
   });
+  publishToTaskCenter({ ...task, progressDone: cues.length, progressTotal: cues.length },
+    "completed", "Rascunho pronto pra revisão do Jokeborg (nada aplicado sozinho).");
 }
 
 /** Runner sequencial da fila (um rascunho por vez; CPU não aguenta dois). */
@@ -256,13 +346,17 @@ export async function runQueue(): Promise<void> {
     for (;;) {
       const next = loadStored().find(t => t.status === "queued");
       if (!next) break;
-      updateTask(next.id, { status: "running", startedAt: new Date().toISOString() });
+      updateTask(next.id, { status: "running", startedAt: new Date().toISOString(), progressMessage: "começando…" });
+      publishToTaskCenter(next, "started",
+        `${LOCAL_AI_KIND_LABEL[next.kind] ?? next.kind}${next.cuesCount ? ` · ${next.cuesCount} cues` : ""} — IA local rascunhando, Jokeborg revisa depois.`);
       try {
         await runTask(next);
       } catch (e) {
         const current = loadStored().find(t => t.id === next.id);
-        if (current?.status !== "cancelled")
-          updateTask(next.id, { status: "failed", finishedAt: new Date().toISOString(), error: String(e) });
+        if (current?.status !== "cancelled") {
+          updateTask(next.id, { status: "failed", finishedAt: new Date().toISOString(), error: String(e), progressMessage: "falhou" });
+          publishToTaskCenter(next, "failed", `Falhou: ${String(e)}`);
+        }
       }
     }
   } finally {

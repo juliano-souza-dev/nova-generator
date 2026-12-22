@@ -3,18 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Brain, Download, Play, Square, Trash2, X } from "lucide-react";
 import {
-  cancelLocalAiTask, fetchLocalAiStatus, loadLocalAiTasks, localAiEnabled,
+  cancelLocalAiTask, fetchLocalAiStatus, loadLocalAiTasks, localAiEnabled, LOCAL_AI_KIND_LABEL,
   runQueue, setLocalAiEnabled, subscribeLocalAiTasks,
   type LocalAiStatus, type LocalAiTask,
 } from "./local-ai";
 import "./LocalAiPanel.css";
 
-const KIND_LABEL: Record<string, string> = {
-  translate_draft: "Rascunho de tradução",
-  moment_candidates: "Candidatos a moment",
-  script_draft: "Rascunho de roteiro",
-  free: "Tarefa livre",
-};
+const KIND_LABEL = LOCAL_AI_KIND_LABEL;
 const STATUS_LABEL: Record<string, string> = {
   queued: "na fila", running: "rascunhando…", done: "pronto p/ revisão",
   failed: "falhou", cancelled: "cancelada",
@@ -36,6 +31,14 @@ export default function LocalAiPanel() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [openTask, setOpenTask] = useState<string | null>(null);
+  const [now, setNow] = useState(Date.now());
+  const anyRunning = tasks.some(t => t.status === "running");
+  useEffect(() => {
+    if (!anyRunning) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [anyRunning]);
 
   async function refresh() {
     setStatus(await fetchLocalAiStatus());
@@ -114,7 +117,12 @@ export default function LocalAiPanel() {
       {installed && (
         <div className="local-ai-row">
           <span className={status?.loaded ? "status-pill completed" : "status-pill"}>
-            {status?.loaded ? "Carregada e pronta" : "Baixada, descarregada"}</span>
+            {!status?.loaded ? "⚪ Baixada, descarregada"
+              : anyRunning ? "🟢 Rodando agora"
+              : "🟡 Carregada, ociosa"}
+            {status?.loaded && status.memory_bytes
+              ? ` · RAM ${gb(status.memory_bytes)}` : ""}
+          </span>
           {!status?.loaded
             ? <button className="primary-button" disabled={!!busy}
                 onClick={() => void act("load", () => invoke("local_ai_load"))}>
@@ -138,18 +146,49 @@ export default function LocalAiPanel() {
 
       {tasks.length > 0 && (
         <div className="local-ai-queue">
-          <div className="section-label">FILA DE RASCUNHOS (ordenada pelo Jokeborg)</div>
-          {[...tasks].reverse().slice(0, 8).map(task => (
-            <div key={task.id} className="local-ai-task">
-              <span>{KIND_LABEL[task.kind] ?? task.kind}
-                {task.cuesCount > 0 && <> · {task.cuesCount} cues</>}</span>
-              <small>{STATUS_LABEL[task.status] ?? task.status}
-                {task.error && <> — {task.error}</>}</small>
-              {(task.status === "queued" || task.status === "running") && (
-                <button title="Cancelar" onClick={() => cancelLocalAiTask(task.id)}><X size={13} /></button>
-              )}
-            </div>
-          ))}
+          <div className="section-label">TAREFAS DA IA LOCAL — fila e histórico (ordenadas pelo Jokeborg)</div>
+          {[...tasks].reverse().slice(0, 12).map(task => {
+            const total = task.progressTotal || task.cuesCount;
+            const pct = total > 0 ? Math.round((task.progressDone / total) * 100) : null;
+            const elapsed = task.startedAt
+              ? Math.max(0, Math.round(((task.finishedAt ? Date.parse(task.finishedAt) : now) - Date.parse(task.startedAt)) / 1000))
+              : null;
+            const open = openTask === task.id;
+            return (
+              <div key={task.id} className="local-ai-task-wrap">
+                <div className="local-ai-task">
+                  <button className="local-ai-task-main" onClick={() => setOpenTask(open ? null : task.id)}
+                    title="Ver detalhe e rascunho">
+                    <span>{task.status === "running" ? "🟢 " : task.status === "queued" ? "⏳ " : task.status === "failed" ? "🔴 " : "✔ "}
+                      {KIND_LABEL[task.kind] ?? task.kind}
+                      {task.cuesCount > 0 && <> · {task.cuesCount} cues</>}
+                      {task.projectId && <> · projeto {task.projectId.slice(0, 8)}</>}</span>
+                    <small>
+                      {STATUS_LABEL[task.status] ?? task.status}
+                      {task.progressMessage && <> · {task.progressMessage}</>}
+                      {elapsed !== null && <> · {elapsed}s</>}
+                      {task.error && <> — {task.error}</>}
+                    </small>
+                  </button>
+                  {(task.status === "queued" || task.status === "running") && (
+                    <button title="Cancelar" onClick={() => cancelLocalAiTask(task.id)}><X size={13} /></button>
+                  )}
+                </div>
+                {task.status === "running" && pct !== null && (
+                  <div className="local-ai-bar"><i style={{ width: `${pct}%` }} /></div>
+                )}
+                {open && (
+                  <div className="local-ai-detail">
+                    <small>Criada {new Date(task.createdAt).toLocaleTimeString("pt-BR")}
+                      {task.instructions && <> · instruções: {task.instructions}</>}</small>
+                    {task.result != null
+                      ? <pre>{JSON.stringify(task.result, null, 2)}</pre>
+                      : <small>{task.error ?? "Rascunho ainda não saiu."}</small>}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </section>

@@ -13,3 +13,8 @@
 .local-ai-task{display:flex;gap:10px;align-items:center;padding:7px 0;border-top:1px solid #26222e;font-size:12px}
 .local-ai-task small{color:#9792a0;flex:1}
 .local-ai-task button{background:none;border:0;color:#9792a0;cursor:pointer}
+.local-ai-task-wrap{border-top:1px solid #26222e}
+.local-ai-task-wrap .local-ai-task{border-top:0}
+.local-ai-task-main{flex:1;display:flex;gap:10px;align-items:baseline;background:none;border:0;color:inherit;font:inherit;text-align:left;cursor:pointer;padding:0}
+.local-ai-detail{margin:4px 0 10px;padding:10px;border:1px solid #26222e;border-radius:8px;background:#121117;font-size:11px;color:#c9c3d6}
+.local-ai-detail pre{margin:8px 0 0;max-height:260px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:11px;line-height:1.5}
