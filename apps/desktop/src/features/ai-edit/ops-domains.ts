@@ -51,17 +51,20 @@ function boxRun<S>(initial: S, content: string, context: string,
  * editorial opcional. O token NUNCA vem na op — campo secreto em qualquer
  * nível rejeita; a conexão é UI-only (Configurações → Conexão iHub).
  */
-function parseSendToIhub(op: Raw, actions: AiAction[]): string | null {
+function parseDidacticsField(op: Raw): { didactics: unknown } | { error: string } {
   const secret = findSecretField(op);
   if (secret)
-    return `campo secreto "${secret}" não entra pelo modo IA — o token do iHub fica só nas Configurações.`;
-  let didactics = null;
-  if (op.didactics !== undefined && op.didactics !== null) {
-    const validated = validateDidactics(op.didactics);
-    if ("error" in validated) return validated.error;
-    didactics = validated.didactics;
-  }
-  actions.push({ type: "send_to_ihub", didactics });
+    return { error: `campo secreto "${secret}" não entra pelo modo IA — o token do iHub fica só nas Configurações.` };
+  if (op.didactics === undefined || op.didactics === null) return { didactics: null };
+  const validated = validateDidactics(op.didactics);
+  if ("error" in validated) return { error: validated.error };
+  return { didactics: validated.didactics };
+}
+
+function parseSendToIhub(op: Raw, actions: AiAction[]): string | null {
+  const parsed = parseDidacticsField(op);
+  if ("error" in parsed) return parsed.error;
+  actions.push({ type: "send_to_ihub", didactics: parsed.didactics });
   return null;
 }
 
@@ -341,7 +344,8 @@ export function applyCueOps(initial: CueAiState, content: string): AiOpResult<Cu
 }
 
 /* ---------------- Projetos / Mídia / Configurações (ações) ---------------- */
-export type ProjectAiState = { projects: { id: string; name: string; status: string; project_type: string }[] };
+export type ProjectAiState = { projects: { id: string; name: string; status: string; project_type: string;
+  media_asset_id?: string | null }[] };
 export function applyProjectOps(initial: ProjectAiState, content: string): AiOpResult<ProjectAiState> {
   return boxRun(initial, content, "projects", (box, op, actions) => {
     const s = box.state;
@@ -372,6 +376,25 @@ export function applyProjectOps(initial: ProjectAiState, content: string): AiOpR
         const fields = parseProductionFields(op);
         if ("error" in fields) return fields.error;
         actions.push({ type: "create_production", ...fields });
+        return null;
+      }
+      case "send_to_ihub": { // envio headless de QUALQUER projeto existente
+        // (concluído ou não, aberto ou fechado), pelo serviço de fundo:
+        // zero navegação/foco/diálogo. didactics omitida = usa a guardada
+        // por projeto+mídia (set_didactics anterior), se houver.
+        const parsed = parseDidacticsField(op);
+        if ("error" in parsed) return parsed.error;
+        const wantedId = str(op.projectId) ?? str(op.id);
+        const wantedName = str(op.projectName) ?? str(op.name);
+        const p = s.projects.find(x => (wantedId && x.id === wantedId)
+          || (wantedName && x.name.toLowerCase() === wantedName.toLowerCase()));
+        if (!p)
+          return "projeto não encontrado: informe projectId (ou name) de um projeto existente — veja a lista no estado publicado.";
+        if (p.project_type === "ttk_media")
+          return "projeto de vídeo (ttk_media) não vira lição: send_to_ihub vale para projeto de mídia e legendas.";
+        actions.push({ type: "send_to_ihub_project", projectId: p.id, projectName: p.name,
+          assetId: str(op.assetId) ?? null, defaultAssetId: p.media_asset_id ?? null,
+          didactics: parsed.didactics });
         return null;
       }
       case "delete_project": {

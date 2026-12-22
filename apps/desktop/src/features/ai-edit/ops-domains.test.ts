@@ -271,4 +271,33 @@ assert.equal(isProductionActive({ status: "waiting_agent" } as never), true);
 assert.equal(isProductionActive({ status: "paused" } as never), true);
 assert.equal(isProductionActive({ status: "completed" } as never), false);
 
+// Envio headless por projeto (contexto projects): qualquer projeto
+// existente, sem abrir tela; didática omitida = guardada (serviço resolve)
+const sendProjectsState = { projects: [
+  { id: "suits-1", name: "Donna's Salary Is Actually Insane | Suits", status: "completed",
+    project_type: "original", media_asset_id: "asset-1" },
+  { id: "ttk-1", name: "Vídeo TTK", status: "in_progress", project_type: "ttk_media" },
+] };
+const sendProj = applyProjectOps(sendProjectsState, env("projects", [
+  { op: "send_to_ihub", projectId: "suits-1", didactics },
+  { op: "send_to_ihub", projectId: "suits-1" }, // sem didática: usa a guardada
+  { op: "send_to_ihub", name: "donna's salary is actually insane | suits", assetId: "asset-1" },
+  { op: "send_to_ihub", projectId: "inexistente" },
+  { op: "send_to_ihub" },
+  { op: "send_to_ihub", projectId: "ttk-1" },
+  { op: "send_to_ihub", projectId: "suits-1", token: "ihub_pat_nao-pode" },
+  { op: "send_to_ihub", projectId: "suits-1", didactics: { moments: [], review: { apiKey: "segredo" } } },
+  { op: "send_to_ihub", projectId: "suits-1", didactics: { moments: "não" } },
+]));
+assert.equal(sendProj.applied, 3); assert.equal(sendProj.errors.length, 6);
+assert.deepEqual(sendProj.actions[0], { type: "send_to_ihub_project", projectId: "suits-1",
+  projectName: "Donna's Salary Is Actually Insane | Suits", assetId: null,
+  defaultAssetId: "asset-1", didactics });
+assert.equal(sendProj.actions[1].didactics, null); // omitida → guardada por projeto
+assert.equal(sendProj.actions[2].assetId, "asset-1");
+assert.ok(sendProj.errors[0].includes("projeto não encontrado"));
+assert.ok(sendProj.errors[2].includes("ttk_media"));
+assert.ok(sendProj.errors[3].includes("campo secreto"));
+assert.ok(sendProj.errors[4].includes("campo secreto"));
+
 console.log("ops-domains: todos os testes passaram");

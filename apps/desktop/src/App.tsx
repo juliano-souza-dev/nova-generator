@@ -7,7 +7,7 @@ import AudioStudio from "./features/audio/AudioStudio";
 import AiEditPanel, { useAiEdit } from "./features/ai-edit/AiEditPanel";
 import { applyProjectOps } from "./features/ai-edit/ops-domains";
 import { loadProduction, loadProductionQueue, subscribeProduction, subscribeProductionQueue, type AiProduction, type QueuedProduction } from "./features/ai-edit/production";
-import { loadLastProductionSummary, startBackgroundProduction, startOrQueueProduction } from "./features/ai-edit/background-production";
+import { loadLastProductionSummary, sendProjectToIhubHeadless, startBackgroundProduction, startOrQueueProduction } from "./features/ai-edit/background-production";
 import { loadAgentRequests, pendingFromList, subscribeAgentRequests, type AgentRequest } from "./features/ai-edit/agent-requests";
 import { loadIhubSend, subscribeIhubSend } from "./features/ihub/ihub";
 import type { IhubSendState } from "./features/ihub/didactics";
@@ -139,7 +139,12 @@ export default function App() {
       productionQueue: productionQueue.map(q => ({ id: q.id, url: q.fields.url, name: q.fields.name,
         steps: q.fields.steps, projectId: q.projectId, queuedAt: q.queuedAt, status: "queued" })),
       lastProduction: loadLastProductionSummary(),
-      ihub: production?.ihub ?? ihubSend, agentRequests: pendingRequests,
+      // Envio mais recente vence: etapa da produção ou envio headless
+      // por projeto (send_to_ihub no contexto projects).
+      ihub: [production?.ihub, ihubSend]
+        .filter((x): x is IhubSendState => !!x)
+        .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0] ?? ihubSend,
+      agentRequests: pendingRequests,
       projects: projects.map(p => ({ id: p.id, name: p.name, status: p.status, project_type: p.project_type, mediaAssetId: p.media_asset_id ?? null })) },
     onOps: async content => {
       const result = applyProjectOps({ projects }, content);
@@ -163,6 +168,13 @@ export default function App() {
             // A tela atual do Juliano não muda; progresso só pelo estado
             // publicado e pelo indicador discreto do TaskCenter.
             startOrQueueProduction(action as never, null, null);
+          } else if (action.type === "send_to_ihub_project") {
+            // Envio headless de projeto existente, quieto em segundo
+            // plano: sem abrir projeto/editor, sem foco, sem diálogo.
+            // Resultado (created/duplicate/error) no estado publicado.
+            const result = await sendProjectToIhubHeadless(action as never);
+            if (result.status === "error")
+              errors.push(result.error ?? "Falha no envio ao iHub.");
           } else if (action.type === "delete_project") {
             await invoke("delete_project", { id: action.id }); await refreshProjects();
           }

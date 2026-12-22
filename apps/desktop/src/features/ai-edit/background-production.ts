@@ -11,7 +11,10 @@
  *
  * Ops de resposta do agente (split_cue/set_translation/set_didactics/
  * complete_agent_request/send_to_ihub) são aplicadas aqui, sem editor
- * aberto, pelo watcher do contexto cues da produção. Se o Juliano estiver
+ * aberto, pelo watcher do contexto cues da produção. E a op
+ * send_to_ihub do contexto projects envia QUALQUER projeto existente
+ * (concluído/fechado inclusive) pelo mesmo caminho quieto
+ * (sendProjectToIhubHeadless). Se o Juliano estiver
  * com o editor DESTE projeto aberto (escolha dele), quem aplica é o editor
  * (presença registrada) e o serviço só retoma quando o pedido fecha;
  * etapas que mutam cues (transcrever/alinhar) pausam com status claro em
@@ -34,8 +37,8 @@ import {
   pendingAgentRequests, subscribeAgentRequests, upsertAgentRequest,
   waitingAgentMessage, type AgentRequestKind,
 } from "./agent-requests";
-import { loadStoredDidactics, saveStoredDidactics, type IhubDidactics } from "../ihub/didactics";
-import { loadIhubSend, sendPackageToIhub } from "../ihub/ihub";
+import { loadStoredDidactics, saveStoredDidactics, type IhubDidactics, type IhubSendState } from "../ihub/didactics";
+import { loadIhubSend, saveIhubSend, sendPackageToIhub } from "../ihub/ihub";
 
 type Asset = { id: string; name: string; kind: string; sizeBytes: number; source: string;
   relativePath: string; durationMs?: number | null; sourceVideoId?: string | null;
@@ -241,11 +244,14 @@ async function runPipelineStart(prod: AiProduction) {
   }
 }
 
-const loadCues = (prod: AiProduction) =>
-  invoke<AiCue[]>("load_project_subtitles", { projectId: prod.projectId, assetId: prod.assetId });
-const loadTranslations = (prod: AiProduction) =>
-  invoke<Translation[]>("load_project_translations", { projectId: prod.projectId, assetId: prod.assetId })
+const loadCuesFor = (projectId: string, assetId: string) =>
+  invoke<AiCue[]>("load_project_subtitles", { projectId, assetId });
+const loadTranslationsFor = (projectId: string, assetId: string) =>
+  invoke<Translation[]>("load_project_translations", { projectId, assetId })
     .catch(() => [] as Translation[]);
+const loadCues = (prod: AiProduction) => loadCuesFor(prod.projectId!, prod.assetId!);
+const loadTranslations = (prod: AiProduction) =>
+  loadTranslationsFor(prod.projectId!, prod.assetId!);
 
 async function runSteps(prodIn: AiProduction, steps: ProductionStep[]) {
   const key = `${prodIn.id}:steps:${steps.join(",")}`;
@@ -307,7 +313,9 @@ async function runSteps(prodIn: AiProduction, steps: ProductionStep[]) {
       } else if (step === "send_ihub") {
         const didactics = prod.didactics
           ?? loadStoredDidactics(prod.projectId, prod.assetId);
-        const result = await sendPackageToIhub(await buildPackage(prod), didactics);
+        const result = await enqueueIhubSend(async () =>
+          sendPackageToIhub(await buildPackage(prod), didactics,
+            { projectId: prod.projectId, projectName: prod.projectName }));
         updateProduction({ ihub: result });
         if (result.status === "error")
           throw new Error(result.error ?? "Falha no envio ao iHub.");
@@ -365,13 +373,24 @@ async function requestAgentStage(
 }
 
 /* ---------------- Pacote iHub (mesmo payload do export_package) ---------------- */
-async function buildPackage(prod: AiProduction): Promise<unknown> {
-  const assets = await invoke<Asset[]>("list_project_media", { projectId: prod.projectId });
-  const asset = assets.find(a => a.id === prod.assetId) ?? assets.find(a => a.kind === "video");
-  if (!asset) throw new Error("Este projeto ainda não tem mídia associada.");
-  const [cues, translations] = await Promise.all([loadCues(prod), loadTranslations(prod)]);
+async function buildPackageFor(
+  projectId: string, projectName: string | null, assetId?: string | null,
+  strictAsset = false,
+): Promise<{ payload: unknown; asset: Asset; cuesCount: number }> {
+  const assets = await invoke<Asset[]>("list_project_media", { projectId });
+  // assetId explícito (op) é estrito; assetId preferido (mídia do projeto)
+  // cai para o primeiro vídeo se estiver defasado.
+  const asset = (assetId ? assets.find(a => a.id === assetId) : undefined)
+    ?? (strictAsset && assetId ? undefined
+      : assets.find(a => a.kind === "video") ?? assets[0]);
+  if (!asset)
+    throw new Error(assetId
+      ? "Mídia (assetId) não encontrada neste projeto."
+      : "Este projeto ainda não tem mídia associada.");
+  const [cues, translations] = await Promise.all([
+    loadCuesFor(projectId, asset.id), loadTranslationsFor(projectId, asset.id)]);
   const editorial = await invoke<{ suggestions?: any[] } | null>("load_project_editorial_result",
-    { projectId: prod.projectId, assetId: asset.id, cues }).catch(() => null);
+    { projectId, assetId: asset.id, cues }).catch(() => null);
   const suggestions = Array.isArray(editorial?.suggestions) ? editorial.suggestions : [];
   const captions = cues.map((cue, index) => {
     const suggestion = suggestions.find((item: any) => item.cue_id === cue.id);
@@ -389,9 +408,9 @@ async function buildPackage(prod: AiProduction): Promise<unknown> {
         : [],
     };
   });
-  return {
+  const payload = {
     contract: "nova-generator-media-editor/1.0", version: 1,
-    project: { id: prod.projectId, name: prod.projectName },
+    project: { id: projectId, name: projectName },
     assets: [{
       asset_id: asset.id, file_name: asset.name, kind: asset.kind, size_bytes: asset.sizeBytes,
       relative_path: asset.relativePath, source: asset.source,
@@ -401,6 +420,67 @@ async function buildPackage(prod: AiProduction): Promise<unknown> {
     }],
     generated_at: new Date().toISOString(),
   };
+  return { payload, asset, cuesCount: cues.length };
+}
+
+async function buildPackage(prod: AiProduction): Promise<unknown> {
+  const { payload } = await buildPackageFor(prod.projectId!, prod.projectName, prod.assetId);
+  return payload;
+}
+
+/* ---------------- Envio ao iHub: um por vez, sem retry ---------------- */
+// Serializa TODOS os envios (etapa da produção, op no editor de cues e
+// envio headless por projeto): nunca dois imports em voo, nunca retry
+// automático — duplicata volta como estado, erro como estado sanitizado.
+let ihubSendChain: Promise<unknown> = Promise.resolve();
+function enqueueIhubSend<T>(fn: () => Promise<T>): Promise<T> {
+  const run = ihubSendChain.then(fn, fn);
+  ihubSendChain = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+/**
+ * Envio HEADLESS de qualquer projeto existente (concluído ou não, aberto
+ * ou fechado) — op send_to_ihub no contexto projects. Roda aqui, no
+ * serviço de fundo: zero navegação, zero abertura de tela, zero foco,
+ * zero diálogo. A op só é aplicada pelo App (contexto projects), então
+ * não há aplicação dupla mesmo com o editor do projeto aberto (o
+ * registro de presença segue decidindo quem aplica ops de cues: editor
+ * ou serviço); nesse caso o pacote lê as cues persistidas, que o
+ * editor salva a cada edição.
+ * Didática omitida = guardada por projeto+mídia (set_didactics), se
+ * houver; didática informada fica guardada para reenvios futuros.
+ * Resultado sempre no estado publicado (ihub), nunca exceção para a tela.
+ */
+export function sendProjectToIhubHeadless(input: {
+  projectId: string; projectName: string | null;
+  assetId?: string | null; defaultAssetId?: string | null;
+  didactics?: IhubDidactics | null;
+}): Promise<IhubSendState> {
+  const origin = { projectId: input.projectId, projectName: input.projectName };
+  return enqueueIhubSend(async () => {
+    try {
+      const { payload, asset, cuesCount } = await buildPackageFor(
+        input.projectId, input.projectName,
+        input.assetId ?? input.defaultAssetId, !!input.assetId);
+      if (!cuesCount)
+        throw new Error("Projeto sem cues: transcreva (e traduza) antes de enviar ao iHub.");
+      const didactics = input.didactics
+        ?? loadStoredDidactics(input.projectId, asset.id);
+      if (input.didactics) saveStoredDidactics(input.projectId, asset.id, input.didactics);
+      return await runTrackedTask("export", "Enviar lição ao iHub (segundo plano)",
+        () => sendPackageToIhub(payload, didactics, origin));
+    } catch (e) {
+      // sendPackageToIhub já gravou o estado de erro; erros anteriores ao
+      // envio (sem mídia/cues) gravam aqui. Mensagem sanitizada, sem token.
+      const current = loadIhubSend();
+      if (current.status === "error" && current.projectId === input.projectId) return current;
+      return saveIhubSend({
+        status: "error", lessonId: null, adminUrl: null, title: input.projectName,
+        message: null, error: String(e), didactics: null, updatedAt: null, ...origin,
+      });
+    }
+  });
 }
 
 /* ---------------- Watcher de cues headless (ops de resposta) ---------------- */
@@ -485,7 +565,9 @@ async function onCuesOps(payload: { context: string; contextId: string | null; c
         const didactics = (action.didactics as IhubDidactics | null)
           ?? loadProduction()?.didactics
           ?? loadStoredDidactics(prod.projectId, prod.assetId);
-        const sendResult = await sendPackageToIhub(await buildPackage(prod), didactics);
+        const sendResult = await enqueueIhubSend(async () =>
+          sendPackageToIhub(await buildPackage(prod), didactics,
+            { projectId: prod.projectId, projectName: prod.projectName }));
         updateProduction({ ihub: sendResult });
         if (sendResult.status === "error") errors.push(sendResult.error ?? "Falha no envio ao iHub.");
       } else if (action.type === "export_package") {

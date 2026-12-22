@@ -84,8 +84,10 @@ export function subscribeIhubSend(fn: (s: IhubSendState) => void): () => void {
 export async function sendPackageToIhub(
   packagePayload: unknown,
   didactics: IhubDidactics | null,
+  meta?: { projectId?: string | null; projectName?: string | null },
 ): Promise<IhubSendState> {
-  saveIhubSend({ ...IHUB_IDLE, status: "sending", message: "Enviando lição (rascunho) para o iHub…" });
+  const origin = { projectId: meta?.projectId ?? null, projectName: meta?.projectName ?? null };
+  saveIhubSend({ ...IHUB_IDLE, ...origin, status: "sending", message: "Enviando lição (rascunho) para o iHub…" });
   try {
     const result = await invoke<IhubSendResult>("ihub_send_lesson", {
       package: packagePayload,
@@ -93,6 +95,7 @@ export async function sendPackageToIhub(
     });
     if (result.status === "duplicate") {
       return saveIhubSend({
+        ...origin,
         status: "duplicate",
         lessonId: result.lessonId,
         adminUrl: result.adminUrl,
@@ -108,6 +111,7 @@ export async function sendPackageToIhub(
       // A lição nasceu draft, mas a didática falhou: estado de erro com o
       // link preservado, para não reenviar o import (viraria duplicata).
       return saveIhubSend({
+        ...origin,
         status: "error",
         lessonId: result.lessonId,
         adminUrl: result.adminUrl,
@@ -119,6 +123,7 @@ export async function sendPackageToIhub(
       });
     }
     return saveIhubSend({
+      ...origin,
       status: "created",
       lessonId: result.lessonId,
       adminUrl: result.adminUrl,
@@ -131,7 +136,7 @@ export async function sendPackageToIhub(
     });
   } catch (e) {
     const message = String(e);
-    saveIhubSend({ ...IHUB_IDLE, status: "error", error: message, message: null });
+    saveIhubSend({ ...IHUB_IDLE, ...origin, status: "error", error: message, message: null });
     throw new Error(message);
   }
 }

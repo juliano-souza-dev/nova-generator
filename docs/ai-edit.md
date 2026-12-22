@@ -996,8 +996,9 @@ aplica as ops sem editor aberto:
   fecha com `complete_agent_request`. Fechar sem `set_didactics` **não**
   conclui o pedido — volta erro e o agente corrige sem perder o ponto. A
   didática fica guardada na produção e por projeto+mídia: a etapa
-  `send_ihub` seguinte a usa automaticamente, e um `send_to_ihub` manual
-  posterior no mesmo projeto também (sem repetir o payload). Se o payload
+  `send_ihub` seguinte a usa automaticamente, e um `send_to_ihub`
+  posterior no mesmo projeto também — inclusive o envio headless pelo
+  contexto `projects`, sem repetir o payload. Se o payload
   `didactics` já vier na op de produção, a etapa é dispensada.
 
 Enquanto espera: `production.status: "waiting_agent"` com `stage`
@@ -1097,6 +1098,51 @@ itens/caracteres/payload); campos extras são tolerados.
   rede/HTTP vira erro sanitizado (sem headers/corpo bruto/token) e a
   decisão de tentar de novo é humana/do agente, via nova op.
 
+### Op `send_to_ihub` no contexto `projects` (envio headless de qualquer projeto)
+
+Projeto já existente — concluído ou não, aberto ou fechado, com ou sem
+produção ativa — também envia **sem abrir tela nenhuma**: a op vai no
+arquivo do contexto `projects` e quem executa é o serviço de fundo
+(mesmo pacote, mesma didática, mesmo token do cofre). Zero navegação,
+zero abertura de projeto/editor, zero foco roubado, zero diálogo.
+
+```json
+{ "version": "1.0", "context": "projects", "ops": [
+  { "op": "send_to_ihub",
+    "projectId": "4cd2caf260f64269b6ab27ae12b2669b",
+    "didactics": {
+      "moments": [
+        { "cueOrder": 1, "expression": "while", "meaningPt": "enquanto",
+          "explanation": "Liga duas ações ao mesmo tempo.",
+          "examples": [
+            { "en": "Wait while I cook.", "pt": "Espera enquanto eu cozinho." }
+          ] }
+      ],
+      "dictation": { "cueOrders": [1, 2] }
+    } }
+] }
+```
+
+- `projectId` (ou `id`, ou `name`/`projectName`) precisa ser de um
+  projeto existente da lista publicada no estado `projects`; projeto
+  inexistente ou de vídeo (`ttk_media`) volta erro na op, sem enviar.
+- `assetId` opcional escolhe a mídia (estrito: inexistente = erro);
+  sem ele, usa a mídia do projeto (`mediaAssetId` do estado) ou o
+  primeiro vídeo. Projeto sem mídia ou sem cues vira estado `error`
+  com mensagem clara, sem import.
+- `didactics` opcional: omitida, usa a didática guardada por
+  projeto+mídia (op `set_didactics` anterior), se houver; informada,
+  é validada igual (segredo em qualquer nível rejeita) e fica guardada
+  para reenvios futuros sem repetir o payload.
+- Duplicata (409) vira `ihub.status: "duplicate"` com
+  `lessonId`/`adminUrl` da lição existente e **sem** enviar didática;
+  erro de rede/auth vira `error` sanitizado (sem token). Sem retry
+  automático do import. Todos os envios (etapa da produção, op no
+  editor, headless) são serializados: um por vez.
+- Com o editor daquele projeto aberto não há aplicação dupla: a op só
+  é aplicada pelo contexto `projects`, e o pacote lê as cues
+  persistidas (o editor salva a cada edição). A tela do Juliano não muda.
+
 ### Etapa `send_ihub` na produção
 
 `create_production`/`import_from_url` aceita o step opcional
@@ -1119,10 +1165,14 @@ quando a produção tem a etapa):
   "lessonId": 123, "adminUrl": "https://ihubenglish.com/admin/...",
   "title": "...", "message": "...", "error": null,
   "didactics": { "moments": 5, "dictation": 8 },
+  "projectId": "...", "projectName": "...",
   "updatedAt": "2026-12-21T..." }
 ```
 
-`didactics` traz as contagens devolvidas pelo servidor. Nunca há token
+`didactics` traz as contagens devolvidas pelo servidor. `projectId`/
+`projectName` identificam o projeto de origem do envio. No contexto
+`projects`, o `ihub` publicado é o envio **mais recente** (etapa da
+produção ou envio headless por projeto, pelo `updatedAt`). Nunca há token
 nesse estado. Ping de referência: `GET /api/v1/integrations/nova/ping`
 → `{ok, user:{name,email}, scopes:[...]}` (401 token inválido, 403 sem
 escopo) — usado só pelo botão Testar conexão.

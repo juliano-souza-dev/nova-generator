@@ -36,11 +36,15 @@ export type IhubSendState = {
   error: string | null;
   didactics: Record<string, unknown> | null;
   updatedAt: string | null;
+  /** Projeto de origem do envio (envio headless por projeto), quando conhecido. */
+  projectId?: string | null;
+  projectName?: string | null;
 };
 
 export const IHUB_IDLE: IhubSendState = {
   status: "idle", lessonId: null, adminUrl: null, title: null,
   message: null, error: null, didactics: null, updatedAt: null,
+  projectId: null, projectName: null,
 };
 
 export const IHUB_DEFAULT_BASE_URL = "https://ihubenglish.com";
