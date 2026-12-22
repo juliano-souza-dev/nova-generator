@@ -13,6 +13,8 @@ import { ensureTiktokProject, loadTiktokProjectState, loadTiktokRegistry, subscr
 import { buildTiktokMomentProject, loadTiktokMomentProjectState, subscribeTiktokMomentProject, type TiktokMomentProjectState } from "./features/ai-edit/tiktok-moment-project";
 import { loadAgentRequests, pendingFromList, subscribeAgentRequests, type AgentRequest } from "./features/ai-edit/agent-requests";
 import { loadIhubSend, subscribeIhubSend } from "./features/ihub/ihub";
+import LocalAiPanel from "./features/local-ai/LocalAiPanel";
+import { cancelLocalAiTask, enqueueLocalAiTask, fetchLocalAiStatus, loadLocalAiTasks, runQueue, subscribeLocalAiTasks, type LocalAiStatus, type LocalAiTask } from "./features/local-ai/local-ai";
 import type { IhubSendState } from "./features/ihub/didactics";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -79,6 +81,18 @@ function AppContent() {
   useEffect(() => { if (tiktok.status === "created") void refreshProjects(); }, [tiktok.status, tiktok.ttkProjectId]);
   const [tiktokMoment, setTiktokMoment] = useState<TiktokMomentProjectState>(() => loadTiktokMomentProjectState());
   useEffect(() => subscribeTiktokMomentProject(setTiktokMoment), []);
+  // IA local interna: status + fila de rascunhos publicados pro Jokeborg
+  // ordenar/revisar pelo Modo IA (state.localAi).
+  const [localAiStatus, setLocalAiStatus] = useState<LocalAiStatus | null>(null);
+  const [localAiTasks, setLocalAiTasks] = useState<LocalAiTask[]>(() => loadLocalAiTasks());
+  useEffect(() => subscribeLocalAiTasks(setLocalAiTasks), []);
+  useEffect(() => {
+    const refresh = () => { void fetchLocalAiStatus().then(setLocalAiStatus); };
+    refresh();
+    const timer = window.setInterval(refresh, 4000);
+    void runQueue(); // retoma fila de rascunhos de sessão anterior
+    return () => window.clearInterval(timer);
+  }, []);
 
   async function refreshProjects() {
     try {
@@ -156,6 +170,7 @@ function AppContent() {
         .filter((x): x is IhubSendState => !!x)
         .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0] ?? ihubSend,
       agentRequests: pendingRequests,
+      localAi: { status: localAiStatus, tasks: localAiTasks },
       // Projeto TikTok dos Learning Moments (pós-iHub ou op manual):
       // cortes com clipId/captionId/tempos para o agente montar a
       // narração DEPOIS do roteiro aprovado pelo Juliano.
@@ -263,6 +278,22 @@ function AppContent() {
               const project = items.find(p => p.id === result.ttkProjectId);
               if (project) openProject(project);
             }
+          } else if (action.type === "local_ai_status") {
+            setLocalAiStatus(await fetchLocalAiStatus());
+          } else if (action.type === "local_ai_download") {
+            await invoke("local_ai_download"); setLocalAiStatus(await fetchLocalAiStatus());
+          } else if (action.type === "local_ai_cancel_download") {
+            await invoke("local_ai_cancel_download");
+          } else if (action.type === "local_ai_load") {
+            await invoke("local_ai_load"); setLocalAiStatus(await fetchLocalAiStatus());
+          } else if (action.type === "local_ai_unload") {
+            await invoke("local_ai_unload"); setLocalAiStatus(await fetchLocalAiStatus());
+          } else if (action.type === "local_ai_delete") {
+            await invoke("local_ai_delete"); setLocalAiStatus(await fetchLocalAiStatus());
+          } else if (action.type === "local_ai_task") {
+            enqueueLocalAiTask(action as never);
+          } else if (action.type === "local_ai_cancel_task") {
+            if (!cancelLocalAiTask(String(action.taskId))) errors.push("tarefa da IA local não encontrada ou já encerrada.");
           } else if (action.type === "delete_project") {
             await invoke("delete_project", { id: action.id }); await refreshProjects();
           }
@@ -328,6 +359,7 @@ function AppContent() {
       </section>
 
       {error && <div className="error-banner"><span>{error}</span><button onClick={() => setError("")}><X size={15}/></button></div>}
+      <LocalAiPanel />
       <AiEditPanel agentRequests={pendingRequests} title="Projetos" hint="A IA cria, renomeia, conclui e abre projetos em JSON. Excluir exige confirm:true na op." ai={projectsAi}/>
 
       {sorted.length > 0 && <section className="featured-section">

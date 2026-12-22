@@ -1338,3 +1338,35 @@ agente depois do roteiro aprovado — nada de voz automática aqui).
   estado `error` com motivo e o projeto vazio é removido, sem órfão.
 - Exportar MP4 continua sendo ação do editor (botão Exportar); este
   fluxo entrega o projeto editável aberto para validação/ajuste.
+
+## IA local interna — Jokeborg ordena, ela rascunha (22/12/2026)
+
+Pedido do Juliano: uma "mini IA" dentro do Nova, rodando local, e no Modo
+IA quem ordena a IA interna é o Jokeborg. Modelo **Qwen3 4B Q4_K_M**
+(Apache-2.0, ~2,5 GB) via **llama.cpp** (`llama-server` só em 127.0.0.1,
+runtime ~25 MB baixado sob demanda). Arquitetura: sistema faz o
+determinístico, IA local rascunha offline, Jokeborg revisa/aplica, Juliano
+aprova roteiro antes de voz e publica. **Nada baixa sem ação explícita**:
+clique no painel "IA local do Nova" (home, custo avisado antes) ou op
+`local_ai_download` com `confirmDownload:true`. Download com progresso,
+cancelável (retoma do parcial), checksum SHA-256 conferido (modelo fixo;
+runtime pelo digest publicado na API do GitHub). Sem modelo, tudo segue
+como hoje (Jokeborg direto) — fallback honesto, nada publica sozinho.
+
+Ops (contexto `projects`): `local_ai_status`, `local_ai_download`
+(confirmDownload:true), `local_ai_cancel_download`, `local_ai_load`,
+`local_ai_unload`, `local_ai_delete` (confirm:true),
+`local_ai_task` (kind `translate_draft`|`moment_candidates` com
+`cues:[{id,text,translation?}]`, ou `script_draft`|`free` com `text`;
+`projectId`/`instructions` opcionais), `local_ai_cancel_task` (taskId).
+Estado publicado em `localAi: {status, tasks}` — cada tarefa com status
+(queued|running|done|failed|cancelled) e `result` marcado
+`{draft:true, source:"local-ai", ...}` para o Jokeborg revisar antes de
+aplicar (traduções por id, candidatos a moment, roteiros). Fila sequencial
+visível no painel, ligável/desligável; carregar o modelo usa ~4 GB de RAM
+(descarregar libera). Exemplo: `docs/examples/ai-edit-local-ai.json`.
+
+Limites honestos: modelo 4B em CPU gera ~12–15 tok/s (minutos por lição,
+não segundos); rascunho de tradução aproveitável na maioria das cues, mas
+erra idiom/contexto; connected speech e exemplos criativos continuam
+fracos sozinhos — revisão do Jokeborg é obrigatória, não opcional.

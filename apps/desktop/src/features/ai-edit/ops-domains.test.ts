@@ -464,3 +464,22 @@ const nav = applyProjectOps({ projects: [{ id: "p1", name: "Megamind", status: "
 assert.equal(nav.applied, 5); assert.equal(nav.errors.length, 2);
 assert.deepEqual(nav.actions.map(a => a.type),
   ["open_editor_project", "navigate", "focus_production", "close_editor", "resume_production"]);
+
+// IA local interna ordenada pelo Jokeborg (22/12/2026)
+const localAi = applyProjectOps({ projects: [] }, env("projects", [
+  { op: "local_ai_status" },
+  { op: "local_ai_download" }, // sem confirmDownload: recusada (custo)
+  { op: "local_ai_download", confirmDownload: true },
+  { op: "local_ai_load" },
+  { op: "local_ai_task", kind: "translate_draft", cues: [{ id: "c1", text: "Hello there." }] },
+  { op: "local_ai_task", kind: "moment_candidates" }, // sem cues: recusada
+  { op: "local_ai_task", kind: "script_draft", text: "expressão: get cold feet" },
+  { op: "local_ai_cancel_task", taskId: "local-ai-1" },
+  { op: "local_ai_delete" }, // sem confirm: recusada
+  { op: "local_ai_unload" },
+]));
+assert.equal(localAi.applied, 7); assert.equal(localAi.errors.length, 3);
+assert.deepEqual(localAi.actions.map(a => a.type),
+  ["local_ai_status", "local_ai_download", "local_ai_load", "local_ai_task",
+   "local_ai_task", "local_ai_cancel_task", "local_ai_unload"]);
+console.log("local-ai ops: testes passaram");

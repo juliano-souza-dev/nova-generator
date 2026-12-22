@@ -1,0 +1,14 @@
+{
+  "version": "1.0",
+  "context": "projects",
+  "ops": [
+    { "op": "local_ai_status" },
+    { "op": "local_ai_task", "kind": "translate_draft", "projectId": "<projectId>",
+      "instructions": "pt-BR falado, contexto de comédia",
+      "cues": [{ "id": "cue-1", "text": "I got cold feet." }] },
+    { "op": "local_ai_task", "kind": "moment_candidates", "projectId": "<projectId>",
+      "cues": [{ "id": "cue-1", "text": "I got cold feet.", "translation": "Eu amarelei." }] },
+    { "op": "local_ai_task", "kind": "script_draft",
+      "text": "expressão: get cold feet (amarelar, desistir por medo)" }
+  ]
+}
