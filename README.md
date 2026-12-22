@@ -36,3 +36,12 @@ Nenhum módulo deve depender de um runtime externo ou de arquivos de configuraç
 Consulte `ARCHITECTURE.md` para os princípios de modularização, direção das dependências e contratos internos.
 
 O documento `docs/WORD-BY-WORD-SYNC.md` descreve o alinhamento incremental por blocos.
+
+## App instalado e atualização automática
+
+No Windows, instale uma vez o `-setup.exe` da
+[release mais recente](https://github.com/juliano-souza-dev/nova-generator/releases/latest).
+Depois disso, o Nova verifica atualizações ao abrir, baixa a versão nova
+assinada e se atualiza sozinho, sem `git pull` nem build manual.
+Fluxo completo, lançamento de versão e chave de assinatura em
+`docs/UPDATES.md`.

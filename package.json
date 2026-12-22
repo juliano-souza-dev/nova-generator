@@ -1,7 +1,7 @@
 {
   "name": "nova-generator-workspace",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "workspaces": [
     "apps/desktop"
   ],
@@ -11,6 +11,9 @@
     "build": "npm run tauri --workspace @nova-generator/desktop -- build",
     "dev": "node scripts/start-dev.mjs",
     "build-web": "npm run build --workspace @nova-generator/desktop",
-    "tauri": "npm run tauri --workspace @nova-generator/desktop"
+    "tauri": "npm run tauri --workspace @nova-generator/desktop",
+    "icons": "npm run icons --workspace @nova-generator/desktop",
+    "version:set": "node scripts/set-version.mjs",
+    "version:check": "node scripts/set-version.mjs --check"
   }
 }
