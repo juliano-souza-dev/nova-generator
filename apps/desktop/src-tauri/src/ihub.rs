@@ -679,6 +679,35 @@ pub async fn ihub_send_lesson(
     .map_err(|_| "Falha interna enviando a lição ao iHub.".to_string())?
 }
 
+/// Troca só o formato (ML guided on/off) de uma lesson draft existente,
+/// sem reimportar (op set_ml_guided do modo IA, 22/12/2026).
+#[tauri::command]
+pub async fn ihub_set_lesson_format(
+    app: tauri::AppHandle,
+    lesson_id: String,
+    guided: bool,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if lesson_id.is_empty()
+            || !lesson_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err("lessonId inválido.".into());
+        }
+        let base_url = load_base_url(&app);
+        let token = load_token()?.ok_or(NOT_CONNECTED)?;
+        let payload = json!({ "guided_explore_enabled": guided });
+        let path = format!("/api/v1/integrations/nova/lessons/{lesson_id}/didactics");
+        let (status, body) = request(&base_url, &token, reqwest::Method::POST, &path, Some(&payload))?;
+        if status == 200 || status == 201 {
+            Ok(json!({ "lessonId": lesson_id, "guidedExploreEnabled": guided }))
+        } else {
+            Err(http_error(status, &body, &token))
+        }
+    })
+    .await
+    .map_err(|_| "Falha interna trocando o formato da lição.".to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

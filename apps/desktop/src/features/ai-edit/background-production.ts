@@ -24,6 +24,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { runTrackedTask } from "../tasks/TaskCenter";
+import { claimAiOps } from "./AiEditPanel";
+import { emit } from "@tauri-apps/api/event";
 import { applyCueOps, type AiCue } from "./ops-domains";
 import {
   dequeueProduction, enqueueProduction, isAgentStep, isProductionActive,
@@ -168,7 +170,6 @@ async function evaluate() {
       return;
     }
     if (prod.status === "paused") {
-      if (prod.projectId && prod.assetId && isEditorPresent(prod.projectId, prod.assetId)) return;
       updateProduction({ status: "running", error: null, message: "Retomando produção em segundo plano…" });
       await runFromCurrentStage(loadProduction()!);
       return;
@@ -262,14 +263,8 @@ async function runSteps(prodIn: AiProduction, steps: ProductionStep[]) {
     for (const step of steps) {
       const prod = loadProduction() ?? prodIn;
       if (!prod.projectId || !prod.assetId) throw new Error("Produção sem projeto/mídia.");
-      // Conflito com a tela dele: etapas que mutam cues pausam (sem tomar
-      // a tela); pedidos ao agente podem esperar com o editor aberto.
-      if ((step === "transcribe" || step === "align")
-        && isEditorPresent(prod.projectId, prod.assetId)) {
-        updateProduction({ stage: step, status: "paused", percent: null, error: null,
-          message: "Pausado: o editor deste projeto está aberto. Feche o editor para a produção retomar em segundo plano." });
-        return;
-      }
+      // Editor aberto não pausa nada (22/12/2026): o serviço aplica no
+      // estado persistido e avisa a tela pra recarregar.
       if (isAgentStep(step)) {
         const asked = await requestAgentStage(prod, step as AgentRequestKind);
         if (asked === "skip") continue; // didática já autorada
@@ -551,7 +546,6 @@ export function sendProjectToIhubHeadless(input: {
 /* ---------------- Watcher de cues headless (ops de resposta) ---------------- */
 async function ensureCuesWatcher(prod: AiProduction) {
   if (!prod.projectId || !prod.assetId) return;
-  if (isEditorPresent(prod.projectId, prod.assetId)) return; // editor aplica
   const contextId = `${prod.projectId}-${prod.assetId}`;
   if (watcherKey !== contextId) {
     watcherKey = contextId;
@@ -598,7 +592,7 @@ async function onCuesOps(payload: { context: string; contextId: string | null; c
   const prod = loadProduction();
   if (!prod?.projectId || !prod.assetId || payload.context !== "cues") return;
   if (payload.contextId !== `${prod.projectId}-${prod.assetId}`) return;
-  if (isEditorPresent(prod.projectId, prod.assetId)) return; // editor aplica
+  if (!claimAiOps("cues", payload.contextId, payload.content)) return;
   const [cues, translations] = await Promise.all([loadCues(prod), loadTranslations(prod)]);
   const result = applyCueOps({ cues, translations }, payload.content);
   const errors = [...result.errors];
@@ -665,6 +659,7 @@ async function onCuesOps(payload: { context: string; contextId: string | null; c
     } catch (e) { errors.push(String(e)); }
   }
   lastOpsErrors = errors;
+  void emit("ai-edit:cues-applied", { projectId: prod.projectId, assetId: prod.assetId }).catch(() => undefined);
   // Tradução completa sem fechamento explícito também fecha o pedido.
   const freshTranslations = result.state.translations;
   const ready = pendingAgentRequests(prod.projectId, prod.assetId)
@@ -677,4 +672,14 @@ async function onCuesOps(payload: { context: string; contextId: string | null; c
       translationsCount: freshTranslations.length });
   if (current) await publishCuesState(current, true);
   scheduleEvaluate();
+}
+
+/** Op resume_production: retoma produção pausada/falha sem clique. */
+export function resumeProduction(): boolean {
+  const prod = loadProduction();
+  if (!prod || prod.status === "completed") return false;
+  if (prod.status === "paused" || prod.status === "failed")
+    updateProduction({ status: "running", error: null, message: "Retomando produção pelo modo IA…" });
+  scheduleEvaluate();
+  return true;
 }

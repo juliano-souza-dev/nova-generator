@@ -128,6 +128,20 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
   // registra presença para o serviço não aplicar ops em duplicidade e
   // pausar etapas que mutam cues enquanto esta tela estiver aberta.
   useEffect(() => registerEditorPresence(projectId, asset.id), [projectId, asset.id]);
+  useEffect(() => { // serviço de fundo aplicou ops: recarrega cues/traduções
+    let stop: (() => void) | undefined; let disposed = false;
+    listen<{ projectId: string; assetId: string }>("ai-edit:cues-applied", e => {
+      if (e.payload.projectId !== projectId || e.payload.assetId !== asset.id) return;
+      void Promise.all([
+        invoke<Cue[]>("load_project_subtitles", { projectId, assetId: asset.id }),
+        invoke<TranslationCue[]>("load_project_translations", { projectId, assetId: asset.id }).catch(() => [] as TranslationCue[]),
+      ]).then(([stored, storedTranslations]) => {
+        setCues(stored); setTranslations(storedTranslations);
+        setDirty(false); setTranslationDirty(false); setSaved(stored.length > 0);
+      }).catch(() => undefined);
+    }).then(fn => { if (disposed) fn(); else stop = fn; }).catch(() => undefined);
+    return () => { disposed = true; stop?.(); };
+  }, [projectId, asset.id]);
   // Pedidos de tradução ao agente (persistidos; sobrevivem à troca de tela).
   const [agentRequests, setAgentRequests] = useState<AgentRequest[]>(() => loadAgentRequests());
   useEffect(() => subscribeAgentRequests(setAgentRequests), []);
@@ -1039,6 +1053,11 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
   // Modo "Editar como IA" (contexto cues, por projeto+mídia): autosave pelos
   // mesmos comandos do botão Salvar; playhead não se move (seek só se pedido).
   const cueAi = useAiEdit({
+    // Produção ativa neste projeto+mídia: quem aplica ops é o serviço de
+    // fundo (aplicador único); esta tela só recarrega ao ser avisada.
+    delegateOps: () => { const prod = loadProduction();
+      return !!prod && prod.projectId === projectId && prod.assetId === asset.id
+        && ["running", "waiting_agent", "paused"].includes(prod.status); },
     context: "cues",
     contextId: `${projectId}-${asset.id}`,
     state: { version: "1.0", context: "cues", projectId, assetId: asset.id, assetName: asset.name,

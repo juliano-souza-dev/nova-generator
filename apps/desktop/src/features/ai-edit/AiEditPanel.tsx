@@ -29,6 +29,24 @@ export function aiEditPersist(context: string, on: boolean) {
 
 export type AiWatcherState = "off" | "starting" | "watching" | "error";
 
+/**
+ * Dedupe de ops (correção 22/12/2026): ops escritas ANTES da tela abrir
+ * não podem virar "baseline" e sumir — o watcher emite o conteúdo atual
+ * ao ligar e quem aplica reivindica o hash uma única vez (persistido).
+ * Retorna false se este conteúdo já foi aplicado neste contexto.
+ */
+export function claimAiOps(context: string, contextId: string | null, content: string): boolean {
+  let hash = 5381;
+  for (let i = 0; i < content.length; i++) hash = ((hash << 5) + hash + content.charCodeAt(i)) >>> 0;
+  const key = `nova-ai-edit-applied:${context}|${contextId ?? ""}`;
+  const value = `${hash}:${content.length}`;
+  try {
+    if (localStorage.getItem(key) === value) return false;
+    localStorage.setItem(key, value);
+  } catch { /* sem storage: aplica (comportamento antigo) */ }
+  return true;
+}
+
 // Evita a corrida desligar→ligar (ou troca de contextId): o watch_stop do
 // efeito antigo é adiado e cancelado se um watch_start do mesmo contexto
 // acontecer logo em seguida — senão o stop tardio mataria o watcher novo e
@@ -53,6 +71,8 @@ export function useAiEdit(opts: {
   state: unknown;
   /** Aplica o conteúdo do ai-edit.json; devolve status para o painel. */
   onOps: (content: string) => { applied: number; errors: string[] } | Promise<{ applied: number; errors: string[] }>;
+  /** Outro aplicador (serviço de fundo) cuida destas ops: não reivindica. */
+  delegateOps?: () => boolean;
 }) {
   const [on, setOnState] = useState(() => aiEditDefaultOn(opts.context));
   const [watcher, setWatcher] = useState<AiWatcherState>(() => aiEditDefaultOn(opts.context) ? "starting" : "off");
@@ -69,6 +89,8 @@ export function useAiEdit(opts: {
   };
   const onOpsRef = useRef(opts.onOps);
   onOpsRef.current = opts.onOps;
+  const delegateRef = useRef(opts.delegateOps);
+  delegateRef.current = opts.delegateOps;
   const { context, contextId } = opts;
 
   useEffect(() => {
@@ -88,6 +110,8 @@ export function useAiEdit(opts: {
           "ai-edit:ops", async event => {
             const payload = event.payload;
             if (payload.context !== context || (payload.contextId ?? null) !== (contextId ?? null)) return;
+            if (delegateRef.current?.()) return; // serviço de fundo aplica e recarrega a tela
+            if (!claimAiOps(context, contextId ?? null, payload.content)) return;
             try {
               const applied = await onOpsRef.current(payload.content);
               const parts = [`${applied.applied} operação(ões) aplicada(s).`];

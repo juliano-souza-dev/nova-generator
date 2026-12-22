@@ -847,6 +847,19 @@ Exemplo: [`examples/ai-edit-cues.json`](examples/ai-edit-cues.json).
 Ops: `create_project` (name/projectType ttk_media|original/open),
 `rename_project` (id ou name + newName), `set_project_status`,
 `open_project`, `delete_project` (exige `confirm:true`).
+**Controle 100% interno (22/12/2026)** — sem clique manual/foreground:
+`navigate` (view home|settings|audio|project|production; project exige
+id/name), `open_editor` (projectId ou name + assetId opcional: abre o
+projeto E o editor de cues), `close_editor`, `focus_production` (abre
+projeto+editor da produção ativa), `resume_production` (retoma produção
+pausada/falha), `set_ml_guided` (lessonId + enabled: troca o formato
+de lesson draft existente sem reimportar; na didática nova, incluir
+`guided_explore_enabled: true` no set_didactics). Ops de cues da produção são aplicadas pelo serviço de
+fundo no estado persistido mesmo com o editor aberto (aplicador único;
+a tela recarrega ao ser avisada) — editor aberto nunca pausa a produção.
+Ops escritas antes da tela abrir não se perdem: o watcher emite o
+conteúdo atual ao ligar e cada conteúdo é aplicado uma única vez
+(dedupe por hash persistido).
 Exemplo: [`examples/ai-edit-projects.json`](examples/ai-edit-projects.json).
 
 ### `media` — Mídia única do projeto (por projeto)
@@ -876,7 +889,7 @@ Windows é do usuário, como no ttk.
 
 O modo IA **inicia ligado** em todas as telas (ttk, voice, cues, projects,
 media, settings): abrir a tela/projeto ativa o watcher e publica o estado,
-sem clique. Baseline continua valendo (arquivo antigo não reaplica).
+sem clique. Ops escritas antes de abrir são aplicadas ao ligar, uma única vez (dedupe por hash).
 Desligar no painel persiste a preferência por contexto neste aparelho
 (`nova-ai-edit:<contexto>`). O painel é uma **barra fina no topo da tela**
 (status do watcher real: LIGADO só com watcher de pé e publicando;

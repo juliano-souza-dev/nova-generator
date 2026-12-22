@@ -75,7 +75,10 @@ fn spawn_watcher(app: AppHandle, key: String, edit_path: PathBuf, event_payload:
         map.insert(key, WatchHandle { stop: stop.clone() });
     }
     std::thread::spawn(move || {
-        let mut last_content = read_capped(&edit_path);
+        // Ops escritas antes da tela abrir NÃO são baseline perdido
+        // (22/12/2026): emite o conteúdo atual ao ligar; o frontend
+        // reivindica cada conteúdo uma única vez (claimAiOps).
+        let mut last_content: Option<String> = None;
         while !stop.load(Ordering::SeqCst) {
             std::thread::sleep(POLL_INTERVAL);
             if stop.load(Ordering::SeqCst) { break; }

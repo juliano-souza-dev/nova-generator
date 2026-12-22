@@ -302,7 +302,7 @@ pub fn run() {
         .setup(|app| { ttk::setup(app)?; Ok(()) })
         .invoke_handler(tauri::generate_handler![
             list_projects, create_project, duplicate_project, delete_project, update_project_status, rename_project, set_project_media, save_external_translation_package, save_generated_json,
-            ihub::ihub_connection_status, ihub::ihub_save_connection, ihub::ihub_test_connection, ihub::ihub_disconnect, ihub::ihub_send_lesson,
+            ihub::ihub_connection_status, ihub::ihub_save_connection, ihub::ihub_test_connection, ihub::ihub_disconnect, ihub::ihub_send_lesson, ihub::ihub_set_lesson_format,
             voice_system::list_voice_engines, voice_system::list_voice_effects,
             media::nova_inspect_youtube, media::nova_prepare_youtube_cache, media::nova_authorize_youtube_preview, media::list_project_media,
             media::nova_import_media_files, media::nova_trim_youtube_cache,

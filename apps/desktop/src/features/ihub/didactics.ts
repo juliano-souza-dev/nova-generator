@@ -27,6 +27,8 @@ export type IhubMoment = {
   [key: string]: unknown;
 };
 export type IhubDidactics = {
+  /** ML guided (Explorer guiado) ligado nesta lesson. */
+  guided_explore_enabled?: boolean;
   moments: IhubMoment[];
   dictation?: { cueOrders: number[]; [key: string]: unknown };
   review?: Record<string, unknown>;

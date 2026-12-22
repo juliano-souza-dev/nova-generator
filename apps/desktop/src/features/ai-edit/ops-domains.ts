@@ -371,6 +371,38 @@ export function applyProjectOps(initial: ProjectAiState, content: string): AiOpR
         const p = find(); if (!p) return "projeto não encontrado.";
         actions.push({ type: "open_project", id: p.id }); return null;
       }
+      // Navegação 100% interna (Juliano, 22/12/2026): o agente abre
+      // telas/editor sem clique manual nem foreground.
+      case "navigate": {
+        const view = str(op.view);
+        if (!["home", "settings", "audio", "project", "production"].includes(view ?? ""))
+          return "view: home | settings | audio | project | production.";
+        const p = view === "project" ? find() : undefined;
+        if (view === "project" && !p) return "projeto não encontrado (id ou name).";
+        actions.push({ type: "navigate", view, id: p?.id ?? null }); return null;
+      }
+      case "open_editor": { // abre projeto + editor de cues direto daqui
+        const wantedId = str(op.projectId) ?? str(op.id);
+        const wantedName = str(op.projectName) ?? str(op.name);
+        const p = s.projects.find(x => (wantedId && x.id === wantedId)
+          || (wantedName && x.name.toLowerCase() === wantedName.toLowerCase()));
+        if (!p) return "projeto não encontrado: informe projectId (ou name).";
+        if (p.project_type === "ttk_media") return "projeto ttk_media abre com open_project (editor de vídeo).";
+        actions.push({ type: "open_editor_project", id: p.id, assetId: str(op.assetId) ?? null });
+        return null;
+      }
+      case "close_editor":
+        actions.push({ type: "close_editor" }); return null;
+      case "focus_production": // abre projeto+editor da produção ativa
+        actions.push({ type: "focus_production" }); return null;
+      case "resume_production": // retoma produção pausada/falha sem clique
+        actions.push({ type: "resume_production" }); return null;
+      case "set_ml_guided": { // formato de lesson draft existente, sem reimportar
+        const lessonId = str(op.lessonId) ?? (num(op.lessonId) !== undefined ? String(num(op.lessonId)) : undefined);
+        if (!lessonId) return "lessonId é obrigatório.";
+        if (typeof op.enabled !== "boolean") return "enabled (true|false) é obrigatório.";
+        actions.push({ type: "set_ml_guided", lessonId, enabled: op.enabled }); return null;
+      }
       case "create_production":
       case "import_from_url": { // produção ponta a ponta (Mídia e legendas)
         const fields = parseProductionFields(op);

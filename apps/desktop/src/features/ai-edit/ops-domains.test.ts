@@ -455,3 +455,12 @@ const audioStarts = mPayload.clips.filter(c => String(c.assetId).startsWith("a-"
 assert.deepEqual(audioStarts, [0, 9520, 17020]);
 
 console.log("ops-domains: todos os testes passaram");
+
+// Navegação 100% interna (22/12/2026)
+const nav = applyProjectOps({ projects: [{ id: "p1", name: "Megamind", status: "in_progress", project_type: "original" }] },
+  env("projects", [{ op: "open_editor", projectId: "p1" }, { op: "navigate", view: "settings" },
+    { op: "focus_production" }, { op: "close_editor" }, { op: "resume_production" },
+    { op: "navigate", view: "banana" }, { op: "open_editor", projectId: "sumiu" }]));
+assert.equal(nav.applied, 5); assert.equal(nav.errors.length, 2);
+assert.deepEqual(nav.actions.map(a => a.type),
+  ["open_editor_project", "navigate", "focus_production", "close_editor", "resume_production"]);

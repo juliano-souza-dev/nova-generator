@@ -23,7 +23,7 @@ type Progress = { projectId:string; status:string; percent:number; message:strin
 const time = (ms?:number|null) => ms == null ? "--:--" : String(Math.floor(ms/60000)).padStart(2,"0") + ":" + String(Math.floor(ms/1000%60)).padStart(2,"0");
 const size = (n:number) => n < 1048576 ? Math.round(n/1024) + " KB" : (n/1048576).toFixed(1) + " MB";
 
-export default function MediaWorkspace({projectId,projectName,mediaAssetId,onProjectUpdated}:{projectId:string;projectName:string;mediaAssetId?:string|null;onProjectUpdated?:()=>void}) {
+export default function MediaWorkspace({projectId,projectName,mediaAssetId,editorRequest,onProjectUpdated}:{projectId:string;projectName:string;mediaAssetId?:string|null;editorRequest?:{projectId:string;assetId:string|null;open:boolean;nonce:number}|null;onProjectUpdated?:()=>void}) {
  const [assets,setAssets]=useState<Asset[]>([]),[url,setUrl]=useState(""),[info,setInfo]=useState<Inspection|null>(null),[cache,setCache]=useState<Cache|null>(null);
  const [quality,setQuality]=useState(0),[start,setStart]=useState(0),[end,setEnd]=useState(0),[busy,setBusy]=useState(false);
  const [error,setError]=useState(""),[notice,setNotice]=useState(""),[progress,setProgress]=useState<Progress|null>(null),[exporting,setExporting]=useState(false);
@@ -49,6 +49,14 @@ export default function MediaWorkspace({projectId,projectName,mediaAssetId,onPro
  // Mídia única do projeto (sem "arquivos vinculados"): a associada direto;
  // excedentes antigos ficam preservados como legado, fora da UI.
  const media=assets.find(a=>a.id===mediaAssetId)??assets.find(a=>a.kind==="video")??assets[0]??null;
+ // Abrir/fechar editor por comando interno do modo IA (sem clique).
+ useEffect(()=>{
+  if(!editorRequest||editorRequest.projectId!==projectId)return;
+  if(!editorRequest.open){setEditingAsset(null);return;}
+  const target=assets.find(a=>a.id===editorRequest.assetId)??media;
+  if(target&&target.kind==="video")setEditingAsset(target);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+ },[editorRequest?.nonce,assets.length,projectId]);
  const legacyCount=media?assets.filter(a=>a.id!==media.id).length:0;
  useEffect(()=>{let stop:(()=>void)|undefined;let disposed=false;listen<Progress>("media-task-progress",e=>{if(e.payload.projectId===projectId)setProgress(e.payload);}).then(fn=>{if(disposed)fn();else stop=fn;}).catch(()=>{});return()=>{disposed=true;stop?.();};},[projectId]);
  // Pacote iHub em memória (mesmo payload do export_package, sem diálogo):

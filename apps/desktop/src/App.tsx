@@ -8,7 +8,7 @@ import AudioStudio from "./features/audio/AudioStudio";
 import AiEditPanel, { useAiEdit } from "./features/ai-edit/AiEditPanel";
 import { applyProjectOps } from "./features/ai-edit/ops-domains";
 import { loadProduction, loadProductionQueue, subscribeProduction, subscribeProductionQueue, type AiProduction, type QueuedProduction } from "./features/ai-edit/production";
-import { loadLastProductionSummary, sendProjectToIhubHeadless, startBackgroundProduction, startOrQueueProduction } from "./features/ai-edit/background-production";
+import { loadLastProductionSummary, resumeProduction, sendProjectToIhubHeadless, startBackgroundProduction, startOrQueueProduction } from "./features/ai-edit/background-production";
 import { ensureTiktokProject, loadTiktokProjectState, loadTiktokRegistry, subscribeTiktokProject, type TiktokProjectState } from "./features/ai-edit/tiktok-project";
 import { buildTiktokMomentProject, loadTiktokMomentProjectState, subscribeTiktokMomentProject, type TiktokMomentProjectState } from "./features/ai-edit/tiktok-moment-project";
 import { loadAgentRequests, pendingFromList, subscribeAgentRequests, type AgentRequest } from "./features/ai-edit/agent-requests";
@@ -58,6 +58,8 @@ function AppContent() {
   // em Configurações, com polling da fila a cada 4s e 5 invokes no startup).
   // Depois de visitado, continua montado oculto para preservar estado/geração.
   const [audioVisited, setAudioVisited] = useState(false);
+  // Pedido interno (modo IA) de abrir/fechar o editor de cues sem clique.
+  const [editorRequest, setEditorRequest] = useState<{ projectId: string; assetId: string | null; open: boolean; nonce: number } | null>(null);
   const [error, setError] = useState("");
   const [production, setProduction] = useState<AiProduction | null>(() => loadProduction());
   useEffect(() => subscribeProduction(setProduction), []);
@@ -178,8 +180,48 @@ function AppContent() {
           } else if (action.type === "set_project_status") {
             await invoke("update_project_status", { id: action.id, status: action.status }); await refreshProjects();
           } else if (action.type === "open_project") {
-            const project = projects.find(p => p.id === action.id);
-            if (project) openProject(project); else errors.push("projeto sumiu da lista.");
+            const items = await invoke<Project[]>("list_projects").catch(() => projects);
+            const project = items.find(p => p.id === action.id);
+            if (project) { setProjects(items); openProject(project); } else errors.push("projeto sumiu da lista.");
+          } else if (action.type === "navigate") {
+            if (action.view === "home") { setView("home"); setActiveProject(null); }
+            else if (action.view === "settings") setView("settings");
+            else if (action.view === "audio") { setAudioVisited(true); setView("audio"); }
+            else if (action.view === "project") {
+              const items = await invoke<Project[]>("list_projects").catch(() => projects);
+              const project = items.find(p => p.id === action.id);
+              if (project) { setProjects(items); openProject(project); } else errors.push("projeto sumiu da lista.");
+            } else if (action.view === "production") {
+              const prod = loadProduction();
+              if (!prod?.projectId) errors.push("nenhuma produção ativa.");
+              else {
+                const items = await invoke<Project[]>("list_projects").catch(() => projects);
+                const project = items.find(p => p.id === prod.projectId);
+                if (project) { setProjects(items); openProject(project);
+                  setEditorRequest({ projectId: project.id, assetId: prod.assetId ?? null, open: true, nonce: Date.now() });
+                } else errors.push("projeto da produção sumiu da lista.");
+              }
+            }
+          } else if (action.type === "open_editor_project" || action.type === "focus_production") {
+            const prod = action.type === "focus_production" ? loadProduction() : null;
+            const wantedId = action.type === "focus_production" ? prod?.projectId : action.id;
+            if (!wantedId) errors.push("nenhuma produção ativa.");
+            else {
+              const items = await invoke<Project[]>("list_projects").catch(() => projects);
+              const project = items.find(p => p.id === wantedId);
+              if (project) { setProjects(items); openProject(project);
+                setEditorRequest({ projectId: project.id,
+                  assetId: (action.assetId as string | null) ?? prod?.assetId ?? null,
+                  open: true, nonce: Date.now() });
+              } else errors.push("projeto sumiu da lista.");
+            }
+          } else if (action.type === "close_editor") {
+            setEditorRequest(r => r ? { ...r, open: false, nonce: Date.now() }
+              : activeProject ? { projectId: activeProject.id, assetId: null, open: false, nonce: Date.now() } : null);
+          } else if (action.type === "resume_production") {
+            if (!resumeProduction()) errors.push("nenhuma produção para retomar.");
+          } else if (action.type === "set_ml_guided") {
+            await invoke("ihub_set_lesson_format", { lessonId: action.lessonId, guided: action.enabled });
           } else if (action.type === "create_production") {
             // Produção em segundo plano, sem abrir telas: cria o projeto e
             // roda o pipeline quieta (ou enfileira, se já houver uma ativa).
@@ -268,7 +310,7 @@ function AppContent() {
           <div><div className="eyebrow">ESPAÇO DO PROJETO</div><h1>{activeProject.name}</h1><p>Criado em {dateLabel(activeProject.created_at)} · Última alteração {timeLabel(activeProject.updated_at)}</p></div>
           <div className="project-heading-actions"><button className="complete-button" onClick={() => void toggleStatus(activeProject)}>{activeProject.status === "completed" ? <Clock3 size={16}/> : <Check size={16}/>} {activeProject.status === "completed" ? "Reabrir projeto" : "Marcar como concluído"}</button></div>
         </div>
-        <MediaWorkspace projectId={activeProject.id} projectName={activeProject.name} mediaAssetId={activeProject.media_asset_id ?? null} onProjectUpdated={() => void refreshProjects()} />
+        <MediaWorkspace projectId={activeProject.id} projectName={activeProject.name} mediaAssetId={activeProject.media_asset_id ?? null} editorRequest={editorRequest} onProjectUpdated={() => void refreshProjects()} />
       </main>
     </div>;
   }
