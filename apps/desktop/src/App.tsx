@@ -9,6 +9,7 @@ import { applyProjectOps } from "./features/ai-edit/ops-domains";
 import { loadProduction, loadProductionQueue, subscribeProduction, subscribeProductionQueue, type AiProduction, type QueuedProduction } from "./features/ai-edit/production";
 import { loadLastProductionSummary, sendProjectToIhubHeadless, startBackgroundProduction, startOrQueueProduction } from "./features/ai-edit/background-production";
 import { ensureTiktokProject, loadTiktokProjectState, loadTiktokRegistry, subscribeTiktokProject, type TiktokProjectState } from "./features/ai-edit/tiktok-project";
+import { buildTiktokMomentProject, loadTiktokMomentProjectState, subscribeTiktokMomentProject, type TiktokMomentProjectState } from "./features/ai-edit/tiktok-moment-project";
 import { loadAgentRequests, pendingFromList, subscribeAgentRequests, type AgentRequest } from "./features/ai-edit/agent-requests";
 import { loadIhubSend, subscribeIhubSend } from "./features/ihub/ihub";
 import type { IhubSendState } from "./features/ihub/didactics";
@@ -73,6 +74,8 @@ export default function App() {
   useEffect(() => subscribeTiktokProject(setTiktok), []);
   // Projeto TikTok criado em segundo plano entra na lista sem abrir tela.
   useEffect(() => { if (tiktok.status === "created") void refreshProjects(); }, [tiktok.status, tiktok.ttkProjectId]);
+  const [tiktokMoment, setTiktokMoment] = useState<TiktokMomentProjectState>(() => loadTiktokMomentProjectState());
+  useEffect(() => subscribeTiktokMomentProject(setTiktokMoment), []);
 
   async function refreshProjects() {
     try {
@@ -154,6 +157,7 @@ export default function App() {
       // cortes com clipId/captionId/tempos para o agente montar a
       // narração DEPOIS do roteiro aprovado pelo Juliano.
       tiktok,
+      tiktokMomentProject: tiktokMoment,
       tiktokProjects: loadTiktokRegistry().map(e => ({ sourceProjectId: e.sourceProjectId,
         lessonId: e.lessonId, ttkProjectId: e.ttkProjectId,
         ttkEditorProjectId: e.ttkEditorProjectId, name: e.name,
@@ -203,6 +207,19 @@ export default function App() {
             if (result.status === "error")
               errors.push(result.error ?? "Falha ao criar o projeto TikTok.");
             await refreshProjects();
+          } else if (action.type === "build_tiktok_moment_project") {
+            // Vídeo de UM moment como projeto TTK editável; ao terminar,
+            // ABRE no editor TikTok (pedido do Juliano p/ validar lá),
+            // salvo open:false na op.
+            const result = await buildTiktokMomentProject(action as never);
+            if (result.status === "error")
+              errors.push(result.error ?? "Falha ao montar o vídeo do moment.");
+            await refreshProjects();
+            if (result.status === "created" && result.opened && result.ttkProjectId) {
+              const items = await invoke<Project[]>("list_projects").catch(() => [] as Project[]);
+              const project = items.find(p => p.id === result.ttkProjectId);
+              if (project) openProject(project);
+            }
           } else if (action.type === "delete_project") {
             await invoke("delete_project", { id: action.id }); await refreshProjects();
           }

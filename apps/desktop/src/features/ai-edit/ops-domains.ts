@@ -345,7 +345,7 @@ export function applyCueOps(initial: CueAiState, content: string): AiOpResult<Cu
 
 /* ---------------- Projetos / Mídia / Configurações (ações) ---------------- */
 export type ProjectAiState = { projects: { id: string; name: string; status: string; project_type: string;
-  media_asset_id?: string | null }[] };
+  media_asset_id?: string | null; ttk_project_id?: string | null }[] };
 export function applyProjectOps(initial: ProjectAiState, content: string): AiOpResult<ProjectAiState> {
   return boxRun(initial, content, "projects", (box, op, actions) => {
     const s = box.state;
@@ -420,6 +420,50 @@ export function applyProjectOps(initial: ProjectAiState, content: string): AiOpR
           title: str(op.title) ?? null,
           padMs: padMs === undefined ? null : Math.round(padMs),
           force: op.force === true });
+        return null;
+      }
+      case "build_tiktok_moment_project": { // vídeo de UM moment como
+        // projeto TTK editável (gancho + cena com caption EN/PT +
+        // narração + fechamento), a partir do projeto TikTok dos
+        // moments. Roteiro aprovado antes (regra do Juliano); as
+        // narrações chegam como arquivos de áudio já gerados. Abre no
+        // editor ao terminar (open:false desliga) p/ ele validar lá.
+        const secret = findSecretField(op);
+        if (secret)
+          return `campo secreto "${secret}" não entra pelo modo IA.`;
+        let sourceEditorId = str(op.ttkEditorProjectId) ?? str(op.sourceTtkEditorProjectId);
+        if (!sourceEditorId) {
+          const wantedId = str(op.projectId) ?? str(op.id);
+          const wantedName = str(op.projectName) ?? str(op.name);
+          const p = s.projects.find(x => (wantedId && x.id === wantedId)
+            || (wantedName && x.name.toLowerCase() === wantedName.toLowerCase()));
+          if (!p || p.project_type !== "ttk_media" || !p.ttk_project_id)
+            return "informe ttkEditorProjectId (estado tiktok) ou projectId/name do projeto TikTok dos moments (ttk_media).";
+          sourceEditorId = p.ttk_project_id;
+        }
+        const cutIndex = num(op.cutIndex);
+        if (cutIndex !== undefined && (!Number.isInteger(cutIndex) || cutIndex < 0))
+          return "cutIndex precisa ser um inteiro ≥ 0 (índice do corte no estado tiktok.cuts).";
+        if (cutIndex === undefined && !str(op.clipId))
+          return "informe cutIndex ou clipId do moment (estado tiktok.cuts).";
+        const required = ["hookText", "hookAudioPath", "expressionText",
+          "explanationAudioPath", "closingText", "closingAudioPath"] as const;
+        for (const field of required)
+          if (!str(op[field])?.trim()) return `${field} é obrigatório.`;
+        const gapMs = num(op.gapMs);
+        if (gapMs !== undefined && (gapMs < 0 || gapMs > 2000))
+          return "gapMs (pausa entre as partes) precisa estar entre 0 e 2000.";
+        actions.push({ type: "build_tiktok_moment_project",
+          sourceTtkEditorProjectId: sourceEditorId,
+          cutIndex: cutIndex ?? null, clipId: str(op.clipId) ?? null,
+          name: str(op.title) ?? null,
+          hookText: str(op.hookText)!.trim(), hookAudioPath: str(op.hookAudioPath)!,
+          expressionText: str(op.expressionText)!.trim(),
+          explanationAudioPath: str(op.explanationAudioPath)!,
+          closingText: str(op.closingText)!.trim(),
+          closingAudioPath: str(op.closingAudioPath)!,
+          gapMs: gapMs === undefined ? null : Math.round(gapMs),
+          open: op.open !== false });
         return null;
       }
       case "delete_project": {

@@ -1284,3 +1284,44 @@ traz também `momentCuts` (tempo exato de cada moment):
 (roteiro aprovado → narração → montagem) via ops do contexto `ttk` do
 projeto criado (`ttk\projects\<ttkEditorProjectId>\`). Nada abre na
 tela do Juliano em nenhum passo.
+
+### Op `build_tiktok_moment_project` (contexto `projects`) — vídeo de UM moment, editável e aberto no editor
+
+Depois do roteiro aprovado pelo Juliano, monta o vídeo de **um**
+Learning Moment escolhido como projeto TTK editável próprio e, por
+padrão, **abre no editor TikTok** para ele validar lá mesmo
+(`open: false` desliga). Estrutura: gancho (narração + texto grande)
+→ cena do moment com a caption bilíngue EN/PT original → explicação
+(narração + expressão em destaque) → fechamento (narração + CTA),
+com pausas de 300ms (`gapMs` 0–2000). O visual sob as narrações é o
+próprio corte repetido e mudo — mesmo vídeo já baixado (hardlink/
+cópia única na importação), nenhum download novo; o áudio original só
+toca na cena, nunca por cima da narração. As narrações chegam como
+arquivos de áudio já gerados (paths absolutos no PC; voz gerada pelo
+agente depois do roteiro aprovado — nada de voz automática aqui).
+
+```json
+{ "version": "1.0", "context": "projects", "ops": [
+  { "op": "build_tiktok_moment_project",
+    "ttkEditorProjectId": "<editor do projeto TikTok dos moments>",
+    "cutIndex": 8,
+    "hookText": "Você sabe dizer “onde você tá se metendo” em inglês?",
+    "hookAudioPath": "C:\\Users\\jsouz\\Documents\\ihub-tiktok-suits\\hook.mp3",
+    "expressionText": "what you're getting yourself into",
+    "explanationAudioPath": "C:\\Users\\jsouz\\Documents\\ihub-tiktok-suits\\explanation.mp3",
+    "closingText": "Aula completa e grátis no iHub English — link na bio",
+    "closingAudioPath": "C:\\Users\\jsouz\\Documents\\ihub-tiktok-suits\\closing.mp3" }
+] }
+```
+
+- Origem: `ttkEditorProjectId` (estado `tiktok`) ou `projectId`/`name`
+  do projeto `ttk_media` dos moments. Moment: `cutIndex` (índice em
+  `tiktok.cuts`) ou `clipId`. `title` opcional nomeia o projeto
+  (padrão `TikTok — <expressão>`).
+- Estado publicado: `tiktokMomentProject` no contexto `projects`
+  (`status: building|created|error`, ids, `totalMs`, `parts` com os
+  tempos de gancho/cena/explicação/fechamento, `opened`).
+- Erro (corte inexistente, áudio sem duração, importação falha) vira
+  estado `error` com motivo e o projeto vazio é removido, sem órfão.
+- Exportar MP4 continua sendo ação do editor (botão Exportar); este
+  fluxo entrega o projeto editável aberto para validação/ajuste.

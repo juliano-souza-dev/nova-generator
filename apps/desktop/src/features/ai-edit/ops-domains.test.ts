@@ -9,7 +9,7 @@ import { applyCueOps, applyMediaOps, applyProjectOps, applySettingsOps, applyVoi
 import { completeInList, createAgentRequest, createTranslateRequest, isRequestTranslated, mergeAgentRequest, pendingFromList, WAITING_AGENT_MESSAGE, waitingAgentMessage } from "./agent-requests";
 import { DEFAULT_PRODUCTION_STEPS, isProductionActive, parseProductionFields, productionStepsAfter, productionWaitingAgentPatch } from "./production";
 import { enrichDidacticsWithCuts, findSecretField, resolveMomentCuts, stripMomentCuts, validateDidactics, validateIhubBaseUrl, validateIhubTokenFormat } from "../ihub/didactics";
-import { buildTiktokTimeline, tiktokProjectName } from "./tiktok-timeline";
+import { buildMomentVideoTimeline, buildTiktokTimeline, tiktokProjectName } from "./tiktok-timeline";
 
 const env = (context: string, ops: unknown[]) => JSON.stringify({ version: "1.0", context, ops });
 
@@ -394,5 +394,64 @@ assert.equal(ttkOp.actions[1].padMs, 500);
 assert.equal(ttkOp.actions[1].force, true);
 assert.ok(ttkOp.errors[2].includes("ttk_media"));
 assert.ok(ttkOp.errors[4].includes("campo secreto"));
+
+
+// Op build_tiktok_moment_project: válida (editor id e projectId), inválidas
+const momentState = { projects: [
+  { id: "ttk-proj", name: "TikTok — Suits", status: "in_progress",
+    project_type: "ttk_media", ttk_project_id: "editor-1" },
+  { id: "suits-1", name: "Suits", status: "completed", project_type: "original" },
+] };
+const momentOp = { op: "build_tiktok_moment_project", cutIndex: 8,
+  hookText: "Gancho?", hookAudioPath: "C:\\hook.mp3",
+  expressionText: "what you're getting yourself into",
+  explanationAudioPath: "C:\\expl.mp3",
+  closingText: "Link na bio", closingAudioPath: "C:\\close.mp3" };
+const moment = applyProjectOps(momentState, env("projects", [
+  { ...momentOp, ttkEditorProjectId: "editor-1" },
+  { ...momentOp, projectId: "ttk-proj", open: false },
+  { ...momentOp, projectId: "suits-1" },
+  { ...momentOp, ttkEditorProjectId: "editor-1", cutIndex: undefined },
+  { ...momentOp, ttkEditorProjectId: "editor-1", hookAudioPath: "" },
+  { ...momentOp, ttkEditorProjectId: "editor-1", token: "segredo" },
+]));
+assert.equal(moment.applied, 2); assert.equal(moment.errors.length, 4);
+assert.equal(moment.actions[0].type, "build_tiktok_moment_project");
+assert.equal(moment.actions[0].sourceTtkEditorProjectId, "editor-1");
+assert.equal(moment.actions[0].open, true);
+assert.equal(moment.actions[1].open, false);
+assert.ok(moment.errors[3].includes("campo secreto"));
+
+// Builder do vídeo do moment: partes, caption deslocada, mudo sob narração
+let mid = 0;
+const momentTimeline = buildMomentVideoTimeline({
+  videoAssetId: "video-1", sceneSourceStartMs: 76120, sceneSourceEndMs: 80760,
+  mediaDurationMs: 86002,
+  caption: { id: "cap-old", sourceClipId: "clip-8", isCaption: true,
+    captionMode: "bilingual", captionEnglish: "EN", captionTranslation: "PT",
+    startMs: 30180, endMs: 34220 },
+  sourceClipTimelineStartMs: 29880,
+  hookText: "Gancho?", hookAudio: { assetId: "a-hook", durationMs: 4280 },
+  expressionText: "expr", explanationAudio: { assetId: "a-expl", durationMs: 7200 },
+  closingText: "CTA", closingAudio: { assetId: "a-close", durationMs: 4240 },
+  createId: () => `m-${++mid}`,
+});
+assert.deepEqual(momentTimeline.parts.map(p => [p.kind, p.startMs, p.endMs]), [
+  ["hook", 0, 4280], ["scene", 4580, 9220],
+  ["explanation", 9520, 16720], ["closing", 17020, 21260],
+]);
+assert.equal(momentTimeline.totalMs, 21260);
+const mPayload = momentTimeline.payload as { clips: Record<string, unknown>[];
+  captions: Record<string, unknown>[]; textLayers: Record<string, unknown>[] };
+assert.equal(mPayload.captions.length, 1);
+assert.equal(mPayload.captions[0].startMs, 4880); // 30180-29880+4580
+assert.equal(mPayload.captions[0].endMs, 8920);
+assert.equal(mPayload.textLayers.length, 3);
+const sceneClips = mPayload.clips.filter(c => c.assetId === "video-1");
+assert.ok(sceneClips.some(c => c.muted === false && c.timelineStartMs === 4580));
+assert.ok(sceneClips.filter(c => c.timelineStartMs !== 4580).every(c => c.muted === true));
+const audioStarts = mPayload.clips.filter(c => String(c.assetId).startsWith("a-"))
+  .map(c => c.timelineStartMs).sort((a, b) => Number(a) - Number(b));
+assert.deepEqual(audioStarts, [0, 9520, 17020]);
 
 console.log("ops-domains: todos os testes passaram");
