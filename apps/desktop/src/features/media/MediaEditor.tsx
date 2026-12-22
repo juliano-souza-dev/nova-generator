@@ -6,8 +6,10 @@ import { runTrackedTask } from "../tasks/TaskCenter";
 import { downloadExternalTranslationPackage, type ExternalTranslationPackage } from "./translationPackage";
 import AiEditPanel, { aiEditDefaultOn, useAiEdit } from "../ai-edit/AiEditPanel";
 import { applyCueOps } from "../ai-edit/ops-domains";
-import { loadProduction, productionStepsAfterTranslate, productionWaitingAgentPatch, subscribeProduction, updateProduction, type AiProduction, type ProductionStep } from "../ai-edit/production";
-import { completeAgentRequests, createTranslateRequest, isRequestTranslated, loadAgentRequests, pendingAgentRequests, subscribeAgentRequests, upsertAgentRequest, WAITING_AGENT_MESSAGE, type AgentRequest, type AgentRequestSource } from "../ai-edit/agent-requests";
+import { loadProduction, subscribeProduction, updateProduction, type AiProduction } from "../ai-edit/production";
+import { completeAgentRequests, createTranslateRequest, isRequestTranslated, loadAgentRequests, pendingAgentRequests, subscribeAgentRequests, upsertAgentRequest, WAITING_AGENT_MESSAGE, waitingAgentMessage, type AgentRequest, type AgentRequestSource } from "../ai-edit/agent-requests";
+import { registerEditorPresence } from "../ai-edit/background-production";
+import { loadStoredDidactics, saveStoredDidactics } from "../ihub/didactics";
 import SubtitleTimingAdjuster, { type SubtitleTimingCue } from "./SubtitleTimingAdjuster";
 import { loadIhubSend, subscribeIhubSend } from "../ihub/ihub";
 import type { IhubDidactics, IhubSendState } from "../ihub/didactics";
@@ -122,9 +124,10 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
   const [ihubSend, setIhubSend] = useState<IhubSendState>(() => loadIhubSend());
   useEffect(() => subscribeIhubSend(setIhubSend), []);
   const [job, setJob] = useState<{ kind: string; status: string; percent: number | null; message: string; error: string | null; agentRequestId?: string | null } | null>(null);
-  const productionRan = useRef<string | null>(null);
-  const productionRunning = useRef(false);
-  const completingRequests = useRef(new Set<string>());
+  // Produção roda no serviço de fundo (sem abrir telas); o editor só
+  // registra presença para o serviço não aplicar ops em duplicidade e
+  // pausar etapas que mutam cues enquanto esta tela estiver aberta.
+  useEffect(() => registerEditorPresence(projectId, asset.id), [projectId, asset.id]);
   // Pedidos de tradução ao agente (persistidos; sobrevivem à troca de tela).
   const [agentRequests, setAgentRequests] = useState<AgentRequest[]>(() => loadAgentRequests());
   useEffect(() => subscribeAgentRequests(setAgentRequests), []);
@@ -590,40 +593,19 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
   }
 
   /**
-   * Pedido(s) concluído(s) — por traduções completas ou complete_agent_request:
-   * fecha o job e retoma a produção (export se pedido, senão done/completed).
+   * Pedido(s) ao agente concluído(s) nesta tela (divide/translate/didactics):
+   * só reflete no job — quem retoma a produção é o serviço de fundo, ao ver
+   * o pedido fechado. Nada de executar pipeline a partir do editor.
    */
-  async function completeTranslationFlow(completed: AgentRequest[], latestTranslations: TranslationCue[], latestCues: Cue[]) {
-    const fresh = completed.filter(r => !completingRequests.current.has(r.id));
-    if (!fresh.length) return;
-    fresh.forEach(r => completingRequests.current.add(r.id));
-    setTranslationInfo(`Tradução concluída pelo agente (Jokeborg): ${latestTranslations.length}/${latestCues.length} trechos.`);
-    const prod = loadProduction();
-    // Um pendente por projeto+mídia: qualquer pedido concluído aqui retoma
-    // a produção que estava esperando tradução neste asset.
-    const prodWaiting = prod && prod.projectId === projectId && prod.assetId === asset.id
-      && (prod.status === "waiting_agent" || (prod.status === "running" && prod.stage === "translate"));
-    if (!prodWaiting || !prod) {
-      setJob({ kind: "translation", status: "completed", percent: 100,
-        message: "Tradução concluída pelo agente (Jokeborg).", error: null, agentRequestId: fresh[0].id });
-      return;
-    }
-    updateProduction({ translationsCount: latestTranslations.length, cuesCount: latestCues.length,
-      agentRequestId: null, error: null, message: "Tradução concluída pelo agente (Jokeborg)." });
-    const remaining = productionStepsAfterTranslate(prod);
-    if (remaining.length) {
-      // Salva antes do export (tradução digitada à mão pode estar só em memória).
-      try {
-        await invoke("save_project_subtitles", { projectId, assetId: asset.id, cues: latestCues });
-        await invoke("save_project_translations", { projectId, assetId: asset.id, translations: latestTranslations });
-        setSaved(true); setDirty(false); setTranslationDirty(false);
-      } catch (e) { setError("Falha ao salvar traduções antes do export: " + String(e)); }
-      await runProductionSteps(prod, remaining);
-    } else {
-      updateProduction({ stage: "done", status: "completed", percent: 100, error: null,
-        message: "Produção concluída: cues e tradução prontas." });
-      setJob({ kind: "production", status: "completed", percent: 100, message: "Produção concluída.", error: null });
-    }
+  function completeAgentFlow(completed: AgentRequest[]) {
+    if (!completed.length) return;
+    const kind = completed[0].kind;
+    const label = { divide: "Divisão por falante concluída pelo agente (Jokeborg).",
+      translate: "Tradução concluída pelo agente (Jokeborg).",
+      didactics: "Didática concluída pelo agente (Jokeborg)." }[kind];
+    setTranslationInfo(label);
+    setJob({ kind, status: "completed", percent: 100, message: label,
+      error: null, agentRequestId: completed[0].id });
   }
 
   async function approveEditorial() {
@@ -1013,128 +995,44 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
     }
   }
 
-  // Pipeline da produção IA: transcrever → alinhar → traduzir (pedido ao
-  // agente: pausa em waiting_agent, sem erro) → exportar. Retomável: ao
-  // reabrir o editor, continua da etapa salva; tradução concluída retoma
-  // daqui via completeTranslationFlow.
-  async function runProductionSteps(prod: AiProduction, steps: ProductionStep[]) {
-    if (productionRunning.current || !steps.length) return;
-    productionRunning.current = true;
-    try {
-      for (const step of steps) {
-        if (step === "translate") {
-          const currentCues = await invoke<Cue[]>("load_project_subtitles", { projectId, assetId: asset.id })
-            .catch(() => cues);
-          if (!currentCues.length) throw new Error("Nada para traduzir (sem cues).");
-          const asked = await requestAgentTranslation({
-            source: "production", productionId: prod.id, skipConfirm: true, currentCues });
-          if (!asked) throw new Error("Nada para traduzir (sem cues).");
-          updateProduction(productionWaitingAgentPatch(asked.request.id,
-            currentCues.length, asked.reused ? translations.length : 0));
-          return; // pausa esperando o agente — não é falha
-        }
-        updateProduction({ stage: step, status: "running", percent: null, error: null,
-          message: { transcribe: "Transcrevendo…", align: "Alinhando palavras…",
-            export: "Exportando pacote…", send_ihub: "Enviando lição (rascunho) para o iHub…" }[step as "transcribe" | "align" | "export" | "send_ihub"] });
-        setJob({ kind: step, status: "running", percent: null, message: "Executando pela IA…", error: null });
-        if (step === "transcribe") {
-          const ok = await transcribe({ skipConfirm: true, language: prod.language });
-          if (!ok) throw new Error("A transcrição não gerou legendas.");
-          const stored = await invoke<Cue[]>("load_project_subtitles", { projectId, assetId: asset.id }).catch(() => []);
-          updateProduction({ cuesCount: stored.length, translationsCount: 0 });
-        } else if (step === "align") {
-          const ok = await alignWords({ language: prod.language });
-          if (!ok) throw new Error("Nada para alinhar (sem cues ou idioma).");
-        } else if (step === "export") {
-          const path = await exportPackageViaAi(prod.exportPath);
-          if (!path) throw new Error("Exportação cancelada (sem caminho).");
-          updateProduction({ artifacts: [...(loadProduction()?.artifacts ?? []), { kind: "package", path }] });
-        } else if (step === "send_ihub") {
-          const result = await sendToIhubViaAi(loadProduction()?.didactics ?? prod.didactics ?? null);
-          updateProduction({ ihub: result });
-          if (result.status === "error")
-            throw new Error(result.error ?? "Falha no envio ao iHub.");
-          if (result.adminUrl)
-            updateProduction({ artifacts: [...(loadProduction()?.artifacts ?? []),
-              { kind: result.status === "duplicate" ? "ihub_duplicate" : "ihub_lesson",
-                id: result.lessonId != null ? String(result.lessonId) : undefined,
-                name: result.adminUrl }] });
-        }
-      }
-      const [storedCues, storedTranslations] = await Promise.all([
-        invoke<Cue[]>("load_project_subtitles", { projectId, assetId: asset.id }).catch(() => []),
-        invoke<TranslationCue[]>("load_project_translations", { projectId, assetId: asset.id }).catch(() => []),
-      ]);
-      const ihubFinal = loadProduction()?.ihub;
-      updateProduction({ stage: "done", status: "completed", percent: 100, error: null, agentRequestId: null,
-        cuesCount: storedCues.length, translationsCount: storedTranslations.length,
-        message: ihubFinal?.status === "duplicate"
-          ? "Produção concluída: lição já existia no iHub (duplicata bloqueada)."
-          : ihubFinal?.status === "created"
-            ? "Produção concluída: lição criada como rascunho no iHub."
-            : "Produção concluída: cues e tradução prontas." });
-      setJob({ kind: "production", status: "completed", percent: 100, message: "Produção concluída.", error: null });
-    } catch (e) {
-      updateProduction({ stage: "failed", status: "failed", error: String(e), message: "Falha na produção." });
-      setJob({ kind: "production", status: "failed", percent: null, message: "Falha na produção.", error: String(e) });
-    } finally { productionRunning.current = false; }
-  }
-
+  // Produção em segundo plano: o pipeline é do serviço de fundo
+  // (background-production.ts), sem abrir telas. Aqui, só refletimos a
+  // espera pelo agente quando o Juliano já está neste editor.
   useEffect(() => {
     if (loading) return;
     const prod = loadProduction();
     if (!prod || prod.projectId !== projectId || prod.assetId !== asset.id) return;
-    // Esperando o agente: só reflete no job; quem retoma é a conclusão.
-    if (prod.status === "waiting_agent") {
+    if (prod.status === "waiting_agent" || prod.status === "paused") {
       const pending = pendingAgentRequests(projectId, asset.id)[0];
-      setJob({ kind: "translation", status: "waiting_agent", percent: null,
-        message: WAITING_AGENT_MESSAGE, error: null,
-        agentRequestId: pending?.id ?? prod.agentRequestId });
-      return;
+      setJob({ kind: pending?.kind ?? String(prod.stage), status: prod.status,
+        percent: null, message: prod.message,
+        error: null, agentRequestId: pending?.id ?? prod.agentRequestId });
     }
-    if (prod.status !== "running" || !prod.steps.length) return;
-    // Reinício no meio da espera (status ainda "running" na etapa translate
-    // com pedido pendente): volta para waiting_agent sem recriar o pedido.
-    if (prod.stage === "translate") {
-      const pending = pendingAgentRequests(projectId, asset.id)[0];
-      if (pending) {
-        updateProduction(productionWaitingAgentPatch(pending.id, cues.length, translations.length));
-        setJob({ kind: "translation", status: "waiting_agent", percent: null,
-          message: WAITING_AGENT_MESSAGE, error: null, agentRequestId: pending.id });
-        return;
-      }
-    }
-    if (productionRan.current === prod.id) return;
-    productionRan.current = prod.id;
-    const startAt = prod.steps.indexOf(prod.stage as ProductionStep);
-    void runProductionSteps(prod, startAt > 0 ? prod.steps.slice(startAt) : prod.steps);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, projectId, asset.id]);
+  }, [loading, projectId, asset.id, production]);
 
   // Job avulso/manual pendente ao (re)abrir o editor: reflete waiting_agent.
   useEffect(() => {
     if (loading || !waitingAgent) return;
     setJob(current => current?.status === "waiting_agent" ? current : {
-      kind: "translation", status: "waiting_agent", percent: null,
-      message: WAITING_AGENT_MESSAGE, error: null,
+      kind: pendingRequests[0]?.kind ?? "translate", status: "waiting_agent", percent: null,
+      message: waitingAgentMessage(pendingRequests[0]?.kind), error: null,
       agentRequestId: pendingRequests[0]?.id ?? null });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, waitingAgent]);
 
-  // Conclusão automática: todas as cues do pedido traduzidas
-  // (translationsCount == cuesCount, sem texto vazio) ⇒ pedido completed e
-  // produção/job seguem. Também mantém as contagens da produção em dia
-  // enquanto o agente preenche.
+  // Conclusão automática da tradução: todas as cues do pedido traduzidas
+  // ⇒ pedido completed; o serviço de fundo retoma a produção sozinho.
   useEffect(() => {
     if (loading || !cues.length || !pendingRequests.length) return;
     const prod = loadProduction();
     if (prod?.status === "waiting_agent" && prod.projectId === projectId
       && (prod.translationsCount !== translations.length || prod.cuesCount !== cues.length))
       updateProduction({ translationsCount: translations.length, cuesCount: cues.length });
-    const ready = pendingRequests.filter(r => isRequestTranslated(r, translations));
+    const ready = pendingRequests.filter(r => r.kind === "translate" && isRequestTranslated(r, translations));
     if (!ready.length) return;
     const completed = ready.flatMap(r => completeAgentRequests({ id: r.id }));
-    if (completed.length) void completeTranslationFlow(completed, translations, cues);
+    if (completed.length) completeAgentFlow(completed);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, cues, translations, agentRequests]);
 
@@ -1187,13 +1085,25 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
               errors.push("start_translation: sem cues para traduzir.");
               setJob({ kind: "translation", status: "failed", percent: null, message: "Nada para traduzir.", error: null });
             }
+          } else if (action.type === "set_didactics") {
+            const didactics = action.didactics as IhubDidactics;
+            saveStoredDidactics(projectId, asset.id, didactics);
+            const prod = loadProduction();
+            if (prod && prod.projectId === projectId && prod.assetId === asset.id)
+              updateProduction({ didactics });
+            setTranslationInfo("Didática recebida do agente (Jokeborg).");
           } else if (action.type === "complete_agent_request") {
-            const completed = completeAgentRequests({
-              id: action.id as string | null, projectId, assetId: asset.id });
-            if (!completed.length && action.id)
+            const pending = pendingAgentRequests(projectId, asset.id);
+            const target = action.id ? pending.filter(r => r.id === action.id) : pending;
+            const blocked = target.filter(r => r.kind === "didactics"
+              && !loadProduction()?.didactics && !loadStoredDidactics(projectId, asset.id));
+            if (blocked.length)
+              errors.push("complete_agent_request: envie set_didactics antes de fechar o pedido de didática.");
+            const completable = target.filter(r => !blocked.includes(r));
+            if (!completable.length && action.id && !blocked.length)
               errors.push(`complete_agent_request: pedido "${String(action.id)}" não encontrado ou já concluído.`);
-            else if (completed.length)
-              await completeTranslationFlow(completed, result.state.translations, result.state.cues as Cue[]);
+            const completed = completable.flatMap(r => completeAgentRequests({ id: r.id }));
+            if (completed.length) completeAgentFlow(completed);
           } else if (action.type === "export_package") {
             await exportPackageViaAi(action.path as string | null);
           } else if (action.type === "send_to_ihub") {
@@ -1349,7 +1259,7 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
                 <label><input type="checkbox" checked={includeSemanticUnits} disabled={!includeWordTranslations || Boolean(editorialResult)} onChange={e => setIncludeSemanticUnits(e.target.checked)}/> Agrupamentos de sentido para tradução</label>
                 {editorialResult && <button className="media-editor-inline-link" onClick={() => void resetEditorialDraft()}>Reconfigurar predições</button>}
               </div>
-              <button className="primary-button media-editor-transcribe-button" onClick={() => void manualTranslate()} disabled={loading || waitingAgent || cues.length === 0}><Languages size={15}/>{waitingAgent ? WAITING_AGENT_MESSAGE : translations.length ? "Pedir nova tradução ao agente" : "Traduzir (agente Jokeborg)"}</button>
+              <button className="primary-button media-editor-transcribe-button" onClick={() => void manualTranslate()} disabled={loading || waitingAgent || cues.length === 0}><Languages size={15}/>{waitingAgent ? waitingAgentMessage(pendingRequests[0]?.kind) : translations.length ? "Pedir nova tradução ao agente" : "Traduzir (agente Jokeborg)"}</button>
               <button className="media-editor-secondary-action" onClick={() => void downloadExternalPackage()} disabled={loading || preparingExternalPackage || cues.length === 0}><Download size={14}/>{preparingExternalPackage ? "Preparando pacote..." : "Baixar TXT para IA externa"}</button>
               {editorialResult && <div className="media-editor-editorial-status">
                 <span>{editorialResult.approval === "approved" ? "Resultado aprovado" : "Resultado aguardando revisão humana"}</span>

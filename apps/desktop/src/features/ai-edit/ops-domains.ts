@@ -312,10 +312,25 @@ export function applyCueOps(initial: CueAiState, content: string): AiOpResult<Cu
       }
       case "send_to_ihub":
         return parseSendToIhub(op, actions);
-      // Fecha um pedido ao agente (agentRequests do estado publicado) depois
-      // de traduzir via set_translation. id opcional: sem id, fecha o(s)
-      // pendente(s) deste projeto+mídia. Também conclui sozinho quando todas
-      // as cues ganham tradução — esta op é o fechamento explícito.
+      // Didática autorada pelo agente (etapa didactics ou avulsa): valida
+      // igual ao send_to_ihub (segredo em qualquer nível rejeita) e guarda
+      // para a etapa send_ihub / envio manual posterior neste projeto.
+      case "set_didactics": {
+        const secret = findSecretField(op);
+        if (secret)
+          return `campo secreto "${secret}" não entra pelo modo IA — o token do iHub fica só nas Configurações.`;
+        if (op.didactics === undefined || op.didactics === null)
+          return "didactics é obrigatório ({moments:[...], dictation:{cueOrders:[...]}}).";
+        const validated = validateDidactics(op.didactics);
+        if ("error" in validated) return validated.error;
+        actions.push({ type: "set_didactics", didactics: validated.didactics });
+        return null;
+      }
+      // Fecha um pedido ao agente (agentRequests do estado publicado):
+      // divide (depois dos split_cue, ou sem nenhum), translate (depois dos
+      // set_translation — também conclui sozinho quando todas as cues ganham
+      // tradução) ou didactics (depois do set_didactics). id opcional: sem
+      // id, fecha o(s) pendente(s) deste projeto+mídia.
       case "complete_agent_request": {
         actions.push({ type: "complete_agent_request", id: str(op.id) ?? str(op.requestId) ?? null });
         return null;

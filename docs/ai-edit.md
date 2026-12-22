@@ -895,40 +895,64 @@ excedentes ficam preservados em `media.json` como legado
 Estado do contexto `media`: `media` (única ou null), `legacyMediaCount`,
 `production`. `import_media` aceita um arquivo por vez.
 
-### Produção completa por link + recorte
-Na home (contexto `projects`), uma op faz tudo "por baixo dos panos",
-ativando os mesmos comandos/handlers da interface (progresso visível no
-TaskCenter como se fosse clique):
+### Produção completa por link + recorte — QUIETA, em segundo plano
+
+Uma op faz tudo "por baixo dos panos", **sem abrir telas** (Juliano,
+21/12/2026): nada de navegar para o projeto/editor, roubar foco ou abrir
+diálogos — ele pode estar usando o Nova em outra coisa. Quem executa é o
+serviço de fundo montado no App; progresso só pelo estado publicado e pelo
+indicador discreto do TaskCenter (que não navega sozinho).
 
 ```json
 { "version": "1.0", "context": "projects", "ops": [
   { "op": "create_production",
     "url": "https://www.youtube.com/watch?v=...",
-    "start": "0:00", "end": "0:58",
-    "steps": ["transcribe", "align", "translate", "export"] }
+    "start": "0:00", "end": "0:58" }
 ] }
 ```
 
+- **Sem `steps`: fluxo completo sem interface** — `transcribe → align →
+  divide → translate → didactics → send_ihub` (até a lição rascunho no
+  iHub; speaker/shadowing continuam manuais). Atalho equivalente:
+  `"steps": ["lesson"]` (também `full`/`completo`/`aula`).
+- **Com `steps` explícitos**: respeita exatamente o pedido, na ordem
+  canônica `transcribe → align → divide → translate → didactics → export →
+  send_ihub`. Produção clássica sem `send_ihub` não envia nada.
+- **Fila**: já havendo produção ativa (rodando/esperando agente/pausada), a
+  nova entra na fila persistida (`productionQueue` no estado `projects`) e
+  começa sozinha quando a atual termina/falha. `lastProduction` guarda o
+  resumo da última concluída.
+- **Conflito com a tela dele**: se o editor DESTE projeto estiver aberto
+  (escolha do Juliano), etapas que mutam cues (transcrever/alinhar) pausam
+  com `status: "paused"` e mensagem clara, retomando ao fechar o editor;
+  ops de resposta são aplicadas pelo editor aberto, nunca em duplicidade.
 - `name` opcional; sem ele, o projeto nasce com o título do vídeo.
 - Recorte: `start`/`end` em segundos ou `"mm:ss"`/`"hh:mm:ss"`, ou
   `startMs`/`endMs`. Sem `end`, vai até o fim do vídeo.
 - `quality` (altura máxima, padrão 1080), `language` (transcrição/
-  alinhamento), `exportPath` (sem ele, o export abre o diálogo salvar).
-- Fluxo: consultar vídeo → criar projeto "Mídia e legendas" → abrir →
-  baixar (aguarda, com progresso) → recortar e associar → abrir editor →
-  transcrever → alinhar → traduzir → exportar pacote.
+  alinhamento), `exportPath` (**obrigatório** para a etapa `export` em
+  segundo plano — sem diálogo de salvar; sem ele a produção falha com
+  erro claro).
+- Fluxo: consultar vídeo → criar projeto "Mídia e legendas" → baixar →
+  recortar e associar → transcrever → alinhar → dividir por falante
+  (agente) → traduzir (agente) → didática (agente) → enviar ao iHub.
+  Nenhuma etapa abre tela.
 - No contexto `media`, `import_from_url`/`create_production` faz o mesmo
-  dentro do projeto atual. Exemplo:
+  dentro do projeto atual (sem abrir o editor). Exemplo:
   [`examples/ai-edit-producao-completa.json`](examples/ai-edit-producao-completa.json).
 
 ### Como o agente acompanha (sem olhar a tela)
 O estado publicado (`ai-edit-state.json`) dos contextos projects/media/
 cues traz `production`: `stage` (inspect|create_project|download|trim|
-transcribe|align|translate|export|done|failed), `status`, `percent`,
+transcribe|align|divide|translate|didactics|export|send_ihub|done|failed),
+`status` (running|waiting_agent|paused|completed|failed), `percent`,
 `message`, `error`, `projectId/projectName`, `assetId/assetName`,
 `artifacts` (original, trecho, pacote com path), `cuesCount`,
-`translationsCount`. No contexto `cues` há também `job` (job avulso),
-`cuesCount`, `translationsCount`, `alignedCues`.
+`translationsCount`. No contexto `projects` há também `productionQueue` e
+`lastProduction`. No contexto `cues` da produção — publicado pelo serviço
+de fundo mesmo sem editor aberto (`background: true`) — há `agentRequests`,
+`cues` completas com tradução, `cuesCount`, `translationsCount`,
+`alignedCues` e `lastOpsErrors` (erros das últimas ops aplicadas).
 
 ### Jobs avulsos no contexto `cues`
 `start_transcription` (language/localModel; com cues existentes exige
@@ -937,42 +961,62 @@ transcribe|align|translate|export|done|failed), `status`, `percent`,
 `export_package` (path/exportPath opcional), `send_to_ihub` (didactics
 opcional; ver conexão iHub). Mesmos handlers dos botões.
 
-### Tradução é pedido ao agente (sem provedor externo)
-A etapa `translate` da produção, o job `start_translation` e o botão manual
-"Traduzir" **não chamam provedor** (sem provedor externo; transcrição é
-local Faster-Whisper). Eles criam um pedido pendente publicado em
-`agentRequests` no estado dos contextos cues/media/projects, com as cues
-completas — o agente traduz direto do estado, sem baixar arquivo:
+### Divisão, tradução e didática são pedidos ao agente (sem interface)
+
+As etapas `divide`, `translate` e `didactics` da produção (e o job
+`start_translation`/botão manual "Traduzir", para tradução) **não chamam
+provedor externo nem exigem tela aberta**. Cada uma cria um pedido pendente
+publicado em `agentRequests` no estado dos contextos cues/media/projects,
+com as cues completas, pausa a produção em `waiting_agent` e espera a
+resposta do agente no contexto `cues` da produção — o serviço de fundo
+aplica as ops sem editor aberto:
 
 ```json
-{ "id": "agent-req-...", "kind": "translate", "context": "cues",
-  "projectId": "...", "assetId": "...",
-  "cues": [{ "id": "cue-1", "startMs": 0, "endMs": 2000, "text": "..." }],
+{ "id": "agent-req-...", "kind": "divide|translate|didactics",
+  "context": "cues", "projectId": "...", "assetId": "...",
+  "cues": [{ "id": "cue-1", "startMs": 0, "endMs": 2000, "text": "...",
+             "translation": "... (só no pedido de didática)" }],
   "targetLanguage": "pt-BR", "status": "pending",
   "createdAt": "...", "source": "production|job|manual",
   "productionId": "...|null", "completedAt": null }
 ```
 
-Enquanto espera: `production.status: "waiting_agent"` (stage `translate`,
-message "Aguardando a IA (Jokeborg) traduzir…", sem erro) e/ou
-`job.status: "waiting_agent"` no contexto cues; o painel mostra o chip de
-espera. O agente responde no contexto `cues` com ops `set_translation` por
-cue e pode fechar com `{ "op": "complete_agent_request", "id": "..." }`
-(id opcional). Sem fechamento explícito, o app detecta sozinho: todas as
-cues do pedido com tradução não-vazia ⇒ pedido `completed` e o fluxo segue
-(produção exporta se `export` estava nos steps, senão termina
-`done/completed`; job avulso vira `completed`). Pedido novo limpa as
-traduções atuais (gerar de novo substitui); pedido pendente com as mesmas
-cues é reaproveitado, preservando traduções parciais. Pedidos persistem em
-localStorage (sobrevivem à troca de tela). Botão manual com modo IA
+- **`divide`** (entre align e translate): o agente divide cues com mais de
+  um falante via ops `split_cue` (quantas precisar; **nenhuma também vale**)
+  e fecha com `{ "op": "complete_agent_request", "id": "..." }`. Só split —
+  rotular speaker continua manual. As cues resultantes alimentam tradução,
+  didática e envio.
+- **`translate`**: ops `set_translation` por cue + fechamento explícito, ou
+  detecção automática (todas as cues do pedido com tradução não-vazia ⇒
+  `completed`). Pedido novo limpa as traduções atuais; pendente com as
+  mesmas cues é reaproveitado, preservando traduções parciais.
+- **`didactics`** (cues já divididas e traduzidas no pedido): o agente
+  responde com `{ "op": "set_didactics", "didactics": {...} }` (mesma forma
+  e validação do `send_to_ihub`, segredo em qualquer nível rejeitado) e
+  fecha com `complete_agent_request`. Fechar sem `set_didactics` **não**
+  conclui o pedido — volta erro e o agente corrige sem perder o ponto. A
+  didática fica guardada na produção e por projeto+mídia: a etapa
+  `send_ihub` seguinte a usa automaticamente, e um `send_to_ihub` manual
+  posterior no mesmo projeto também (sem repetir o payload). Se o payload
+  `didactics` já vier na op de produção, a etapa é dispensada.
+
+Enquanto espera: `production.status: "waiting_agent"` com `stage`
+divide/translate/didactics e message "Aguardando a IA (Jokeborg) dividir
+por falante… / traduzir… / montar a didática…" (sem erro); o painel mostra
+o chip de espera correspondente. Ao fechar, o fluxo retoma sozinho da
+próxima etapa. Pedidos persistem em localStorage: fechar/reabrir o app com
+pedido pendente retoma do mesmo ponto. Botão manual "Traduzir" com modo IA
 desligado não cria pedido: avisa para ativar o modo IA ou usar o pacote
 externo (baixar TXT / importar JSON, que continua existindo).
 
 Limites honestos: download depende do yt-dlp/FFmpeg instalados (a tela de
 dependências continua na UI); URL precisa ser do YouTube (validação do
-backend); a tradução do agente exige o editor de cues aberto (é lá que as
-ops `set_translation` aplicam); alinhamento precisa do idioma registrado ou
-informado.
+backend); alinhamento precisa do idioma registrado ou informado na op
+(`language`) — sem idioma, a produção falha com erro claro em vez de
+perguntar na tela; ops escritas enquanto o app está fechado viram baseline
+do watcher ao reabrir (reescreva o arquivo para reaplicar); jobs avulsos
+`start_transcription`/`start_alignment` fora de produção continuam no
+editor — em segundo plano, use `create_production`.
 
 ## Área segura do TikTok + *destaque* (21/12/2026)
 
@@ -1056,12 +1100,14 @@ itens/caracteres/payload); campos extras são tolerados.
 ### Etapa `send_ihub` na produção
 
 `create_production`/`import_from_url` aceita o step opcional
-`send_ihub` (ordem canônica: transcribe → align → translate → export →
-send_ihub) e o campo opcional `didactics` (mesma forma da op; presença de
-`didactics` implica a etapa). Sem step nem `didactics`, a produção
-clássica não envia nada ao iHub. A etapa roda depois de translate/export
-conforme os steps pedidos — inclusive na retomada após a tradução do
-agente (`waiting_agent` → export/send_ihub).
+`send_ihub` (ordem canônica: transcribe → align → divide → translate →
+didactics → export → send_ihub) e o campo opcional `didactics` (mesma
+forma da op; presença de `didactics` implica a etapa e dispensa a etapa
+`didactics`). Sem `steps`, o padrão já inclui `send_ihub` (fluxo completo
+sem interface); com steps explícitos sem `send_ihub` nem `didactics`, a
+produção clássica não envia nada. A etapa roda em segundo plano, inclusive
+na retomada após os pedidos ao agente, usando a didática da etapa
+`didactics`/guardada no projeto quando presente.
 
 ### Estado publicado
 

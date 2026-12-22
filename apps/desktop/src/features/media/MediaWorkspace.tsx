@@ -8,7 +8,9 @@ import { runTrackedTask } from "../tasks/TaskCenter";
 import MediaEditor from "./MediaEditor";
 import AiEditPanel, { useAiEdit } from "../ai-edit/AiEditPanel";
 import { applyMediaOps } from "../ai-edit/ops-domains";
-import { loadProduction, newProduction, saveProduction, subscribeProduction, updateProduction, type AiProduction } from "../ai-edit/production";
+import { loadProduction, subscribeProduction, updateProduction, type AiProduction } from "../ai-edit/production";
+import { startOrQueueProduction } from "../ai-edit/background-production";
+import { loadStoredDidactics } from "../ihub/didactics";
 import { loadAgentRequests, pendingFromList, subscribeAgentRequests, type AgentRequest } from "../ai-edit/agent-requests";
 import { loadIhubSend, sendPackageToIhub, subscribeIhubSend } from "../ihub/ihub";
 import type { IhubDidactics, IhubSendState } from "../ihub/didactics";
@@ -33,55 +35,15 @@ export default function MediaWorkspace({projectId,projectName,mediaAssetId,onPro
  const pendingRequests=pendingFromList(agentRequests,projectId);
  const [ihubSend,setIhubSend]=useState<IhubSendState>(()=>loadIhubSend());
  useEffect(()=>subscribeIhubSend(setIhubSend),[]);
- const productionRunning=useRef<string|null>(null);
- // Produção IA neste projeto: download → recorte → abre o editor, que roda
- // transcrição/alinhamento/tradução/export. Mesmos comandos da interface.
- async function runProduction(prod:AiProduction){
-  if(productionRunning.current===prod.id)return;
-  productionRunning.current=prod.id;
-  setBusy(true);setError("");
-  try{
-   setUrl(prod.url);
-   updateProduction({stage:"inspect",status:"running",error:null,message:"Consultando o vídeo…"});
-   const inspected=await runTrackedTask("download","Consultar vídeo (IA)",()=>invoke<Inspection>("nova_inspect_youtube",{url:prod.url}));
-   setInfo(inspected);setQuality(prod.quality);
-   const endMs=prod.endMs??inspected.durationMs??null;
-   if(endMs===null||endMs-prod.startMs<300)throw new Error("Recorte inválido para a duração do vídeo.");
-   updateProduction({stage:"download",percent:1,message:`Baixando "${inspected.title}"…`});
-   setProgress({projectId,status:"running",percent:1,message:"Baixando vídeo..."});
-   const cached=await runTrackedTask("download","Baixar vídeo original (IA)",()=>invoke<Cache>("nova_prepare_youtube_cache",{projectId,url:inspected.url,maxHeight:prod.quality}));
-   setCache(cached);
-   updateProduction({stage:"trim",percent:null,message:"Recortando o trecho…",
-     artifacts:[{kind:"video_original",id:cached.videoId,name:cached.title}]});
-   const asset=await runTrackedTask("trim","Recortar vídeo (IA)",()=>invoke<Asset>("nova_trim_youtube_cache",{projectId,videoId:cached.videoId,startMs:prod.startMs,endMs}));
-   setAssets(v=>[asset,...v.filter(a=>a.id!==asset.id)]);
-   setNotice("Trecho adicionado ao projeto pela IA.");
-   setProgress({projectId,status:"completed",percent:100,message:"Importação concluída."});
-   const nextStage=prod.steps[0]??"done";
-   updateProduction({assetId:asset.id,assetName:asset.name,stage:nextStage,
-     status:prod.steps.length?"running":"completed",
-     message:prod.steps.length?"Trecho pronto. Abrindo o editor para o pipeline…":"Produção concluída (sem pipeline).",
-     artifacts:[{kind:"video_original",id:cached.videoId,name:cached.title},{kind:"clip",id:asset.id,name:asset.name}]});
-   if(prod.steps.length)setEditingAsset(asset);
-  }catch(e){
-   setError(String(e));
-   updateProduction({stage:"failed",status:"failed",error:String(e),message:"Falha na produção."});
-  }finally{setBusy(false);productionRunning.current=null;}
- }
- useEffect(()=>{
-  const prod=loadProduction();
-  if(prod&&prod.status==="running"&&prod.projectId===projectId&&["inspect","create_project","download","trim"].includes(prod.stage))
-   void runProduction(prod);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
- },[projectId]);
- // progresso do download refletido no estado publicado
- useEffect(()=>{
-  if(progress&&production?.status==="running"&&production.projectId===projectId&&production.stage==="download")
-   updateProduction({percent:progress.percent,message:progress.message});
-  // eslint-disable-next-line react-hooks/exhaustive-deps
- },[progress]);
- const durationSeconds=(cache?.durationMs??info?.durationMs??0)/1000;
  const refresh=useCallback(async()=>{try{setAssets(await invoke<Asset[]>("list_project_media",{projectId}));}catch(e){setError(String(e));}},[projectId]);
+ // Produção roda QUIETA em segundo plano (serviço no App): esta tela não
+ // executa pipeline nem abre editor por conta da produção. Só reflete o
+ // progresso e atualiza a mídia quando o recorte fica pronto.
+ useEffect(()=>{
+  if(production?.projectId===projectId&&production.assetId)void refresh();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+ },[production?.assetId,projectId]);
+ const durationSeconds=(cache?.durationMs??info?.durationMs??0)/1000;
  useEffect(()=>{void refresh();},[refresh]);
  // Mídia única do projeto (sem "arquivos vinculados"): a associada direto;
  // excedentes antigos ficam preservados como legado, fora da UI.
@@ -148,7 +110,9 @@ export default function MediaWorkspace({projectId,projectName,mediaAssetId,onPro
  // token do cofre — o frontend nunca vê o token depois de salvo.
  async function sendToIhub(didactics:IhubDidactics|null):Promise<IhubSendState>{
   const payload=await buildMediaPackage();
-  const result=await runTrackedTask("export","Enviar lição ao iHub (rascunho)",()=>sendPackageToIhub(payload,didactics));
+  // Sem didática na op: usa a autorada pelo agente e guardada neste projeto.
+  const effective=didactics??(media?loadStoredDidactics(projectId,media.id):null);
+  const result=await runTrackedTask("export","Enviar lição ao iHub (rascunho)",()=>sendPackageToIhub(payload,effective));
   const prod=loadProduction();
   if(prod&&prod.projectId===projectId)updateProduction({ihub:result});
   if(result.message&&(result.status==="created"||result.status==="duplicate"))setNotice(result.message);
@@ -205,7 +169,7 @@ export default function MediaWorkspace({projectId,projectName,mediaAssetId,onPro
     else if(action.type==="open_editor"){const a=assets.find(x=>x.id===action.id);if(a)setEditingAsset(a);}
     else if(action.type==="export_package"){const path=await exportMediaPackage(action.path as string|null);if(path)updateProduction({artifacts:[...(loadProduction()?.artifacts??[]),{kind:"package",path}]});}
     else if(action.type==="send_to_ihub"){await sendToIhub(action.didactics as IhubDidactics|null);}
-    else if(action.type==="import_from_url"){const prod=saveProduction({...newProduction(action as never),projectId,projectName});if(prod)await runProduction(prod);}
+    else if(action.type==="import_from_url"){const {queued,position}=startOrQueueProduction(action as never,projectId,projectName);setNotice(queued?`Produção enfileirada (posição ${position}) — roda em segundo plano, sem abrir telas.`:"Produção iniciada em segundo plano, sem abrir telas.");}
    }catch(e){errors.push(String(e));}}
    return{applied:result.applied,errors};}});
  return <section className="media-workspace">

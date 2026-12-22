@@ -1,0 +1,519 @@
+/**
+ * Produção em SEGUNDO PLANO, quieta (Juliano, 21/12/2026: "quero quieto em
+ * segundo plano, sem abrir telas").
+ *
+ * Este serviço é montado uma vez no App (invisível) e executa o pipeline
+ * inteiro sem navegar, sem abrir projeto/editor, sem roubar foco e sem
+ * diálogos: consultar → criar projeto → baixar → recortar → transcrever →
+ * alinhar → dividir por falante (pedido ao agente) → traduzir (pedido) →
+ * didática (pedido) → enviar ao iHub (rascunho). Progresso só pelo estado
+ * publicado (ai-edit-state.json) e pelo indicador discreto do TaskCenter.
+ *
+ * Ops de resposta do agente (split_cue/set_translation/set_didactics/
+ * complete_agent_request/send_to_ihub) são aplicadas aqui, sem editor
+ * aberto, pelo watcher do contexto cues da produção. Se o Juliano estiver
+ * com o editor DESTE projeto aberto (escolha dele), quem aplica é o editor
+ * (presença registrada) e o serviço só retoma quando o pedido fecha;
+ * etapas que mutam cues (transcrever/alinhar) pausam com status claro em
+ * vez de atrapalhar a tela dele, e retomam sozinhas ao fechar o editor.
+ * Speaker/shadowing continuam manuais.
+ */
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { runTrackedTask } from "../tasks/TaskCenter";
+import { applyCueOps, type AiCue } from "./ops-domains";
+import {
+  dequeueProduction, enqueueProduction, isAgentStep, isProductionActive,
+  loadProduction, loadProductionQueue, newProduction, productionStepsAfter,
+  productionWaitingAgentPatch, saveProduction, subscribeProduction,
+  subscribeProductionQueue, updateProduction,
+  type AiProduction, type ProductionStep, type QueuedProduction,
+} from "./production";
+import {
+  completeAgentRequests, createAgentRequest, loadAgentRequests,
+  pendingAgentRequests, subscribeAgentRequests, upsertAgentRequest,
+  waitingAgentMessage, type AgentRequestKind,
+} from "./agent-requests";
+import { loadStoredDidactics, saveStoredDidactics, type IhubDidactics } from "../ihub/didactics";
+import { loadIhubSend, sendPackageToIhub } from "../ihub/ihub";
+
+type Asset = { id: string; name: string; kind: string; sizeBytes: number; source: string;
+  relativePath: string; durationMs?: number | null; sourceVideoId?: string | null;
+  sourceStartMs?: number | null; sourceEndMs?: number | null };
+type Translation = { id: string; startMs: number; endMs: number; text: string };
+
+/* ---------------- Presença do editor (conflito com a tela dele) ---------------- */
+const editorsPresent = new Set<string>();
+const presenceListeners = new Set<() => void>();
+const presenceKey = (projectId: string, assetId: string) => `${projectId}:${assetId}`;
+export function registerEditorPresence(projectId: string, assetId: string): () => void {
+  const key = presenceKey(projectId, assetId);
+  editorsPresent.add(key);
+  presenceListeners.forEach(fn => fn());
+  return () => { editorsPresent.delete(key); presenceListeners.forEach(fn => fn()); };
+}
+export const isEditorPresent = (projectId: string, assetId: string) =>
+  editorsPresent.has(presenceKey(projectId, assetId));
+
+/* ---------------- Última produção concluída (para a fila não apagar) ---------------- */
+export type ProductionSummary = { id: string; projectName: string | null; status: string;
+  message: string; ihub: AiProduction["ihub"]; finishedAt: string };
+const LAST_KEY = "nova-ai-production-last";
+export function loadLastProductionSummary(): ProductionSummary | null {
+  try {
+    const raw = localStorage.getItem(LAST_KEY);
+    return raw ? JSON.parse(raw) as ProductionSummary : null;
+  } catch { return null; }
+}
+function saveLastProductionSummary(prod: AiProduction) {
+  try {
+    localStorage.setItem(LAST_KEY, JSON.stringify({
+      id: prod.id, projectName: prod.projectName, status: prod.status,
+      message: prod.message, ihub: prod.ihub, finishedAt: new Date().toISOString(),
+    } satisfies ProductionSummary));
+  } catch { /* segue sem resumo */ }
+}
+
+/* ---------------- Entrada pública: iniciar ou enfileirar ---------------- */
+/** Inicia já ou enfileira (uma ativa por vez). Nunca navega/abre tela. */
+export function startOrQueueProduction(
+  fields: QueuedProduction["fields"], projectId: string | null, projectName: string | null,
+): { queued: boolean; position: number } {
+  if (isProductionActive(loadProduction())) {
+    enqueueProduction(fields, projectId, projectName);
+    return { queued: true, position: loadProductionQueue().length };
+  }
+  beginProduction(fields, projectId, projectName);
+  return { queued: false, position: 0 };
+}
+
+function beginProduction(
+  fields: QueuedProduction["fields"], projectId: string | null, projectName: string | null,
+) {
+  const prod = newProduction(fields as never);
+  saveProduction({ ...prod, projectId, projectName,
+    stage: projectId ? "download" : "inspect",
+    message: "Produção em segundo plano iniciada…" });
+  scheduleEvaluate();
+}
+
+/* ---------------- Serviço ---------------- */
+let started = false;
+let runningKey: string | null = null;
+let evaluating = false;
+let evaluatePending = false;
+let evaluateTimer: number | undefined;
+let lastPublishKey = "";
+let watcherKey: string | null = null;
+let lastOpsErrors: string[] = [];
+
+export function startBackgroundProduction() {
+  if (started) return;
+  started = true;
+  subscribeProduction(() => scheduleEvaluate());
+  subscribeAgentRequests(() => scheduleEvaluate());
+  subscribeProductionQueue(() => scheduleEvaluate());
+  presenceListeners.add(() => scheduleEvaluate());
+  void listen<{ context: string; contextId: string | null; content: string }>(
+    "ai-edit:ops", event => { void onCuesOps(event.payload); });
+  // Progresso discreto (TaskCenter/estado), sem tocar na tela.
+  for (const eventName of ["media-task-progress", "transcription-progress", "alignment-progress"]) {
+    void listen<{ projectId?: string; assetId?: string; percent?: number;
+      message?: string; completed?: number; total?: number }>(eventName, event => {
+      const prod = loadProduction();
+      if (!prod || prod.status !== "running") return;
+      if (event.payload.projectId && event.payload.projectId !== prod.projectId) return;
+      const percent = typeof event.payload.percent === "number" ? event.payload.percent
+        : event.payload.total ? Math.round((event.payload.completed ?? 0) / event.payload.total * 100) : null;
+      updateProduction({ percent, ...(event.payload.message ? { message: event.payload.message } : {}) });
+    });
+  }
+  scheduleEvaluate();
+}
+
+function scheduleEvaluate() {
+  evaluatePending = true;
+  window.clearTimeout(evaluateTimer);
+  evaluateTimer = window.setTimeout(() => { void evaluate(); }, 150);
+}
+
+async function evaluate() {
+  if (evaluating) return; // evaluatePending faz reavaliar ao terminar
+  evaluating = true;
+  evaluatePending = false;
+  try {
+    const prod = loadProduction();
+    if (!prod || prod.status === "completed" || prod.status === "failed") {
+      if (prod) saveLastProductionSummary(prod);
+      const next = dequeueProduction();
+      if (next) beginProduction(next.fields, next.projectId, next.projectName);
+      return;
+    }
+    if (prod.projectId && prod.assetId) void ensureCuesWatcher(prod);
+    if (prod.status === "waiting_agent") {
+      const pending = pendingAgentRequests(prod.projectId ?? undefined, prod.assetId ?? undefined);
+      const stillWaiting = pending.some(r => r.id === prod.agentRequestId)
+        || pending.some(r => r.kind === prod.stage && r.productionId === prod.id);
+      if (!stillWaiting && isAgentStep(prod.stage as ProductionStep)) {
+        // Pedido fechado (pelo serviço, pelo editor ou detecção): retoma.
+        const remaining = productionStepsAfter(prod.stage as ProductionStep, prod);
+        updateProduction({ agentRequestId: null, error: null });
+        if (remaining.length) await runSteps(prod, remaining);
+        else finishProduction(prod);
+      }
+      return;
+    }
+    if (prod.status === "paused") {
+      if (prod.projectId && prod.assetId && isEditorPresent(prod.projectId, prod.assetId)) return;
+      updateProduction({ status: "running", error: null, message: "Retomando produção em segundo plano…" });
+      await runFromCurrentStage(loadProduction()!);
+      return;
+    }
+    if (prod.status === "running") await runFromCurrentStage(prod);
+  } catch (e) {
+    const prod = loadProduction();
+    if (prod && prod.status !== "completed")
+      updateProduction({ stage: "failed", status: "failed", error: String(e),
+        message: "Falha na produção em segundo plano." });
+  } finally {
+    evaluating = false;
+    if (evaluatePending) scheduleEvaluate();
+  }
+}
+
+async function runFromCurrentStage(prod: AiProduction) {
+  const key = `${prod.id}:${prod.stage}`;
+  if (runningKey === key) return;
+  // Etapas iniciais (inspect→trim) e retomada após fechar o app.
+  if (["inspect", "create_project", "download", "trim"].includes(prod.stage) || !prod.assetId) {
+    await runPipelineStart(prod);
+    return;
+  }
+  const at = prod.steps.indexOf(prod.stage as ProductionStep);
+  await runSteps(prod, at >= 0 ? prod.steps.slice(at) : prod.steps);
+}
+
+/** inspect → criar projeto (se preciso) → baixar → recortar. Sem navegar. */
+async function runPipelineStart(prod: AiProduction) {
+  const key = `${prod.id}:start`;
+  if (runningKey === key) return;
+  runningKey = key;
+  try {
+    updateProduction({ stage: "inspect", status: "running", error: null, message: "Consultando o vídeo…" });
+    const info = await runTrackedTask("download", "Consultar vídeo (produção em segundo plano)",
+      () => invoke<{ title: string; durationMs?: number | null }>("nova_inspect_youtube", { url: prod.url }));
+    const endMs = prod.endMs ?? info.durationMs ?? null;
+    if (endMs === null || endMs - prod.startMs < 300)
+      throw new Error("Recorte inválido para a duração do vídeo.");
+    let projectId = prod.projectId;
+    let projectName = prod.projectName;
+    if (!projectId) {
+      projectName = (prod.name ?? info.title ?? "Produção").slice(0, 80);
+      updateProduction({ stage: "create_project", message: `Criando projeto "${projectName}"…` });
+      const project = await invoke<{ id: string }>("create_project",
+        { name: projectName, projectType: "original" });
+      projectId = project.id;
+      updateProduction({ projectId, projectName });
+    }
+    let assetId = prod.assetId;
+    let assetName = prod.assetName;
+    if (!assetId) {
+      updateProduction({ stage: "download", percent: 1, message: `Baixando "${info.title}"…` });
+      const cached = await runTrackedTask("download", "Baixar vídeo original (segundo plano)",
+        () => invoke<{ videoId: string; title: string }>("nova_prepare_youtube_cache",
+          { projectId, url: prod.url, maxHeight: prod.quality }));
+      updateProduction({ stage: "trim", percent: null, message: "Recortando o trecho…",
+        artifacts: [{ kind: "video_original", id: cached.videoId, name: cached.title }] });
+      const asset = await runTrackedTask("trim", "Recortar vídeo (segundo plano)",
+        () => invoke<Asset>("nova_trim_youtube_cache",
+          { projectId, videoId: cached.videoId, startMs: prod.startMs, endMs }));
+      assetId = asset.id; assetName = asset.name;
+      updateProduction({ assetId, assetName,
+        artifacts: [{ kind: "video_original", id: cached.videoId, name: cached.title },
+          { kind: "clip", id: asset.id, name: asset.name }] });
+    }
+    const fresh = loadProduction()!;
+    if (!fresh.steps.length) { finishProduction(fresh); return; }
+    runningKey = null;
+    await runSteps(fresh, fresh.steps);
+  } finally {
+    if (runningKey === key) runningKey = null;
+  }
+}
+
+const loadCues = (prod: AiProduction) =>
+  invoke<AiCue[]>("load_project_subtitles", { projectId: prod.projectId, assetId: prod.assetId });
+const loadTranslations = (prod: AiProduction) =>
+  invoke<Translation[]>("load_project_translations", { projectId: prod.projectId, assetId: prod.assetId })
+    .catch(() => [] as Translation[]);
+
+async function runSteps(prodIn: AiProduction, steps: ProductionStep[]) {
+  const key = `${prodIn.id}:steps:${steps.join(",")}`;
+  if (runningKey === key) return;
+  runningKey = key;
+  try {
+    for (const step of steps) {
+      const prod = loadProduction() ?? prodIn;
+      if (!prod.projectId || !prod.assetId) throw new Error("Produção sem projeto/mídia.");
+      // Conflito com a tela dele: etapas que mutam cues pausam (sem tomar
+      // a tela); pedidos ao agente podem esperar com o editor aberto.
+      if ((step === "transcribe" || step === "align")
+        && isEditorPresent(prod.projectId, prod.assetId)) {
+        updateProduction({ stage: step, status: "paused", percent: null, error: null,
+          message: "Pausado: o editor deste projeto está aberto. Feche o editor para a produção retomar em segundo plano." });
+        return;
+      }
+      if (isAgentStep(step)) {
+        const asked = await requestAgentStage(prod, step as AgentRequestKind);
+        if (asked === "skip") continue; // didática já autorada
+        return; // waiting_agent — retoma quando o pedido fechar
+      }
+      updateProduction({ stage: step, status: "running", percent: null, error: null,
+        message: { transcribe: "Transcrevendo…", align: "Alinhando palavras…",
+          export: "Exportando pacote…", send_ihub: "Enviando lição (rascunho) para o iHub…" }[step as "transcribe" | "align" | "export" | "send_ihub"] });
+      if (step === "transcribe") {
+        const result = await runTrackedTask("transcription", "Transcrever vídeo (segundo plano)",
+          () => invoke<{ cues: AiCue[]; language?: string | null }>("nova_transcribe_media", {
+            projectId: prod.projectId, assetId: prod.assetId,
+            language: prod.language, localModel: "small",
+          }));
+        if (!result.cues.length) throw new Error("A transcrição não encontrou fala neste vídeo.");
+        const cues = result.cues.map(c => ({ ...c,
+          language: result.language ?? prod.language ?? null,
+          wordAlignment: null, wordAlignmentHash: null, words: c.words ?? [] }));
+        await invoke("save_project_subtitles", { projectId: prod.projectId, assetId: prod.assetId, cues });
+        await invoke("save_project_translations", { projectId: prod.projectId, assetId: prod.assetId, translations: [] });
+        await invoke("clear_project_editorial_result", { projectId: prod.projectId, assetId: prod.assetId })
+          .catch(() => undefined);
+        updateProduction({ cuesCount: cues.length, translationsCount: 0 });
+      } else if (step === "align") {
+        const cues = await loadCues(prod);
+        if (!cues.length) throw new Error("Nada para alinhar (sem cues).");
+        const language = prod.language ?? cues.find(c => c.language)?.language ?? null;
+        if (!language && cues.some(c => c.wordAlignment !== "whisperx" && c.text.trim()))
+          throw new Error("Idioma da fala não registrado: informe language na op de produção para alinhar em segundo plano.");
+        await runTrackedTask("transcription", "Alinhar palavras com WhisperX (segundo plano)",
+          () => invoke("align_project_subtitles",
+            { projectId: prod.projectId, assetId: prod.assetId, language }));
+      } else if (step === "export") {
+        if (!prod.exportPath)
+          throw new Error("Export em segundo plano exige exportPath na op (sem diálogo de salvar).");
+        const payload = await buildPackage(prod);
+        const bytes = Array.from(new TextEncoder().encode(JSON.stringify(payload, null, 2)));
+        await runTrackedTask("export", "Exportar pacote (segundo plano)",
+          () => invoke("save_generated_json", { path: prod.exportPath, bytes }));
+        updateProduction({ artifacts: [...(loadProduction()?.artifacts ?? []),
+          { kind: "package", path: prod.exportPath }] });
+      } else if (step === "send_ihub") {
+        const didactics = prod.didactics
+          ?? loadStoredDidactics(prod.projectId, prod.assetId);
+        const result = await sendPackageToIhub(await buildPackage(prod), didactics);
+        updateProduction({ ihub: result });
+        if (result.status === "error")
+          throw new Error(result.error ?? "Falha no envio ao iHub.");
+        if (result.adminUrl)
+          updateProduction({ artifacts: [...(loadProduction()?.artifacts ?? []),
+            { kind: result.status === "duplicate" ? "ihub_duplicate" : "ihub_lesson",
+              id: result.lessonId != null ? String(result.lessonId) : undefined,
+              name: result.adminUrl }] });
+      }
+    }
+    finishProduction(loadProduction() ?? prodIn);
+  } finally {
+    if (runningKey === key) runningKey = null;
+  }
+}
+
+function finishProduction(prod: AiProduction) {
+  const ihub = loadProduction()?.ihub ?? prod.ihub;
+  updateProduction({ stage: "done", status: "completed", percent: 100, error: null,
+    agentRequestId: null,
+    message: ihub?.status === "duplicate"
+      ? "Produção concluída: lição já existia no iHub (duplicata bloqueada)."
+      : ihub?.status === "created"
+        ? "Produção concluída: lição criada como rascunho no iHub."
+        : "Produção concluída em segundo plano." });
+  const done = loadProduction();
+  if (done) saveLastProductionSummary(done);
+  scheduleEvaluate(); // próxima da fila, se houver
+}
+
+/** Cria/reaproveita o pedido da etapa e pausa em waiting_agent. */
+async function requestAgentStage(
+  prod: AiProduction, kind: AgentRequestKind,
+): Promise<"waiting" | "skip"> {
+  const cues = await loadCues(prod);
+  if (!cues.length) throw new Error("Sem cues para a etapa do agente.");
+  const translations = await loadTranslations(prod);
+  if (kind === "didactics" && prod.didactics) return "skip"; // já autorada nesta produção
+  const requestCues = cues.map(c => ({ id: c.id, startMs: c.startMs, endMs: c.endMs, text: c.text,
+    ...(kind === "didactics"
+      ? { translation: translations.find(t => t.id === c.id)?.text ?? null } : {}) }));
+  const { request, reused } = upsertAgentRequest(createAgentRequest({
+    kind, projectId: prod.projectId!, assetId: prod.assetId!, cues: requestCues,
+    source: "production", productionId: prod.id,
+  }));
+  if (kind === "translate" && !reused) {
+    // Pedido novo de tradução substitui traduções atuais (detecção inequívoca).
+    await invoke("save_project_translations",
+      { projectId: prod.projectId, assetId: prod.assetId, translations: [] }).catch(() => undefined);
+  }
+  updateProduction(productionWaitingAgentPatch(kind, request.id, cues.length,
+    kind === "translate" && !reused ? 0 : translations.length, waitingAgentMessage(kind)));
+  void ensureCuesWatcher(loadProduction() ?? prod);
+  return "waiting";
+}
+
+/* ---------------- Pacote iHub (mesmo payload do export_package) ---------------- */
+async function buildPackage(prod: AiProduction): Promise<unknown> {
+  const assets = await invoke<Asset[]>("list_project_media", { projectId: prod.projectId });
+  const asset = assets.find(a => a.id === prod.assetId) ?? assets.find(a => a.kind === "video");
+  if (!asset) throw new Error("Este projeto ainda não tem mídia associada.");
+  const [cues, translations] = await Promise.all([loadCues(prod), loadTranslations(prod)]);
+  const editorial = await invoke<{ suggestions?: any[] } | null>("load_project_editorial_result",
+    { projectId: prod.projectId, assetId: asset.id, cues }).catch(() => null);
+  const suggestions = Array.isArray(editorial?.suggestions) ? editorial.suggestions : [];
+  const captions = cues.map((cue, index) => {
+    const suggestion = suggestions.find((item: any) => item.cue_id === cue.id);
+    const lineTranslation = translations.find(t => t.id === cue.id);
+    return {
+      id: cue.id, order: index + 1, start_ms: cue.startMs, end_ms: cue.endMs,
+      language: cue.language ?? null, text: cue.text,
+      word_alignment_engine: cue.wordAlignment ?? null,
+      translation_pt: suggestion?.approved_pt ?? lineTranslation?.text ?? "",
+      word_alignment: (cue.words ?? []).map(w => ({ text: w.text, start_ms: w.startMs, end_ms: w.endMs })),
+      word_translations: Array.isArray(suggestion?.word_translations)
+        ? suggestion.word_translations.map((w: any) => ({
+            word_id: w.word_id, order: w.order, leading: w.leading ?? "",
+            text: w.surface, start_ms: w.start_ms, end_ms: w.end_ms, translation_pt: w.pt }))
+        : [],
+    };
+  });
+  return {
+    contract: "nova-generator-media-editor/1.0", version: 1,
+    project: { id: prod.projectId, name: prod.projectName },
+    assets: [{
+      asset_id: asset.id, file_name: asset.name, kind: asset.kind, size_bytes: asset.sizeBytes,
+      relative_path: asset.relativePath, source: asset.source,
+      duration_ms: asset.durationMs ?? null, source_video_id: asset.sourceVideoId ?? null,
+      source_start_ms: asset.sourceStartMs ?? null, source_end_ms: asset.sourceEndMs ?? null,
+      subtitles: { language: cues.find(c => c.language)?.language ?? null, captions },
+    }],
+    generated_at: new Date().toISOString(),
+  };
+}
+
+/* ---------------- Watcher de cues headless (ops de resposta) ---------------- */
+async function ensureCuesWatcher(prod: AiProduction) {
+  if (!prod.projectId || !prod.assetId) return;
+  if (isEditorPresent(prod.projectId, prod.assetId)) return; // editor aplica
+  const contextId = `${prod.projectId}-${prod.assetId}`;
+  if (watcherKey !== contextId) {
+    watcherKey = contextId;
+    try {
+      await invoke("ai_edit_context_watch_start", { context: "cues", contextId });
+    } catch { watcherKey = null; return; }
+  }
+  await publishCuesState(prod);
+}
+
+async function publishCuesState(prod: AiProduction, force = false) {
+  if (!prod.projectId || !prod.assetId) return;
+  if (isEditorPresent(prod.projectId, prod.assetId)) return; // editor publica
+  const publishKey = [prod.id, prod.stage, prod.status, prod.agentRequestId,
+    prod.cuesCount, prod.translationsCount, lastOpsErrors.join("|")].join(":");
+  if (!force && publishKey === lastPublishKey) return;
+  lastPublishKey = publishKey;
+  const [cues, translations] = await Promise.all([
+    loadCues(prod).catch(() => [] as AiCue[]), loadTranslations(prod)]);
+  const state = {
+    version: "1.0", context: "cues", projectId: prod.projectId, assetId: prod.assetId,
+    assetName: prod.assetName, background: true,
+    production: loadProduction(), ihub: loadProduction()?.ihub ?? loadIhubSend(),
+    agentRequests: pendingAgentRequests(prod.projectId, prod.assetId),
+    cuesCount: cues.length, translationsCount: translations.length,
+    alignedCues: cues.filter(c => c.wordAlignment === "whisperx").length,
+    lastOpsErrors,
+    cues: cues.map(c => ({ id: c.id, startMs: c.startMs, endMs: c.endMs, text: c.text,
+      speaker: c.speaker ?? null, language: c.language ?? null,
+      translation: translations.find(t => t.id === c.id)?.text ?? null, words: c.words ?? [] })),
+  };
+  await invoke("ai_edit_context_write_state", {
+    context: "cues", contextId: `${prod.projectId}-${prod.assetId}`,
+    payload: JSON.stringify(state, null, 2),
+  }).catch(() => undefined);
+}
+
+async function onCuesOps(payload: { context: string; contextId: string | null; content: string }) {
+  const prod = loadProduction();
+  if (!prod?.projectId || !prod.assetId || payload.context !== "cues") return;
+  if (payload.contextId !== `${prod.projectId}-${prod.assetId}`) return;
+  if (isEditorPresent(prod.projectId, prod.assetId)) return; // editor aplica
+  const [cues, translations] = await Promise.all([loadCues(prod), loadTranslations(prod)]);
+  const result = applyCueOps({ cues, translations }, payload.content);
+  const errors = [...result.errors];
+  if (result.applied > 0) {
+    try {
+      await invoke("save_project_subtitles",
+        { projectId: prod.projectId, assetId: prod.assetId, cues: result.state.cues });
+      await invoke("save_project_translations",
+        { projectId: prod.projectId, assetId: prod.assetId, translations: result.state.translations });
+    } catch (e) { errors.push("autosave: " + String(e)); }
+  }
+  for (const action of result.actions) {
+    try {
+      if (action.type === "set_didactics") {
+        const didactics = action.didactics as IhubDidactics;
+        saveStoredDidactics(prod.projectId, prod.assetId, didactics);
+        updateProduction({ didactics });
+      } else if (action.type === "complete_agent_request") {
+        const pending = pendingAgentRequests(prod.projectId, prod.assetId);
+        const target = action.id
+          ? pending.filter(r => r.id === action.id) : pending;
+        // Didática só fecha com set_didactics recebido (senão o pedido
+        // continua pendente e o agente corrige sem perder o ponto).
+        const blocked = target.filter(r => r.kind === "didactics"
+          && !loadProduction()?.didactics
+          && !loadStoredDidactics(prod.projectId!, prod.assetId!));
+        if (blocked.length)
+          errors.push("complete_agent_request: envie set_didactics antes de fechar o pedido de didática.");
+        const completable = target.filter(r => !blocked.includes(r));
+        if (!completable.length && action.id && !blocked.length)
+          errors.push(`complete_agent_request: pedido "${String(action.id)}" não encontrado ou já concluído.`);
+        completable.forEach(r => completeAgentRequests({ id: r.id }));
+      } else if (action.type === "send_to_ihub") {
+        const didactics = (action.didactics as IhubDidactics | null)
+          ?? loadProduction()?.didactics
+          ?? loadStoredDidactics(prod.projectId, prod.assetId);
+        const sendResult = await sendPackageToIhub(await buildPackage(prod), didactics);
+        updateProduction({ ihub: sendResult });
+        if (sendResult.status === "error") errors.push(sendResult.error ?? "Falha no envio ao iHub.");
+      } else if (action.type === "export_package") {
+        if (!action.path) errors.push("export_package em segundo plano exige path (sem diálogo).");
+        else {
+          const bytes = Array.from(new TextEncoder()
+            .encode(JSON.stringify(await buildPackage(prod), null, 2)));
+          await invoke("save_generated_json", { path: action.path, bytes });
+        }
+      }
+      // Jobs avulsos fora da produção continuam na tela do editor
+      // (documentado); aqui, aviso no estado para o agente não esperar.
+      else if (["start_transcription", "start_alignment", "start_translation"].includes(String(action.type))) {
+        errors.push(`${String(action.type)}: job avulso fora de produção roda no editor; na produção, use create_production.`);
+      }
+    } catch (e) { errors.push(String(e)); }
+  }
+  lastOpsErrors = errors;
+  // Tradução completa sem fechamento explícito também fecha o pedido.
+  const freshTranslations = result.state.translations;
+  const ready = pendingAgentRequests(prod.projectId, prod.assetId)
+    .filter(r => r.kind === "translate" && r.cues.length > 0
+      && r.cues.every(c => (freshTranslations.find(t => t.id === c.id)?.text ?? "").trim().length > 0));
+  ready.forEach(r => completeAgentRequests({ id: r.id }));
+  const current = loadProduction();
+  if (current?.status === "waiting_agent")
+    updateProduction({ cuesCount: result.state.cues.length,
+      translationsCount: freshTranslations.length });
+  if (current) await publishCuesState(current, true);
+  scheduleEvaluate();
+}

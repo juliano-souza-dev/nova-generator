@@ -6,11 +6,11 @@ import Settings from "./features/settings/Settings";
 import AudioStudio from "./features/audio/AudioStudio";
 import AiEditPanel, { useAiEdit } from "./features/ai-edit/AiEditPanel";
 import { applyProjectOps } from "./features/ai-edit/ops-domains";
-import { loadProduction, newProduction, saveProduction, subscribeProduction, updateProduction, type AiProduction } from "./features/ai-edit/production";
+import { loadProduction, loadProductionQueue, subscribeProduction, subscribeProductionQueue, type AiProduction, type QueuedProduction } from "./features/ai-edit/production";
+import { loadLastProductionSummary, startBackgroundProduction, startOrQueueProduction } from "./features/ai-edit/background-production";
 import { loadAgentRequests, pendingFromList, subscribeAgentRequests, type AgentRequest } from "./features/ai-edit/agent-requests";
 import { loadIhubSend, subscribeIhubSend } from "./features/ihub/ihub";
 import type { IhubSendState } from "./features/ihub/didactics";
-import { runTrackedTask } from "./features/tasks/TaskCenter";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowLeft, ArrowRight, Check, Clock3, Copy, FolderKanban, Layers3,
@@ -58,6 +58,11 @@ export default function App() {
   const [error, setError] = useState("");
   const [production, setProduction] = useState<AiProduction | null>(() => loadProduction());
   useEffect(() => subscribeProduction(setProduction), []);
+  const [productionQueue, setProductionQueue] = useState<QueuedProduction[]>(() => loadProductionQueue());
+  useEffect(() => subscribeProductionQueue(setProductionQueue), []);
+  // Produção QUIETA em segundo plano: serviço invisível, sem navegar,
+  // sem abrir projeto/editor, sem roubar foco (Juliano, 21/12/2026).
+  useEffect(() => { startBackgroundProduction(); }, []);
   const [agentRequests, setAgentRequests] = useState<AgentRequest[]>(() => loadAgentRequests());
   useEffect(() => subscribeAgentRequests(setAgentRequests), []);
   const pendingRequests = pendingFromList(agentRequests);
@@ -130,7 +135,11 @@ export default function App() {
 
   const projectsAi = useAiEdit({
     context: "projects",
-    state: { version: "1.0", context: "projects", view, production, ihub: production?.ihub ?? ihubSend, agentRequests: pendingRequests,
+    state: { version: "1.0", context: "projects", view, production, background: true,
+      productionQueue: productionQueue.map(q => ({ id: q.id, url: q.fields.url, name: q.fields.name,
+        steps: q.fields.steps, projectId: q.projectId, queuedAt: q.queuedAt, status: "queued" })),
+      lastProduction: loadLastProductionSummary(),
+      ihub: production?.ihub ?? ihubSend, agentRequests: pendingRequests,
       projects: projects.map(p => ({ id: p.id, name: p.name, status: p.status, project_type: p.project_type, mediaAssetId: p.media_asset_id ?? null })) },
     onOps: async content => {
       const result = applyProjectOps({ projects }, content);
@@ -149,26 +158,11 @@ export default function App() {
             const project = projects.find(p => p.id === action.id);
             if (project) openProject(project); else errors.push("projeto sumiu da lista.");
           } else if (action.type === "create_production") {
-            // Produção ponta a ponta: consulta o vídeo (nome do projeto =
-            // título, se não dado), cria projeto "Mídia e legendas", abre e
-            // a biblioteca/editor executam download→recorte→pipeline,
-            // publicando etapa/progresso no estado para o agente acompanhar.
-            const prod = saveProduction(newProduction(action as never))!;
-            try {
-              const info = await runTrackedTask("download", "Consultar vídeo (IA)",
-                () => invoke<{ title: string; durationMs?: number | null }>("nova_inspect_youtube", { url: prod.url }));
-              const name = (prod.name ?? info.title ?? "Produção").slice(0, 80);
-              updateProduction({ stage: "create_project", message: `Criando projeto "${name}"…` });
-              const project = await invoke<Project>("create_project", { name, projectType: "original" });
-              updateProduction({ projectId: project.id, projectName: name, stage: "download",
-                message: "Projeto criado. Baixando o vídeo…" });
-              await refreshProjects();
-              setActiveProject(project); setView("project");
-            } catch (e) {
-              updateProduction({ stage: "failed", status: "failed", error: String(e),
-                message: "Falha ao iniciar a produção." });
-              throw e;
-            }
+            // Produção em segundo plano, sem abrir telas: cria o projeto e
+            // roda o pipeline quieta (ou enfileira, se já houver uma ativa).
+            // A tela atual do Juliano não muda; progresso só pelo estado
+            // publicado e pelo indicador discreto do TaskCenter.
+            startOrQueueProduction(action as never, null, null);
           } else if (action.type === "delete_project") {
             await invoke("delete_project", { id: action.id }); await refreshProjects();
           }

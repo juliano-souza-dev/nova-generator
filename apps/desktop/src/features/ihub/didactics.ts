@@ -185,3 +185,28 @@ export function validateIhubTokenFormat(value: string): { ok: true } | { error: 
     return { error: "Token em formato inesperado: cole o token pessoal gerado no admin do iHub (começa com ihub_pat_)." };
   return { ok: true };
 }
+
+/* Didática autorada pelo agente (etapa didactics / op set_didactics),
+ * guardada por projeto+mídia para a etapa send_ihub e para um send_to_ihub
+ * manual posterior no mesmo projeto. Só conteúdo editorial (sem segredo —
+ * validada antes de guardar); localStorage pode recusar payloads grandes
+ * (áudio base64), nesse caso a produção em andamento ainda a carrega. */
+const storedDidacticsKey = (projectId: string, assetId: string) =>
+  `nova-ihub-didactics:${projectId}:${assetId}`;
+
+export function saveStoredDidactics(projectId: string, assetId: string,
+  didactics: IhubDidactics): boolean {
+  try {
+    localStorage.setItem(storedDidacticsKey(projectId, assetId), JSON.stringify(didactics));
+    return true;
+  } catch { return false; }
+}
+
+export function loadStoredDidactics(projectId: string, assetId: string): IhubDidactics | null {
+  try {
+    const raw = localStorage.getItem(storedDidacticsKey(projectId, assetId));
+    if (!raw) return null;
+    const validated = validateDidactics(JSON.parse(raw));
+    return "didactics" in validated ? validated.didactics : null;
+  } catch { return null; }
+}

@@ -1,23 +1,31 @@
 /**
- * Pedidos ao agente (Jokeborg) no modo IA.
+ * Pedidos ao agente (Jokeborg) no modo IA — etapas editoriais sem interface.
  *
- * A tradução NÃO é feita por provedor externo (provedor externo saiu): quando o pipeline
- * de produção, um job start_translation ou o botão manual "Traduzir" pede
- * tradução, o app cria um AgentRequest pendente com as cues completas,
- * publica no ai-edit-state.json (agentRequests) e espera. O agente traduz
- * escrevendo ops set_translation (contexto "cues") e, se quiser, fecha com
- * a op complete_agent_request. Sem op de fechamento, o app detecta sozinho:
- * todas as cues do pedido com tradução não-vazia ⇒ pedido completed e o
- * fluxo (produção/job) segue.
+ * Tradução, divisão por falante e didática NÃO são feitas por provedor
+ * externo nem na interface: quando o pipeline de produção (ou um job/botão)
+ * chega numa dessas etapas, o app cria um AgentRequest pendente com as cues
+ * completas, publica no ai-edit-state.json (agentRequests), pausa em
+ * waiting_agent e espera. O agente responde no contexto "cues":
+ *  - kind "divide": ops split_cue (quantas precisar, pode ser nenhuma) e
+ *    fecha com complete_agent_request;
+ *  - kind "translate": ops set_translation por cue; sem fechamento
+ *    explícito, o app detecta sozinho (todas as cues traduzidas ⇒ completed);
+ *  - kind "didactics": op set_didactics com o payload completo e fecha com
+ *    complete_agent_request.
+ * Ao fechar, o fluxo (produção/job) retoma sozinho da próxima etapa.
+ * Speaker/shadowing NÃO entram aqui: continuam manuais do Juliano.
  *
  * Persistido em localStorage: sobrevive à troca de tela (editor → biblioteca
- * → projetos) e ao fechar/reabrir o editor.
+ * → projetos) e ao fechar/reabrir o app/editor (retomada do mesmo ponto).
  */
-export type AgentRequestCue = { id: string; startMs: number; endMs: number; text: string };
+export type AgentRequestKind = "divide" | "translate" | "didactics";
+export type AgentRequestCue = { id: string; startMs: number; endMs: number; text: string;
+  /** Tradução atual da cue (pedido de didática: cues já divididas/traduzidas). */
+  translation?: string | null };
 export type AgentRequestSource = "production" | "job" | "manual";
 export type AgentRequest = {
   id: string;
-  kind: "translate";
+  kind: AgentRequestKind;
   context: "cues";
   projectId: string;
   assetId: string;
@@ -32,7 +40,14 @@ export type AgentRequest = {
   completedAt: string | null;
 };
 
-export const WAITING_AGENT_MESSAGE = "Aguardando a IA (Jokeborg) traduzir…";
+export const WAITING_AGENT_MESSAGES: Record<AgentRequestKind, string> = {
+  divide: "Aguardando a IA (Jokeborg) dividir por falante…",
+  translate: "Aguardando a IA (Jokeborg) traduzir…",
+  didactics: "Aguardando a IA (Jokeborg) montar a didática…",
+};
+export const WAITING_AGENT_MESSAGE = WAITING_AGENT_MESSAGES.translate;
+export const waitingAgentMessage = (kind: AgentRequestKind | null | undefined) =>
+  WAITING_AGENT_MESSAGES[kind ?? "translate"] ?? WAITING_AGENT_MESSAGE;
 
 const KEY = "nova-ai-agent-requests";
 const EVENT = "nova:ai-agent-requests";
@@ -40,7 +55,8 @@ const MAX_KEPT = 20;
 
 let counter = 0;
 
-export function createTranslateRequest(input: {
+export function createAgentRequest(input: {
+  kind: AgentRequestKind;
   projectId: string;
   assetId: string;
   cues: AgentRequestCue[];
@@ -49,11 +65,12 @@ export function createTranslateRequest(input: {
 }): AgentRequest {
   return {
     id: `agent-req-${Date.now()}-${++counter}`,
-    kind: "translate",
+    kind: input.kind,
     context: "cues",
     projectId: input.projectId,
     assetId: input.assetId,
-    cues: input.cues.map(c => ({ id: c.id, startMs: c.startMs, endMs: c.endMs, text: c.text })),
+    cues: input.cues.map(c => ({ id: c.id, startMs: c.startMs, endMs: c.endMs, text: c.text,
+      ...(c.translation !== undefined ? { translation: c.translation } : {}) })),
     targetLanguage: "pt-BR",
     status: "pending",
     createdAt: new Date().toISOString(),
@@ -63,9 +80,20 @@ export function createTranslateRequest(input: {
   };
 }
 
+export function createTranslateRequest(input: {
+  projectId: string;
+  assetId: string;
+  cues: AgentRequestCue[];
+  source: AgentRequestSource;
+  productionId?: string | null;
+}): AgentRequest {
+  return createAgentRequest({ ...input, kind: "translate" });
+}
+
 const sameCues = (a: AgentRequestCue[], b: AgentRequestCue[]) =>
   a.length === b.length && a.every((c, i) => c.id === b[i].id && c.text === b[i].text
-    && c.startMs === b[i].startMs && c.endMs === b[i].endMs);
+    && c.startMs === b[i].startMs && c.endMs === b[i].endMs
+    && (c.translation ?? null) === (b[i].translation ?? null));
 
 /**
  * Insere o pedido na lista. Se já há um pendente para o mesmo projeto+mídia
@@ -85,7 +113,7 @@ export function mergeAgentRequest(list: AgentRequest[], request: AgentRequest):
 }
 
 /** Marca completed (por id, ou todos os pendentes do projeto+mídia). Pura. */
-export function completeInList(list: AgentRequest[], match: { id?: string | null; projectId?: string; assetId?: string }):
+export function completeInList(list: AgentRequest[], match: { id?: string | null; projectId?: string; assetId?: string; kind?: AgentRequestKind }):
   { list: AgentRequest[]; completed: AgentRequest[] } {
   const now = new Date().toISOString();
   const completed: AgentRequest[] = [];
@@ -94,6 +122,7 @@ export function completeInList(list: AgentRequest[], match: { id?: string | null
     if (match.id && r.id !== match.id) return r;
     if (!match.id && match.projectId && r.projectId !== match.projectId) return r;
     if (!match.id && match.assetId && r.assetId !== match.assetId) return r;
+    if (match.kind && r.kind !== match.kind) return r;
     const done = { ...r, status: "completed" as const, completedAt: now };
     completed.push(done);
     return done;
@@ -158,7 +187,7 @@ export function pendingAgentRequests(projectId?: string, assetId?: string): Agen
 }
 
 /** Fecha pedido(s) e persiste. Devolve os que foram fechados agora. */
-export function completeAgentRequests(match: { id?: string | null; projectId?: string; assetId?: string }): AgentRequest[] {
+export function completeAgentRequests(match: { id?: string | null; projectId?: string; assetId?: string; kind?: AgentRequestKind }): AgentRequest[] {
   const { list, completed } = completeInList(loadAgentRequests(), match);
   if (completed.length) saveAgentRequests(list);
   return completed;

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Bot, ChevronDown, ChevronUp, Hourglass } from "lucide-react";
-import { WAITING_AGENT_MESSAGE, type AgentRequest } from "./agent-requests";
+import { waitingAgentMessage, type AgentRequest } from "./agent-requests";
 import "./AiEditPanel.css";
 
 /**
@@ -131,11 +131,18 @@ export function useAiEdit(opts: {
 export default function AiEditPanel({ title, hint, ai, agentRequests }: {
   title: string; hint: string;
   ai: ReturnType<typeof useAiEdit>;
-  /** Pedidos pendentes ao agente nesta tela (tradução) — chip de espera. */
+  /** Pedidos pendentes ao agente (divide/translate/didactics) — chip de espera. */
   agentRequests?: AgentRequest[];
 }) {
   const [expanded, setExpanded] = useState(false);
-  const waiting = (agentRequests ?? []).some(r => r.status === "pending");
+  const pending = (agentRequests ?? []).filter(r => r.status === "pending");
+  const waiting = pending.length > 0;
+  const waitingKind = pending[0]?.kind;
+  const waitingDetail = waitingKind === "divide"
+    ? <>responda com ops <code>split_cue</code> (ou nenhuma) e feche com <code>complete_agent_request</code>.</>
+    : waitingKind === "didactics"
+      ? <>responda com a op <code>set_didactics</code> e feche com <code>complete_agent_request</code>.</>
+      : <>a tradução volta por ops <code>set_translation</code>.</>;
   const badge = ai.watcher === "watching" ? "LIGADO"
     : ai.watcher === "starting" ? "LIGANDO…"
     : ai.watcher === "error" ? "ERRO" : "DESLIGADO";
@@ -143,7 +150,7 @@ export default function AiEditPanel({ title, hint, ai, agentRequests }: {
     <Bot size={15} className="ai-edit-bar-icon"/>
     <b className="ai-edit-bar-title">Editar como IA — {title}</b>
     <span className={`ai-edit-badge ${ai.watcher === "watching" ? "on" : ai.watcher === "error" ? "error" : ""}`}>{badge}</span>
-    {waiting && <span className="ai-edit-waiting" role="status"><Hourglass size={12}/> {WAITING_AGENT_MESSAGE}</span>}
+    {waiting && <span className="ai-edit-waiting" role="status"><Hourglass size={12}/> {waitingAgentMessage(waitingKind)}</span>}
     <span className={`ai-edit-bar-status ${ai.watcher === "error" ? "error" : ""}`} role="status" title={ai.status}>{ai.status}</span>
     <button type="button" className="ai-edit-bar-btn" aria-expanded={expanded}
       onClick={() => setExpanded(v => !v)}>
@@ -155,9 +162,8 @@ export default function AiEditPanel({ title, hint, ai, agentRequests }: {
     {expanded && <div className="ai-edit-details">
       <small className="ai-edit-hint">{hint}</small>
       {waiting && <div className="ai-edit-waiting-detail" role="status">
-        <Hourglass size={13}/> {WAITING_AGENT_MESSAGE} O pedido com as cues está em
-        <code> agentRequests </code> no estado publicado; a tradução volta por ops
-        <code> set_translation</code>.
+        <Hourglass size={13}/> {waitingAgentMessage(waitingKind)} O pedido com as cues está em
+        <code> agentRequests </code> no estado publicado; {waitingDetail}
       </div>}
       {ai.paths
         ? <div className="ai-edit-paths">

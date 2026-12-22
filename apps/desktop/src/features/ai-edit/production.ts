@@ -1,17 +1,23 @@
 import { findSecretField, validateDidactics, type IhubDidactics, type IhubSendState } from "../ihub/didactics";
 
 /**
- * Produção ponta a ponta pelo modo IA (Mídia e legendas):
- * link + recorte → projeto → download → recorte → transcrição →
- * alinhamento → tradução (pedido ao agente Jokeborg, sem provedor externo:
- * status "waiting_agent" até as traduções chegarem via ops) → exportação.
- * O estado da produção vive em localStorage (sobrevive à troca de tela:
- * Projetos → biblioteca → editor) e é publicado no ai-edit-state.json de
- * cada contexto para o agente acompanhar sem olhar a tela. Cada etapa é
- * executada pelos mesmos handlers/comandos da interface (TaskCenter mostra
- * o progresso como se fosse clique).
+ * Produção ponta a ponta pelo modo IA (Mídia e legendas), QUIETA em
+ * segundo plano (Juliano, 21/12/2026: "sem abrir telas"): link + recorte →
+ * projeto → download → recorte → transcrição → alinhamento → divisão por
+ * falante → tradução → didática → envio ao iHub. Divisão/tradução/didática
+ * são pedidos ao agente Jokeborg (status "waiting_agent" até as ops de
+ * resposta chegarem); speaker/shadowing continuam manuais.
+ * Quem executa é o serviço de fundo (background-production.ts), montado no
+ * App sem navegar/trocar de tela/roubar foco — progresso só pelo estado
+ * publicado (ai-edit-state.json) e pelo indicador discreto do TaskCenter.
+ * O estado vive em localStorage (sobrevive a fechar/reabrir o app) e
+ * produções novas entram numa fila quando já há uma ativa.
  */
-export type ProductionStep = "transcribe" | "align" | "translate" | "export" | "send_ihub";
+export type ProductionStep =
+  | "transcribe" | "align" | "divide" | "translate" | "didactics" | "export" | "send_ihub";
+/** Etapas editoriais respondidas pelo agente via agentRequest + ops. */
+export const AGENT_STEPS: ProductionStep[] = ["divide", "translate", "didactics"];
+export const isAgentStep = (step: ProductionStep) => AGENT_STEPS.includes(step);
 export type ProductionStage =
   | "inspect" | "create_project" | "download" | "trim"
   | ProductionStep | "done" | "failed";
@@ -34,9 +40,11 @@ export type AiProduction = {
   /** Resultado do envio ao iHub (draft/duplicata/erro; nunca token). */
   ihub: IhubSendState | null;
   stage: ProductionStage;
-  /** waiting_agent: etapa translate esperando o agente traduzir (sem erro). */
-  status: "running" | "waiting_agent" | "completed" | "failed";
-  /** Pedido de tradução pendente no agent-requests, quando waiting_agent. */
+  /** waiting_agent: etapa editorial esperando o agente (sem erro).
+   *  paused: conflito com tela aberta pelo Juliano (editor do mesmo
+   *  projeto) — retoma sozinho quando o conflito some, sem tomar a tela. */
+  status: "running" | "waiting_agent" | "paused" | "completed" | "failed";
+  /** Pedido ao agente pendente, quando waiting_agent. */
   agentRequestId: string | null;
   percent: number | null;
   message: string;
@@ -101,7 +109,11 @@ export function parseTimeMs(value: unknown): number | null {
 }
 
 export const PRODUCTION_STEPS: ProductionStep[] =
-  ["transcribe", "align", "translate", "export", "send_ihub"];
+  ["transcribe", "align", "divide", "translate", "didactics", "export", "send_ihub"];
+/** Fluxo padrão sem interface (sem steps explícitos, ou atalho "lesson"):
+ *  até a lição rascunho no iHub, sem export/diálogo. */
+export const DEFAULT_PRODUCTION_STEPS: ProductionStep[] =
+  ["transcribe", "align", "divide", "translate", "didactics", "send_ihub"];
 
 /** Valida/normaliza os campos de uma op de produção. Erro = string. */
 export function parseProductionFields(op: Record<string, unknown>):
@@ -130,23 +142,32 @@ export function parseProductionFields(op: Record<string, unknown>):
   }
   if (endMs !== null && endMs - startMs < 300)
     return { error: "recorte precisa ter pelo menos 0,3s (end depois do start)." };
-  // Padrão clássico sem send_ihub: enviar ao iHub é sempre pedido explícito
-  // (step na lista ou didactics presente).
-  let steps: ProductionStep[] = ["transcribe", "align", "translate", "export"];
+  // Sem steps explícitos: fluxo completo sem interface até o iHub.
+  // Com steps explícitos: respeita exatamente o pedido (clássica não envia
+  // se send_ihub não estiver na lista). Atalho "lesson"/"full"/"completo"/
+  // "aula" na lista = fluxo completo.
+  let steps: ProductionStep[] = [...DEFAULT_PRODUCTION_STEPS];
   if (op.steps !== undefined) {
     if (!Array.isArray(op.steps)) return { error: "steps precisa ser uma lista." };
     const aliases: Record<string, ProductionStep> = {
       transcribe: "transcribe", transcription: "transcribe", transcrever: "transcribe",
       align: "align", alignment: "align", alinhar: "align",
+      divide: "divide", divide_speakers: "divide", dividir: "divide", split: "divide",
       translate: "translate", translation: "translate", traduzir: "translate",
+      didactics: "didactics", didatica: "didactics", "didática": "didactics",
       export: "export", export_package: "export", exportar: "export",
       send_ihub: "send_ihub", send_to_ihub: "send_ihub", ihub: "send_ihub",
       enviar_ihub: "send_ihub",
     };
     steps = [];
     for (const raw of op.steps) {
-      const step = typeof raw === "string" ? aliases[raw.toLowerCase()] : undefined;
-      if (!step) return { error: `step desconhecido: "${String(raw)}" (transcribe|align|translate|export|send_ihub).` };
+      const key = typeof raw === "string" ? raw.toLowerCase() : "";
+      if (["lesson", "full", "completo", "aula"].includes(key)) {
+        steps.push(...DEFAULT_PRODUCTION_STEPS);
+        continue;
+      }
+      const step = aliases[key];
+      if (!step) return { error: `step desconhecido: "${String(raw)}" (transcribe|align|divide|translate|didactics|export|send_ihub|lesson).` };
       if (!steps.includes(step)) steps.push(step);
     }
     // ordem canônica do pipeline, independente da ordem pedida
@@ -158,6 +179,8 @@ export function parseProductionFields(op: Record<string, unknown>):
     const validated = validateDidactics(op.didactics);
     if ("error" in validated) return { error: validated.error };
     didactics = validated.didactics;
+    // Didática pronta na op: não precisa pedir de novo na etapa didactics.
+    steps = steps.filter(s => s !== "didactics");
     // Didática só faz sentido enviando: implica a etapa send_ihub.
     if (!steps.includes("send_ihub"))
       steps = PRODUCTION_STEPS.filter(s => s === "send_ihub" || steps.includes(s));
@@ -173,8 +196,10 @@ export function parseProductionFields(op: Record<string, unknown>):
   };
 }
 
-export function newProduction(fields: ReturnType<typeof parseProductionFields> & object): AiProduction {
-  const f = fields as Exclude<ReturnType<typeof parseProductionFields>, { error: string }>;
+export type ProductionFields = Exclude<ReturnType<typeof parseProductionFields>, { error: string }>;
+
+export function newProduction(fields: ProductionFields): AiProduction {
+  const f = fields;
   const now = new Date().toISOString();
   return {
     id: `prod-${Date.now()}`, url: f.url, name: f.name,
@@ -192,20 +217,74 @@ export function newProduction(fields: ReturnType<typeof parseProductionFields> &
   };
 }
 
-/** Patch ao entrar na espera pelo agente na etapa translate (sem erro). */
-export function productionWaitingAgentPatch(agentRequestId: string, cuesCount: number, translationsCount: number): Partial<AiProduction> {
+/** Patch ao entrar na espera pelo agente numa etapa editorial (sem erro). */
+export function productionWaitingAgentPatch(
+  stage: ProductionStep, agentRequestId: string, cuesCount: number, translationsCount: number,
+  message: string,
+): Partial<AiProduction> {
   return {
-    stage: "translate", status: "waiting_agent", agentRequestId,
-    percent: null, error: null, cuesCount, translationsCount,
-    message: "Aguardando a IA (Jokeborg) traduzir…",
+    stage, status: "waiting_agent", agentRequestId,
+    percent: null, error: null, cuesCount, translationsCount, message,
   };
 }
 
-/**
- * O que falta depois que a tradução do agente conclui: os steps pedidos
- * depois de "translate" (export e/ou send_ihub) ou nada (produção termina).
- */
-export function productionStepsAfterTranslate(prod: Pick<AiProduction, "steps">): ProductionStep[] {
-  const at = prod.steps.indexOf("translate");
+/** O que falta depois de uma etapa: os steps pedidos depois dela. */
+export function productionStepsAfter(
+  step: ProductionStep, prod: Pick<AiProduction, "steps">,
+): ProductionStep[] {
+  const at = prod.steps.indexOf(step);
   return at < 0 ? [] : prod.steps.slice(at + 1);
 }
+
+/* ---------------- Fila de produções (segundo plano) ----------------
+ * Uma produção ativa por vez; create_production com outra ativa entra na
+ * fila (persistida) e começa sozinha quando a atual termina/falha — sem
+ * abrir tela nenhuma. A fila guarda os campos já validados da op. */
+export type QueuedProduction = {
+  id: string;
+  fields: ProductionFields;
+  /** Projeto destino quando a op veio do contexto media (import_from_url). */
+  projectId: string | null;
+  projectName: string | null;
+  queuedAt: string;
+};
+const QUEUE_KEY = "nova-ai-production-queue";
+const QUEUE_EVENT = "nova:ai-production-queue";
+
+export function loadProductionQueue(): QueuedProduction[] {
+  try {
+    const raw = localStorage.getItem(QUEUE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed as QueuedProduction[] : [];
+  } catch { return []; }
+}
+export function saveProductionQueue(queue: QueuedProduction[]): QueuedProduction[] {
+  try { localStorage.setItem(QUEUE_KEY, JSON.stringify(queue)); } catch { /* segue em memória */ }
+  if (typeof window !== "undefined")
+    window.dispatchEvent(new CustomEvent(QUEUE_EVENT, { detail: queue }));
+  return queue;
+}
+export function subscribeProductionQueue(fn: (q: QueuedProduction[]) => void): () => void {
+  const handler = (e: Event) => fn((e as CustomEvent<QueuedProduction[]>).detail);
+  window.addEventListener(QUEUE_EVENT, handler);
+  return () => window.removeEventListener(QUEUE_EVENT, handler);
+}
+export function enqueueProduction(
+  fields: QueuedProduction["fields"], projectId: string | null, projectName: string | null,
+): QueuedProduction {
+  const item: QueuedProduction = {
+    id: `prod-queue-${Date.now()}`, fields, projectId, projectName,
+    queuedAt: new Date().toISOString(),
+  };
+  saveProductionQueue([...loadProductionQueue(), item]);
+  return item;
+}
+export function dequeueProduction(): QueuedProduction | null {
+  const [first, ...rest] = loadProductionQueue();
+  if (!first) return null;
+  saveProductionQueue(rest);
+  return first;
+}
+/** Produção ativa = rodando, esperando agente ou pausada por conflito. */
+export const isProductionActive = (p: AiProduction | null) =>
+  !!p && (p.status === "running" || p.status === "waiting_agent" || p.status === "paused");

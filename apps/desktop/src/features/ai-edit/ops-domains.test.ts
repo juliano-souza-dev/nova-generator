@@ -6,8 +6,8 @@
  */
 import assert from "node:assert/strict";
 import { applyCueOps, applyMediaOps, applyProjectOps, applySettingsOps, applyVoiceOps } from "./ops-domains";
-import { completeInList, createTranslateRequest, isRequestTranslated, mergeAgentRequest, pendingFromList, WAITING_AGENT_MESSAGE } from "./agent-requests";
-import { parseProductionFields, productionStepsAfterTranslate, productionWaitingAgentPatch } from "./production";
+import { completeInList, createAgentRequest, createTranslateRequest, isRequestTranslated, mergeAgentRequest, pendingFromList, WAITING_AGENT_MESSAGE, waitingAgentMessage } from "./agent-requests";
+import { DEFAULT_PRODUCTION_STEPS, isProductionActive, parseProductionFields, productionStepsAfter, productionWaitingAgentPatch } from "./production";
 import { findSecretField, validateDidactics, validateIhubBaseUrl, validateIhubTokenFormat } from "../ihub/didactics";
 
 const env = (context: string, ops: unknown[]) => JSON.stringify({ version: "1.0", context, ops });
@@ -81,7 +81,7 @@ const prod = applyProjectOps({ projects: [] }, env("projects", [
 ]));
 assert.equal(prod.applied, 2); assert.equal(prod.errors.length, 2);
 assert.equal(prod.actions[0].startMs, 0); assert.equal(prod.actions[0].endMs, 58000);
-assert.deepEqual(prod.actions[0].steps, ["transcribe", "align", "translate", "export"]);
+assert.deepEqual(prod.actions[0].steps, DEFAULT_PRODUCTION_STEPS); // sem steps: fluxo completo sem interface
 assert.deepEqual(prod.actions[1].steps, ["transcribe", "translate"]); // ordem canônica
 const mediaProd = applyMediaOps({ assets: [] }, env("media", [
   { op: "import_from_url", url: "https://www.youtube.com/watch?v=x", start: 10, end: "1:10", steps: ["transcribe"] },
@@ -119,14 +119,17 @@ assert.equal(merged3.list[0].id, changed.id);
 assert.equal(pendingFromList(merged3.list, "p1", "a1").length, 1);
 assert.equal(pendingFromList(merged3.list, "outro").length, 0);
 // produção aguardando agente: waiting_agent, sem erro, mensagem certa
-const waiting = productionWaitingAgentPatch(req.id, 2, 0);
+const waiting = productionWaitingAgentPatch("translate", req.id, 2, 0, WAITING_AGENT_MESSAGE);
 assert.equal(waiting.stage, "translate"); assert.equal(waiting.status, "waiting_agent");
 assert.equal(waiting.agentRequestId, req.id); assert.equal(waiting.error, null);
 assert.equal(waiting.message, WAITING_AGENT_MESSAGE);
 assert.ok(waiting.message!.includes("Aguardando a IA (Jokeborg)"));
-// depois da tradução: export se pedido, senão nada (done/completed)
-assert.deepEqual(productionStepsAfterTranslate({ steps: ["transcribe", "align", "translate", "export"] }), ["export"]);
-assert.deepEqual(productionStepsAfterTranslate({ steps: ["transcribe", "translate"] }), []);
+// depois de cada etapa: o que falta no pipeline
+assert.deepEqual(productionStepsAfter("translate", { steps: ["transcribe", "align", "translate", "export"] }), ["export"]);
+assert.deepEqual(productionStepsAfter("translate", { steps: ["transcribe", "translate"] }), []);
+assert.deepEqual(productionStepsAfter("divide", { steps: DEFAULT_PRODUCTION_STEPS }),
+  ["translate", "didactics", "send_ihub"]);
+assert.deepEqual(productionStepsAfter("didactics", { steps: DEFAULT_PRODUCTION_STEPS }), ["send_ihub"]);
 // conclusão automática por traduções completas (contagem + texto não-vazio)
 assert.equal(isRequestTranslated(req, []), false);
 assert.equal(isRequestTranslated(req, [{ id: "c1", text: "Vocês vão ficar bem." }]), false);
@@ -197,15 +200,22 @@ if (!("error" in prodSend)) {
 const prodImplied = parseProductionFields({ url: "https://youtu.be/x", start: 0, end: 30, didactics });
 assert.ok(!("error" in prodImplied));
 if (!("error" in prodImplied))
-  assert.deepEqual(prodImplied.steps, ["transcribe", "align", "translate", "export", "send_ihub"]);
+  // padrão completo, mas didática pronta na op dispensa a etapa didactics
+  assert.deepEqual(prodImplied.steps, ["transcribe", "align", "divide", "translate", "send_ihub"]);
 const prodClassic = parseProductionFields({ url: "https://youtu.be/x", start: 0, end: 30 });
 assert.ok(!("error" in prodClassic));
 if (!("error" in prodClassic)) {
-  assert.deepEqual(prodClassic.steps, ["transcribe", "align", "translate", "export"]);
+  assert.deepEqual(prodClassic.steps, DEFAULT_PRODUCTION_STEPS);
   assert.equal(prodClassic.didactics, null);
 }
+// steps explícitos clássicos: respeita exatamente, sem enviar ao iHub
+const prodExplicit = parseProductionFields({ url: "https://youtu.be/x", start: 0, end: 30,
+  steps: ["transcribe", "align", "translate", "export"] });
+assert.ok(!("error" in prodExplicit));
+if (!("error" in prodExplicit))
+  assert.deepEqual(prodExplicit.steps, ["transcribe", "align", "translate", "export"]);
 assert.ok("error" in parseProductionFields({ url: "https://youtu.be/x", didactics: { moments: [], review: { password: "x" } } }));
-assert.deepEqual(productionStepsAfterTranslate({ steps: ["translate", "export", "send_ihub"] }),
+assert.deepEqual(productionStepsAfter("translate", { steps: ["translate", "export", "send_ihub"] }),
   ["export", "send_ihub"]);
 // URL/token da conexão (validação espelhada no Rust)
 assert.deepEqual(validateIhubBaseUrl("https://ihubenglish.com/"), { baseUrl: "https://ihubenglish.com" });
@@ -214,5 +224,51 @@ assert.ok(!("error" in validateIhubBaseUrl("http://localhost:3000")));
 assert.ok("error" in validateIhubBaseUrl("https://user:pass@ihubenglish.com"));
 assert.ok("ok" in validateIhubTokenFormat("ihub_pat_abcDEF123456"));
 assert.ok("error" in validateIhubTokenFormat("outra-coisa-qualquer"));
+
+// Etapas divide/didactics: pedidos ao agente, ordem canônica, atalho lesson
+const prodLesson = parseProductionFields({ url: "https://youtu.be/x", start: 0, end: 30, steps: ["lesson"] });
+assert.ok(!("error" in prodLesson));
+if (!("error" in prodLesson)) assert.deepEqual(prodLesson.steps, DEFAULT_PRODUCTION_STEPS);
+const prodOrder = parseProductionFields({ url: "https://youtu.be/x", start: 0, end: 30,
+  steps: ["send_ihub", "didactics", "translate", "divide", "align", "transcribe"] });
+assert.ok(!("error" in prodOrder));
+if (!("error" in prodOrder)) assert.deepEqual(prodOrder.steps, DEFAULT_PRODUCTION_STEPS);
+assert.ok("error" in parseProductionFields({ url: "https://youtu.be/x", steps: ["voar"] }));
+const divideReq = createAgentRequest({ kind: "divide", projectId: "p1", assetId: "a1",
+  cues: reqCues, source: "production", productionId: "prod-1" });
+assert.equal(divideReq.kind, "divide");
+assert.equal(waitingAgentMessage("divide"), "Aguardando a IA (Jokeborg) dividir por falante…");
+assert.equal(waitingAgentMessage("didactics"), "Aguardando a IA (Jokeborg) montar a didática…");
+// divide e translate pendentes coexistem (um por kind); fechar um não fecha o outro
+const both = mergeAgentRequest(mergeAgentRequest([], divideReq).list, req).list;
+assert.equal(pendingFromList(both, "p1", "a1").length, 2);
+const closedDivide = completeInList(both, { id: divideReq.id });
+assert.equal(closedDivide.completed.length, 1);
+assert.equal(pendingFromList(closedDivide.list, "p1", "a1")[0].kind, "translate");
+// fechamento sem splits é válido (agente só fecha o pedido)
+const noSplit = applyCueOps({ cues: reqCues, translations: [] }, env("cues", [
+  { op: "complete_agent_request", id: divideReq.id },
+]));
+assert.equal(noSplit.applied, 1); assert.equal(noSplit.errors.length, 0);
+// pedido de didática carrega cues traduzidas
+const didacticsReq = createAgentRequest({ kind: "didactics", projectId: "p1", assetId: "a1",
+  source: "production", productionId: "prod-1",
+  cues: reqCues.map(c => ({ ...c, translation: "tradução" })) });
+assert.equal(didacticsReq.cues[0].translation, "tradução");
+// op set_didactics: válida, inválida e segredo rejeitado
+const setDid = applyCueOps(cue0, env("cues", [
+  { op: "set_didactics", didactics },
+  { op: "set_didactics", didactics: { moments: "não" } },
+  { op: "set_didactics", didactics: { moments: [], token: "segredo" } },
+  { op: "set_didactics" },
+]));
+assert.equal(setDid.applied, 1); assert.equal(setDid.errors.length, 3);
+assert.equal(setDid.actions[0].type, "set_didactics");
+assert.deepEqual(setDid.actions[0].didactics, didactics);
+// fila/segundo plano: ativa = running/waiting_agent/paused
+assert.equal(isProductionActive(null), false);
+assert.equal(isProductionActive({ status: "waiting_agent" } as never), true);
+assert.equal(isProductionActive({ status: "paused" } as never), true);
+assert.equal(isProductionActive({ status: "completed" } as never), false);
 
 console.log("ops-domains: todos os testes passaram");
