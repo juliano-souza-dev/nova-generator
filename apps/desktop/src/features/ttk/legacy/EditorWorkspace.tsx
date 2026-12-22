@@ -970,7 +970,13 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
           const asset = assets.find(item => item.id === visual.assetId);
           if (asset?.kind === "video" && videoRef.current) {
             const expected = (visual.sourceStartMs + next - visual.timelineStartMs) / 1000;
-            if (Math.abs(videoRef.current.currentTime - expected) > 0.22) videoRef.current.currentTime = expected;
+            // Nunca re-seekar com um seek em andamento: seek a cada tick
+            // (40ms) impede o frame de pintar e a prévia fica preta.
+            const drift = Math.abs(videoRef.current.currentTime - expected);
+            if (!videoRef.current.seeking && drift > 0.35) {
+              const limit = Number.isFinite(videoRef.current.duration) && videoRef.current.duration > 0 ? videoRef.current.duration - 0.05 : expected;
+              videoRef.current.currentTime = Math.max(0, Math.min(expected, limit));
+            }
             if (videoRef.current.paused) void videoRef.current.play().catch(() => setLoadError("Não foi possível reproduzir o vídeo."));
           }
         } else {
@@ -1003,7 +1009,10 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
     const asset = visual ? assets.find(item => item.id === visual.assetId) : null;
     if (asset?.kind === "video" && videoRef.current) {
       const expected = (visual!.sourceStartMs + playheadMs - visual!.timelineStartMs) / 1000;
-      if (Math.abs(videoRef.current.currentTime - expected) > 0.15) videoRef.current.currentTime = expected;
+      if (!videoRef.current.seeking && Math.abs(videoRef.current.currentTime - expected) > 0.15) {
+        const limit = Number.isFinite(videoRef.current.duration) && videoRef.current.duration > 0 ? videoRef.current.duration - 0.05 : expected;
+        videoRef.current.currentTime = Math.max(0, Math.min(expected, limit));
+      }
     }
     for (const clip of audioClips) {
       const node = audioRefs.current[clip.id];
@@ -2216,7 +2225,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
       <div className="preview-stage"><div className="preview-media-frame" ref={previewFrameRef}>
         {!previewAsset ? <div className="preview-placeholder"><Play size={27}/><span>Seu vídeo aparecerá aqui</span><small>Adicione uma mídia à timeline para visualizar</small></div> :
           !previewUrl ? <div className="preview-placeholder"><span>Não foi possível carregar esta mídia.</span><small>{loadError || "Verifique se o arquivo continua na pasta do projeto."}</small></div> :
-          previewAsset.kind === "video" ? <video key={previewAsset.id} ref={videoRef} src={previewUrl} muted={!!previewClip?.muted} controls={!playing} style={{ opacity: previewOpacity, transition: "opacity 40ms linear", filter: previewClipFilter, clipPath: previewClipEffectsCss.clipPath, maskImage: previewClipEffectsCss.maskImage, WebkitMaskImage: previewClipEffectsCss.WebkitMaskImage, maskComposite: previewClipEffectsCss.maskComposite, WebkitMaskComposite: previewClipEffectsCss.WebkitMaskComposite }} onLoadedMetadata={event => { const measuredMs = Math.round(event.currentTarget.duration * 1000); if (Number.isFinite(measuredMs) && measuredMs > 0) { setMediaDurations(current => current[previewAsset.id] === measuredMs ? current : { ...current, [previewAsset.id]: measuredMs }); setClips(current => current.map(item => { if (item.assetId !== previewAsset.id) return item; const expand = item.sourceDurationMs == null && item.sourceEndMs === 30000; return { ...item, sourceDurationMs: measuredMs, sourceEndMs: expand ? measuredMs : Math.min(item.sourceEndMs, measuredMs) }; })); } const clip = activeVisualClip?.assetId === previewAsset.id ? activeVisualClip : visualClips.find(item => item.assetId === previewAsset.id && playheadMs >= item.timelineStartMs && playheadMs < clipEnd(item)); if (clip) { const target = Math.max(0, (clip.sourceStartMs + playheadMs - clip.timelineStartMs) / 1000); if (Math.abs(event.currentTarget.currentTime - target) > 0.04) event.currentTarget.currentTime = target; } }} onError={() => setLoadError("Formato não suportado pelo preview do sistema.")}/> :
+          previewAsset.kind === "video" ? <video key={previewAsset.id} ref={videoRef} src={previewUrl} preload="auto" playsInline muted={!!previewClip?.muted} controls={!playing} style={{ opacity: previewOpacity, transition: "opacity 40ms linear", filter: previewClipFilter, clipPath: previewClipEffectsCss.clipPath, maskImage: previewClipEffectsCss.maskImage, WebkitMaskImage: previewClipEffectsCss.WebkitMaskImage, maskComposite: previewClipEffectsCss.maskComposite, WebkitMaskComposite: previewClipEffectsCss.WebkitMaskComposite }} onLoadedMetadata={event => { const measuredMs = Math.round(event.currentTarget.duration * 1000); if (Number.isFinite(measuredMs) && measuredMs > 0) { setMediaDurations(current => current[previewAsset.id] === measuredMs ? current : { ...current, [previewAsset.id]: measuredMs }); setClips(current => current.map(item => { if (item.assetId !== previewAsset.id) return item; const expand = item.sourceDurationMs == null && item.sourceEndMs === 30000; return { ...item, sourceDurationMs: measuredMs, sourceEndMs: expand ? measuredMs : Math.min(item.sourceEndMs, measuredMs) }; })); } const clip = activeVisualClip?.assetId === previewAsset.id ? activeVisualClip : visualClips.find(item => item.assetId === previewAsset.id && playheadMs >= item.timelineStartMs && playheadMs < clipEnd(item)); if (clip) { const rawTarget = Math.max(0, (clip.sourceStartMs + playheadMs - clip.timelineStartMs) / 1000); const target = measuredMs > 0 ? Math.min(rawTarget, Math.max(0, measuredMs / 1000 - 0.05)) : rawTarget; if (Math.abs(event.currentTarget.currentTime - target) > 0.04) event.currentTarget.currentTime = target; } }} onCanPlay={event => { const clip = activeVisualClip?.assetId === previewAsset.id ? activeVisualClip : null; if (clip && !playing && !event.currentTarget.seeking) { const rawTarget = Math.max(0, (clip.sourceStartMs + playheadMs - clip.timelineStartMs) / 1000); const target = Number.isFinite(event.currentTarget.duration) && event.currentTarget.duration > 0 ? Math.min(rawTarget, Math.max(0, event.currentTarget.duration - 0.05)) : rawTarget; if (Math.abs(event.currentTarget.currentTime - target) > 0.15) event.currentTarget.currentTime = target; } }} onError={() => setLoadError("Formato não suportado pelo preview do sistema.")}/> :
           previewAsset.kind === "audio" ? <div className="audio-preview"><AudioLines size={48}/><b>{previewAsset.name}</b><span>Áudio na timeline</span></div> :
           <img src={previewUrl} alt={previewAsset.name} style={{ opacity: previewOpacity, transform: cameraTransform, transition: "opacity 40ms linear", filter: previewClipFilter, clipPath: previewClipEffectsCss.clipPath, maskImage: previewClipEffectsCss.maskImage, WebkitMaskImage: previewClipEffectsCss.WebkitMaskImage, maskComposite: previewClipEffectsCss.maskComposite, WebkitMaskComposite: previewClipEffectsCss.WebkitMaskComposite }}/>} {transitionWhiteOpacity > 0 && <div className="transition-preview-white" style={{opacity:transitionWhiteOpacity}}/>}
         {previewClipGradeCss.tintBackground && <div className="color-grade-tint" style={{background:previewClipGradeCss.tintBackground,opacity:previewClipGradeCss.tintOpacity}}/>}
@@ -2248,7 +2257,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
         })}
         <ElementPreview elements={previewElements} playheadMs={playheadMs} previewScale={previewScale} totalDurationMs={totalDuration} selectedElementId={selectedElementId} playing={playing} envelopeFor={envelopeForOwner}/>
         {safeAreaGuide && <div className="tiktok-safe-area" aria-hidden="true">
-          {TIKTOK_SAFE_AREA.zones.map(zone => <div key={zone.id} className="tiktok-safe-zone" style={{ left: zone.left + "%", top: zone.top + "%", width: (zone.right - zone.left) + "%", height: (zone.bottom - zone.top) + "%" }}><span>{zone.label}</span></div>)}
+          {TIKTOK_SAFE_AREA.zones.map(zone => <div key={zone.id} className="tiktok-safe-zone" title={zone.label} style={{ left: zone.left + "%", top: zone.top + "%", width: (zone.right - zone.left) + "%", height: (zone.bottom - zone.top) + "%" }}/>)}
           <div className="tiktok-safe-useful" style={{ left: TIKTOK_SAFE_AREA.useful.left + "%", top: TIKTOK_SAFE_AREA.useful.top + "%", width: (TIKTOK_SAFE_AREA.useful.right - TIKTOK_SAFE_AREA.useful.left) + "%", height: (TIKTOK_SAFE_AREA.useful.bottom - TIKTOK_SAFE_AREA.useful.top) + "%" }}><span>área útil</span></div>
         </div>}
       </div></div>

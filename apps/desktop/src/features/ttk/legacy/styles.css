@@ -815,8 +815,7 @@
 
 /* Guia de área segura do TikTok (só preview; nunca exporta) */
 .tiktok-safe-area{position:absolute;inset:0;z-index:40;pointer-events:none}
-.tiktok-safe-zone{position:absolute;background:rgba(244,63,94,.16);border:1px dashed rgba(244,63,94,.65);box-sizing:border-box;display:flex;align-items:flex-start;justify-content:center;padding-top:2px}
-.tiktok-safe-zone span{font-size:9px;line-height:1.1;color:#fda4af;background:rgba(0,0,0,.55);padding:1px 4px;border-radius:3px;white-space:nowrap;overflow:hidden;max-width:100%}
-.tiktok-safe-useful{position:absolute;border:1.5px solid rgba(184,243,74,.85);box-sizing:border-box}
-.tiktok-safe-useful span{position:absolute;left:3px;bottom:2px;font-size:9px;color:#B8F34A;background:rgba(0,0,0,.55);padding:1px 4px;border-radius:3px}
+.tiktok-safe-zone{position:absolute;background:rgba(244,63,94,.05);border:1px dashed rgba(244,63,94,.32);box-sizing:border-box}
+.tiktok-safe-useful{position:absolute;border:1px solid rgba(184,243,74,.55);box-sizing:border-box}
+.tiktok-safe-useful span{position:absolute;left:3px;bottom:2px;font-size:8px;color:rgba(184,243,74,.75);background:rgba(0,0,0,.35);padding:0 3px;border-radius:3px}
 .safe-area-warning{font-size:11px;color:#fda4af}
