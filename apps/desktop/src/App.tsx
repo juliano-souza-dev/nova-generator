@@ -13,6 +13,7 @@ import { ensureTiktokProject, loadTiktokProjectState, loadTiktokRegistry, subscr
 import { buildTiktokMomentProject, loadTiktokMomentProjectState, subscribeTiktokMomentProject, type TiktokMomentProjectState } from "./features/ai-edit/tiktok-moment-project";
 import { loadAgentRequests, pendingFromList, subscribeAgentRequests, type AgentRequest } from "./features/ai-edit/agent-requests";
 import { loadIhubSend, subscribeIhubSend } from "./features/ihub/ihub";
+import { cancelHyperframesRender, enqueueHyperframesRender, fetchHyperframesStatus, ihubMomentComposition, loadHyperframesRenders, runRenderQueue, subscribeHyperframesRenders, type HyperframesRender, type HyperframesStatus, type IhubMomentVars } from "./features/hyperframes/hyperframes";
 import { cancelLocalAiTask, enqueueLocalAiTask, fetchLocalAiStatus, loadLocalAiTasks, runQueue, subscribeLocalAiTasks, type LocalAiStatus, type LocalAiTask } from "./features/local-ai/local-ai";
 import type { IhubSendState } from "./features/ihub/didactics";
 import { invoke } from "@tauri-apps/api/core";
@@ -51,7 +52,7 @@ function AppContent() {
   const [view, setView] = useState<View>("home");
   // Aba inicial de Configurações: o indicador discreto da IA local na home
   // abre direto na aba dela (painel completo mora em Configurações).
-  const [settingsTab, setSettingsTab] = useState<"voices" | "local-ai">("voices");
+  const [settingsTab, setSettingsTab] = useState<"voices" | "local-ai" | "hyperframes">("voices");
   const [filter, setFilter] = useState<"all" | ProjectStatus>("all");
   const [search, setSearch] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
@@ -88,6 +89,18 @@ function AppContent() {
   const [localAiStatus, setLocalAiStatus] = useState<LocalAiStatus | null>(null);
   const [localAiTasks, setLocalAiTasks] = useState<LocalAiTask[]>(() => loadLocalAiTasks());
   useEffect(() => subscribeLocalAiTasks(setLocalAiTasks), []);
+  // HyperFrames: status + fila de renders publicados pro Jokeborg
+  // ordenar/acompanhar pelo Modo IA (state.hyperframes).
+  const [hyperframesStatus, setHyperframesStatus] = useState<HyperframesStatus | null>(null);
+  const [hyperframesRenders, setHyperframesRenders] = useState<HyperframesRender[]>(() => loadHyperframesRenders());
+  useEffect(() => subscribeHyperframesRenders(setHyperframesRenders), []);
+  useEffect(() => {
+    const refresh = () => { void fetchHyperframesStatus().then(setHyperframesStatus); };
+    refresh();
+    const timer = window.setInterval(refresh, 4000);
+    void runRenderQueue(); // retoma fila de renders de sessão anterior
+    return () => window.clearInterval(timer);
+  }, []);
   useEffect(() => {
     const refresh = () => { void fetchLocalAiStatus().then(setLocalAiStatus); };
     refresh();
@@ -173,6 +186,7 @@ function AppContent() {
         .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0] ?? ihubSend,
       agentRequests: pendingRequests,
       localAi: { status: localAiStatus, tasks: localAiTasks },
+      hyperframes: { status: hyperframesStatus, renders: hyperframesRenders },
       // Projeto TikTok dos Learning Moments (pós-iHub ou op manual):
       // cortes com clipId/captionId/tempos para o agente montar a
       // narração DEPOIS do roteiro aprovado pelo Juliano.
@@ -296,6 +310,27 @@ function AppContent() {
             enqueueLocalAiTask(action as never);
           } else if (action.type === "local_ai_cancel_task") {
             if (!cancelLocalAiTask(String(action.taskId))) errors.push("tarefa da IA local não encontrada ou já encerrada.");
+          } else if (action.type === "hyperframes_status") {
+            setHyperframesStatus(await fetchHyperframesStatus());
+          } else if (action.type === "hyperframes_download") {
+            await invoke("hyperframes_download"); setHyperframesStatus(await fetchHyperframesStatus());
+          } else if (action.type === "hyperframes_cancel_download") {
+            await invoke("hyperframes_cancel_download");
+          } else if (action.type === "hyperframes_delete") {
+            await invoke("hyperframes_delete"); setHyperframesStatus(await fetchHyperframesStatus());
+          } else if (action.type === "hyperframes_render") {
+            const html = typeof action.html === "string" && action.html.trim()
+              ? action.html
+              : ihubMomentComposition(action.template as IhubMomentVars);
+            enqueueHyperframesRender({
+              title: (action.title as string | null) ?? null,
+              html,
+              outputName: (action.outputName as string | null) ?? null,
+              quality: (action.quality as string | null) ?? null,
+              fps: (action.fps as number | null) ?? null,
+            });
+          } else if (action.type === "hyperframes_cancel_render") {
+            if (!cancelHyperframesRender(String(action.renderId))) errors.push("render HyperFrames não encontrado ou já encerrado.");
           } else if (action.type === "delete_project") {
             await invoke("delete_project", { id: action.id }); await refreshProjects();
           }

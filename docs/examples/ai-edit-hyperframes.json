@@ -1,0 +1,23 @@
+{
+  "version": "1.0",
+  "context": "projects",
+  "ops": [
+    { "op": "hyperframes_status" },
+    { "op": "hyperframes_download", "confirmDownload": true },
+    {
+      "op": "hyperframes_render",
+      "title": "Moment — put your past behind you",
+      "outputName": "moment-put-your-past.mp4",
+      "quality": "looks",
+      "template": {
+        "expression": "put your past behind you",
+        "highlight": ["past", "behind", "you"],
+        "meaningPt": "deixar o passado pra trás",
+        "connected": { "a": "put", "b": "your", "spoken": "putchór" },
+        "exampleEn": "You have to put your past behind you.",
+        "examplePt": "Você precisa deixar o passado pra trás.",
+        "duration": 18
+      }
+    }
+  ]
+}

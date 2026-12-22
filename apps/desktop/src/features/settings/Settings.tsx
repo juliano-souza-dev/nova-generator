@@ -9,6 +9,7 @@ import { deleteDependency, installDependency, listDependencyCatalog, type Depend
 import { ihubConnectionStatus, ihubDisconnect, ihubSaveConnection, ihubTestConnection, type IhubPing } from "../ihub/ihub";
 import { IHUB_DEFAULT_BASE_URL, validateIhubBaseUrl, validateIhubTokenFormat } from "../ihub/didactics";
 import LocalAiPanel from "../local-ai/LocalAiPanel";
+import HyperframesPanel from "../hyperframes/HyperframesPanel";
 import "./Settings.css";
 
 type Dependency = { id: string; required: boolean; version?: string | null; installed: boolean; path?: string | null };
@@ -18,7 +19,7 @@ type Queue = { status?: string; progress?: number | null; progressMode?: "determ
 type CatalogProvider = { id: string; name: string; endpoint: string; defaultModel: string; models?: string[]; keyUrl?: string };
 type Snapshot = { root: string; dependencies: Dependency[]; providers: Provider[]; providerCatalog: { providers: CatalogProvider[] }; voices: { default_voice_id?: string | null; voices?: Voice[] }; queue: Queue };
 
-type Tab = "dependencies" | "voices" | "providers" | "ihub" | "local-ai";
+type Tab = "dependencies" | "voices" | "providers" | "ihub" | "local-ai" | "hyperframes";
 
 export default function Settings({ onBack, initialTab }: { onBack: () => void; initialTab?: Tab }) {
   const [tab, setTab] = useState<Tab>(initialTab ?? "voices");
@@ -369,6 +370,7 @@ export default function Settings({ onBack, initialTab }: { onBack: () => void; i
       <button className={tab === "voices" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("voices")}><AudioLines size={16}/> Biblioteca de vozes</button>
       <button className={tab === "dependencies" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("dependencies")}><Download size={16}/> Biblioteca de dependências</button>
       <button className={tab === "local-ai" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("local-ai")}><Brain size={16}/> IA local</button>
+      <button className={tab === "hyperframes" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("hyperframes")}><WandSparkles size={16}/> HyperFrames</button>
       <button className={tab === "providers" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("providers")}><Cloud size={16}/> Provedores de API</button>
       <button className={tab === "ihub" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("ihub")}><GraduationCap size={16}/> Conexão iHub</button>
     </nav>
@@ -378,6 +380,7 @@ export default function Settings({ onBack, initialTab }: { onBack: () => void; i
     {notice && <div className="settings-alert success">{notice}</div>}
 
     {tab === "local-ai" && <LocalAiPanel />}
+    {tab === "hyperframes" && <HyperframesPanel />}
 
     {tab === "dependencies" && <section className="settings-panel">
       <div className="settings-panel-head"><div><span className="eyebrow">RECURSOS DO SISTEMA</span><h2>Biblioteca de dependências</h2><p>Veja quanto cada modelo e recurso ocupa, delete o que não estiver usando e baixe de novo quando precisar. Projetos, vozes e áudios nunca são apagados aqui.</p></div><button className="primary-button" onClick={() => void synchronize()} disabled={busy || queueActive || busyItemId !== null}><RefreshCw size={15}/>{queueActive ? "Sincronizando..." : "Sincronizar dependências"}</button></div>

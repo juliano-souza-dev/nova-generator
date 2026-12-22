@@ -1380,3 +1380,40 @@ Limites honestos: modelo 4B em CPU gera ~12–15 tok/s (minutos por lição,
 não segundos); rascunho de tradução aproveitável na maioria das cues, mas
 erra idiom/contexto; connected speech e exemplos criativos continuam
 fracos sozinhos — revisão do Jokeborg é obrigatória, não opcional.
+
+## HyperFrames — motor motion (v0.4.0, 22/12/2026)
+
+Pedido do Juliano após ler a documentação oficial: HyperFrames
+(HeyGen, **Apache-2.0 — grátis, comercial livre, sem conta**) como
+motor de exportação motion **ao lado do TTK atual** (fallback intacto).
+Vídeo = HTML animado (GSAP), Chrome headless captura frame a frame,
+FFmpeg codifica; determinístico. Runtime sob demanda igual à IA local:
+**nada baixa sem ação explícita** — clique em Configurações → aba
+HyperFrames (custo avisado antes: **~350 MB** = Node 22 ~35 MB +
+CLI `hyperframes@0.10.63` pinado + Chrome headless ~286 MB) ou op
+`hyperframes_download` com `confirmDownload:true`. Download com
+progresso visível, cancelável, checksum SHA-256 conferido (Node e GSAP
+fixos conhecidos). Telemetria do CLI desligada. GSAP vai local na
+composição (`assets/gsap.min.js`) — render offline.
+
+Ops (contexto `projects`): `hyperframes_status`,
+`hyperframes_download` (confirmDownload:true),
+`hyperframes_cancel_download`, `hyperframes_delete` (confirm:true),
+`hyperframes_render`, `hyperframes_cancel_render` (renderId).
+`hyperframes_render` aceita `html` (composição completa gerada pelo
+Jokeborg) **ou** `template` iHub `{expression, meaningPt, highlight?,
+connected?{a,b,spoken}, exampleEn?, examplePt?, duration?}` — fundo
+vivo, expressão palavra a palavra, significado, connected speech com
+arco e palavras juntando até a forma falada, karaoke do exemplo,
+endcard; safe area calibrada (útil x 3–84%, y 10–83%). Campos
+opcionais: `title`, `outputName`, `quality` (draft|looks|delivery),
+`fps`. Fila sequencial visível na Central de processamento e no
+painel; estado publicado em `hyperframes: {status, renders}` com
+`outputPath` do MP4 quando pronto. Exemplo:
+`docs/examples/ai-edit-hyperframes.json`.
+
+Limites honestos: render leva minutos em segundo plano (~3,3 s de
+render por segundo de vídeo em CPU/software GL no teste; micro-aula
+de 60–110 s ≈ 4–8 min) — não é instantâneo como o export TTK atual,
+que continua sendo o fallback rápido. Projeto jovem (releases quase
+diárias): CLI pinado em 0.10.63 até decisão de atualizar.

@@ -447,6 +447,42 @@ export function applyProjectOps(initial: ProjectAiState, content: string): AiOpR
         if (!str(op.taskId)) return "taskId é obrigatório.";
         actions.push({ type: "local_ai_cancel_task", taskId: op.taskId }); return null;
       }
+      // HyperFrames (motor motion, Juliano 22/12/2026): Jokeborg gera a
+      // composição (template iHub ou HTML próprio) e ordena o render;
+      // fila/progresso na Central, resultado em state.hyperframes.renders.
+      case "hyperframes_status":
+        actions.push({ type: "hyperframes_status" }); return null;
+      case "hyperframes_download": { // pesado (~350 MB): confirmação explícita
+        if (op.confirmDownload !== true)
+          return "download do HyperFrames é ~350 MB (Node + CLI + Chrome headless): confirme com confirmDownload:true depois de avisar o Juliano.";
+        actions.push({ type: "hyperframes_download" }); return null;
+      }
+      case "hyperframes_cancel_download":
+        actions.push({ type: "hyperframes_cancel_download" }); return null;
+      case "hyperframes_delete": {
+        if (op.confirm !== true) return "apagar o runtime HyperFrames exige confirm:true.";
+        actions.push({ type: "hyperframes_delete" }); return null;
+      }
+      case "hyperframes_render": {
+        const html = str(op.html);
+        const template = isObj(op.template) ? op.template : null;
+        if (!html?.trim() && !template)
+          return "informe html (composição completa) ou template {expression, meaningPt, connected?, exampleEn?, examplePt?, highlight?, duration?}.";
+        if (template && (!str(template.expression)?.trim() || !str(template.meaningPt)?.trim()))
+          return "template exige expression e meaningPt.";
+        const quality = str(op.quality);
+        if (quality !== undefined && !["draft", "looks", "delivery"].includes(quality))
+          return "quality: draft | looks | delivery.";
+        actions.push({ type: "hyperframes_render",
+          title: str(op.title) ?? null, html: html ?? null, template,
+          outputName: str(op.outputName) ?? null,
+          quality: quality ?? null, fps: num(op.fps) ?? null });
+        return null;
+      }
+      case "hyperframes_cancel_render": {
+        if (!str(op.renderId)) return "renderId é obrigatório.";
+        actions.push({ type: "hyperframes_cancel_render", renderId: op.renderId }); return null;
+      }
       case "create_production":
       case "import_from_url": { // produção ponta a ponta (Mídia e legendas)
         const fields = parseProductionFields(op);

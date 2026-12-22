@@ -483,3 +483,19 @@ assert.deepEqual(localAi.actions.map(a => a.type),
   ["local_ai_status", "local_ai_download", "local_ai_load", "local_ai_task",
    "local_ai_task", "local_ai_cancel_task", "local_ai_unload"]);
 console.log("local-ai ops: testes passaram");
+
+// HyperFrames: motor motion ordenado pelo Jokeborg (22/12/2026)
+const hf = applyProjectOps({ projects: [] }, env("projects", [
+  { op: "hyperframes_status" },
+  { op: "hyperframes_download" }, // sem confirmDownload: recusada (custo)
+  { op: "hyperframes_download", confirmDownload: true },
+  { op: "hyperframes_render", template: { expression: "put your past behind you", meaningPt: "deixar o passado pra trás", connected: { a: "put", b: "your", spoken: "putchór" } } },
+  { op: "hyperframes_render" }, // sem html/template: recusada
+  { op: "hyperframes_render", html: "<html></html>", quality: "banana" }, // quality inválida
+  { op: "hyperframes_cancel_render", renderId: "hyperframes-1" },
+  { op: "hyperframes_delete" }, // sem confirm: recusada
+]));
+assert.equal(hf.applied, 4); assert.equal(hf.errors.length, 4);
+assert.deepEqual(hf.actions.map(a => a.type),
+  ["hyperframes_status", "hyperframes_download", "hyperframes_render", "hyperframes_cancel_render"]);
+console.log("hyperframes ops: testes passaram");

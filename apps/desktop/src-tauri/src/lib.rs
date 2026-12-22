@@ -1,5 +1,6 @@
 mod fsutil;
 mod ihub;
+mod hyperframes;
 mod local_ai;
 mod media;
 mod media_tools;
@@ -303,6 +304,7 @@ pub fn run() {
         .setup(|app| { ttk::setup(app)?; Ok(()) })
         .invoke_handler(tauri::generate_handler![
             list_projects, create_project, duplicate_project, delete_project, update_project_status, rename_project, set_project_media, save_external_translation_package, save_generated_json,
+            hyperframes::hyperframes_status, hyperframes::hyperframes_download, hyperframes::hyperframes_cancel_download, hyperframes::hyperframes_delete, hyperframes::hyperframes_render, hyperframes::hyperframes_cancel_render,
             local_ai::local_ai_status, local_ai::local_ai_download, local_ai::local_ai_cancel_download, local_ai::local_ai_load, local_ai::local_ai_unload, local_ai::local_ai_delete, local_ai::local_ai_chat,
             ihub::ihub_connection_status, ihub::ihub_save_connection, ihub::ihub_test_connection, ihub::ihub_disconnect, ihub::ihub_send_lesson, ihub::ihub_set_lesson_format,
             voice_system::list_voice_engines, voice_system::list_voice_effects,
@@ -383,6 +385,7 @@ pub fn run() {
                 // Encerra os workers TTS persistentes (modelo em memória) de forma limpa.
                 nova_runtime::voices::shutdown_persistent_workers_matching("");
                 local_ai::shutdown();
+                hyperframes::shutdown();
             }
         });
 }

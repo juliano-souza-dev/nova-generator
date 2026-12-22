@@ -1,0 +1,12 @@
+.hf-panel .hf-head{display:flex;gap:14px;align-items:flex-start;margin-bottom:16px}
+.hf-panel .hf-head h3{margin:0 0 4px}
+.hf-panel .hf-head p{margin:0;opacity:.75;max-width:640px}
+.hf-box{border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:16px;margin-bottom:18px}
+.hf-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.hf-bar{height:10px;border-radius:6px;background:rgba(255,255,255,.12);overflow:hidden;margin:10px 0}
+.hf-bar i{display:block;height:100%;background:#B8F34A;transition:width .4s}
+.hf-error{color:#ff8a8a}
+.hf-muted{opacity:.65}
+.hf-renders{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.hf-renders li{display:flex;justify-content:space-between;gap:12px;align-items:center;border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:10px 14px}
+.hf-renders small{display:block;opacity:.7;word-break:break-all}
