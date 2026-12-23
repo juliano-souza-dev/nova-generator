@@ -819,3 +819,5 @@
 .tiktok-safe-useful{position:absolute;border:1px solid rgba(184,243,74,.55);box-sizing:border-box}
 .tiktok-safe-useful span{position:absolute;left:3px;bottom:2px;font-size:8px;color:rgba(184,243,74,.75);background:rgba(0,0,0,.35);padding:0 3px;border-radius:3px}
 .safe-area-warning{font-size:11px;color:#fda4af}
+
+.preview-load-error{position:absolute;left:8px;right:8px;bottom:8px;z-index:5;background:rgba(60,10,20,.92);color:#ffd7de;border:1px solid #a33;border-radius:6px;padding:6px 8px;font-size:10px;line-height:1.35}

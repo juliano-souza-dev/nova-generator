@@ -67,7 +67,7 @@ pub fn get_path(directory: &Path, sound_id: &str) -> Result<String, String> {
     if !path.starts_with(&directory.canonicalize().map_err(|error| error.to_string())?) || !path.is_file() {
         return Err("Caminho do efeito sonoro inválido.".into());
     }
-    Ok(path.to_string_lossy().into_owned())
+    Ok(crate::fsutil::webview_path(&path))
 }
 
 pub fn delete(directory: &Path, sound_id: &str) -> Result<(), String> {

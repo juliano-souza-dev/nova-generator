@@ -92,7 +92,7 @@ pub fn nova_authorize_youtube_preview(app: AppHandle, video_id: String) -> Resul
     }
     app.asset_protocol_scope().allow_file(&canonical_video)
         .map_err(|e| format!("Não foi possível liberar a pré-visualização do vídeo: {e}"))?;
-    Ok(canonical_video.to_string_lossy().into_owned())
+    Ok(crate::fsutil::webview_path(&canonical_video))
 }
 
 fn run_ytdlp(s: &NovaMediaResources, args: &[String], timeout: std::time::Duration) -> Result<std::process::Output, String> {
@@ -394,7 +394,7 @@ pub fn open_project_media(app: AppHandle, project_id: String, asset_id: String) 
     }
     app.asset_protocol_scope().allow_file(&canonical_file)
         .map_err(|e| format!("Não foi possível liberar a reprodução do vídeo: {e}"))?;
-    Ok(canonical_file.to_string_lossy().into_owned())
+    Ok(crate::fsutil::webview_path(&canonical_file))
 }
 
 fn subtitle_file(app: &AppHandle, project_id: &str, asset_id: &str) -> Result<PathBuf, String> {

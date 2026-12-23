@@ -1,4 +1,4 @@
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 use crate::{domain::models::{MediaAsset, ProjectSummary}, state::AppState};
 
 #[tauri::command]
@@ -36,6 +36,7 @@ pub async fn import_media_files(
 
 #[tauri::command]
 pub fn get_project_asset_path(
+    app: AppHandle,
     state: State<'_, AppState>,
     project_id: String,
     asset_id: String,
@@ -58,7 +59,13 @@ pub fn get_project_asset_path(
     if !file_path.starts_with(&project_directory) || !file_path.is_file() {
         return Err("O arquivo solicitado não pertence a este projeto.".into());
     }
-    Ok(file_path.to_string_lossy().into_owned())
+    // Libera o arquivo exato no asset protocol (o escopo $APPDATA/** nem
+    // sempre casa com o caminho canonicalizado no Windows) e devolve o
+    // caminho sem o prefixo verbatim \\?\ — sem isso o webview recebe
+    // 403 e a prévia fica preta (codec H.264 estava ok).
+    app.asset_protocol_scope().allow_file(&file_path)
+        .map_err(|error| format!("Não foi possível liberar a prévia do vídeo: {error}"))?;
+    Ok(crate::fsutil::webview_path(&file_path))
 }
 
 #[tauri::command]

@@ -23,3 +23,36 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     }
     result
 }
+
+/// Caminho para o webview (`convertFileSrc`): no Windows, `canonicalize`
+/// devolve a forma verbatim `\\?\C:\...`, que o asset protocol do Tauri
+/// não casa com o escopo configurado (`$APPDATA/**`) — o vídeo recebe 403
+/// e a prévia fica preta sem erro visível. Remove o prefixo verbatim
+/// (e converte `\\?\UNC\servidor\share` de volta para `\\servidor\share`).
+pub(crate) fn webview_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        return rest.to_string();
+    }
+    raw.into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::webview_path;
+    use std::path::Path;
+
+    #[test]
+    fn strips_windows_verbatim_prefix() {
+        assert_eq!(
+            webview_path(Path::new(r"\\?\C:\Users\jsouz\AppData\Roaming\com.julianosouza.novagenerator\ttk\projects\x\media\y.mp4")),
+            r"C:\Users\jsouz\AppData\Roaming\com.julianosouza.novagenerator\ttk\projects\x\media\y.mp4"
+        );
+        assert_eq!(webview_path(Path::new(r"\\?\UNC\srv\share\y.mp4")), r"\\srv\share\y.mp4");
+        assert_eq!(webview_path(Path::new("/home/u/y.mp4")), "/home/u/y.mp4");
+        assert_eq!(webview_path(Path::new(r"C:\Users\y.mp4")), r"C:\Users\y.mp4");
+    }
+}

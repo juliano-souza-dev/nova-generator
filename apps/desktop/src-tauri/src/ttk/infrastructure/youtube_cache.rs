@@ -225,10 +225,12 @@ impl YoutubeCache {
         write_manifest(&metadata, &pending)?;
 
         let (program, prefix) = ytdlp_command()?;
+        // Prefere H.264: VP9/AV1 remuxado em MP4 não reproduz no preview
+        // (WebView2) — mesmo seletor do caminho de produção (media.rs).
         let selector = if max_height == 0 {
-            "bv*+ba/b".to_string()
+            "bv*[vcodec^=avc1]+ba/bv*+ba/b".to_string()
         } else {
-            format!("bv*[height<={max_height}]+ba/b[height<={max_height}]")
+            format!("bv*[vcodec^=avc1][height<={max_height}]+ba/bv*[height<={max_height}]+ba/b[height<={max_height}]")
         };
         let output_template = root.join(format!(".{video_id}.download.%(ext)s"));
         let mut command = crate::process::hidden_command(program);
