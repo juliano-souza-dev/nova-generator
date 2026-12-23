@@ -25,6 +25,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { runTrackedTask } from "../tasks/TaskCenter";
 import { claimAiOps } from "./AiEditPanel";
+import { emitAiActivity } from "./reactive";
 import { emit } from "@tauri-apps/api/event";
 import { applyCueOps, type AiCue } from "./ops-domains";
 import {
@@ -647,6 +648,7 @@ async function onCuesOps(payload: { context: string; contextId: string | null; c
   if (!prod?.projectId || !prod.assetId || payload.context !== "cues") return;
   if (payload.contextId !== `${prod.projectId}-${prod.assetId}`) return;
   if (!claimAiOps("cues", payload.contextId, payload.content)) return;
+  emitAiActivity({ context: "cues", contextId: payload.contextId, phase: "applying" });
   const [cues, translations] = await Promise.all([loadCues(prod), loadTranslations(prod)]);
   const result = applyCueOps({ cues, translations }, payload.content);
   const errors = [...result.errors];
@@ -731,6 +733,9 @@ async function onCuesOps(payload: { context: string; contextId: string | null; c
   }
   lastOpsErrors = errors;
   void emit("ai-edit:cues-applied", { projectId: prod.projectId, assetId: prod.assetId }).catch(() => undefined);
+  // Nova reativo: tela aberta (projeto/editor) recarrega na hora, sem F5.
+  emitAiActivity({ context: "cues", contextId: payload.contextId, phase: "applied",
+    applied: result.applied, errors });
   // Tradução completa sem fechamento explícito também fecha o pedido.
   const freshTranslations = result.state.translations;
   const ready = pendingAgentRequests(prod.projectId, prod.assetId)

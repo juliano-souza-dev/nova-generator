@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Bot, ChevronDown, ChevronUp, Hourglass } from "lucide-react";
 import { waitingAgentMessage, type AgentRequest } from "./agent-requests";
+import { emitAiActivity } from "./reactive";
 import "./AiEditPanel.css";
 
 /**
@@ -99,28 +100,52 @@ export function useAiEdit(opts: {
     cancelWatchStop(key);
     let cancelled = false;
     let unlisten: (() => void) | undefined;
+    let pollTimer: number | undefined;
     setWatcher("starting");
     setStatus("Ligando o watcher…");
+    // Nova reativo (23/12/2026): listener ANTES de ligar o watcher (nenhuma
+    // emissão se perde na corrida) + polling de segurança do arquivo a cada
+    // 1,5s — se um evento Tauri se perder, a tela aplica mesmo assim, sem
+    // F5. claimAiOps garante aplicação única entre evento e polling.
+    const handleContent = async (content: string) => {
+      if (cancelled || !content.trim()) return;
+      if (delegateRef.current?.()) return; // serviço de fundo aplica e emite atividade
+      if (!claimAiOps(context, contextId ?? null, content)) return;
+      emitAiActivity({ context, contextId: contextId ?? null, phase: "applying" });
+      setStatus("Aplicando operações da IA…");
+      try {
+        const applied = await onOpsRef.current(content);
+        const time = new Date().toLocaleTimeString("pt-BR");
+        const parts = [`${applied.applied} operação(ões) aplicada(s) às ${time}.`];
+        if (applied.errors.length) parts.push("Erros: " + applied.errors.join(" · "));
+        setWatcher("watching"); // op aplicada = watcher vivo, com certeza
+        setStatus(parts.join(" "));
+        emitAiActivity({ context, contextId: contextId ?? null, phase: "applied",
+          applied: applied.applied, errors: applied.errors });
+      } catch (error) {
+        setStatus("Falha ao aplicar: " + String(error));
+        emitAiActivity({ context, contextId: contextId ?? null, phase: "error",
+          errors: [String(error)] });
+      }
+    };
     (async () => {
       try {
+        unlisten = await listen<{ context: string; contextId: string | null; content: string }>(
+          "ai-edit:ops", event => {
+            const payload = event.payload;
+            if (payload.context !== context || (payload.contextId ?? null) !== (contextId ?? null)) return;
+            void handleContent(payload.content);
+          });
+        if (cancelled) { unlisten(); return; }
         const result = await invoke<{ editPath: string; statePath: string }>(
           "ai_edit_context_watch_start", { context, contextId: contextId ?? null });
         if (cancelled) return;
-        unlisten = await listen<{ context: string; contextId: string | null; content: string }>(
-          "ai-edit:ops", async event => {
-            const payload = event.payload;
-            if (payload.context !== context || (payload.contextId ?? null) !== (contextId ?? null)) return;
-            if (delegateRef.current?.()) return; // serviço de fundo aplica e recarrega a tela
-            if (!claimAiOps(context, contextId ?? null, payload.content)) return;
-            try {
-              const applied = await onOpsRef.current(payload.content);
-              const parts = [`${applied.applied} operação(ões) aplicada(s).`];
-              if (applied.errors.length) parts.push("Erros: " + applied.errors.join(" · "));
-              setWatcher("watching"); // op aplicada = watcher vivo, com certeza
-              setStatus(parts.join(" "));
-            } catch (error) { setStatus("Falha ao aplicar: " + String(error)); }
-          });
-        if (cancelled) { unlisten(); return; }
+        pollTimer = window.setInterval(() => {
+          void invoke<string | null>("ai_edit_context_read_ops",
+            { context, contextId: contextId ?? null })
+            .then(content => { if (content) void handleContent(content); })
+            .catch(() => undefined);
+        }, 1500);
         // Só agora é LIGADO de verdade: watcher de pé + listener registrado.
         setPaths(result);
         setWatcher("watching");
@@ -135,6 +160,7 @@ export function useAiEdit(opts: {
     return () => {
       cancelled = true;
       unlisten?.();
+      if (pollTimer !== undefined) window.clearInterval(pollTimer);
       scheduleWatchStop(key, context, contextId ?? null);
     };
   }, [on, context, contextId]);
@@ -145,7 +171,7 @@ export function useAiEdit(opts: {
     const timer = window.setTimeout(() => {
       void invoke("ai_edit_context_write_state", { context, contextId: contextId ?? null, payload: stateJson })
         .catch(error => setStatus("Falha ao publicar estado: " + String(error)));
-    }, 500);
+    }, 150);
     return () => window.clearTimeout(timer);
   }, [on, watcher, paths, context, contextId, stateJson]);
 

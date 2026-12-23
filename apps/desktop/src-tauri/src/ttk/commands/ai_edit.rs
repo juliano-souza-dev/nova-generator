@@ -145,6 +145,30 @@ pub fn ai_edit_context_watch_start(
     })
 }
 
+/// Leitura direta do ai-edit.json de um contexto (Nova reativo,
+/// 23/12/2026): polling de segurança do frontend — se um evento
+/// `ai-edit:ops` se perder, a tela lê o arquivo e aplica sem F5.
+/// Dedupe é do frontend (claimAiOps).
+#[tauri::command]
+pub fn ai_edit_context_read_ops(
+    app: AppHandle,
+    context: String,
+    context_id: Option<String>,
+) -> Result<Option<String>, String> {
+    let (edit_path, _) = context_paths(&app, &context, context_id.as_deref())?;
+    Ok(read_capped(&edit_path).filter(|c| !c.trim().is_empty()))
+}
+
+/// Idem para o ai-edit.json do projeto ttk (editor).
+#[tauri::command]
+pub fn ai_edit_read_ops(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Option<String>, String> {
+    let (edit_path, _) = paths(&state, &project_id)?;
+    Ok(read_capped(&edit_path).filter(|c| !c.trim().is_empty()))
+}
+
 #[tauri::command]
 pub fn ai_edit_context_watch_stop(context: String, context_id: Option<String>) {
     stop_watcher(&context_key(&context, context_id.as_deref()));

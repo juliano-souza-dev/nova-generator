@@ -10,6 +10,7 @@ import AiEditPanel, { useAiEdit } from "../ai-edit/AiEditPanel";
 import { applyMediaOps } from "../ai-edit/ops-domains";
 import { loadProduction, subscribeProduction, updateProduction, type AiProduction } from "../ai-edit/production";
 import { startOrQueueProduction } from "../ai-edit/background-production";
+import { activityTouchesProject, subscribeAiActivity } from "../ai-edit/reactive";
 import { enrichDidacticsWithCuts, loadStoredDidactics, saveStoredDidactics } from "../ihub/didactics";
 import { ensureTiktokProject } from "../ai-edit/tiktok-project";
 import { loadAgentRequests, pendingFromList, subscribeAgentRequests, type AgentRequest } from "../ai-edit/agent-requests";
@@ -43,7 +44,13 @@ export default function MediaWorkspace({projectId,projectName,mediaAssetId,edito
  useEffect(()=>{
   if(production?.projectId===projectId&&production.assetId)void refresh();
   // eslint-disable-next-line react-hooks/exhaustive-deps
- },[production?.assetId,projectId]);
+ },[production?.assetId,production?.status,production?.stage,projectId]);
+ // Nova reativo (23/12/2026): ação do Modo IA neste projeto (media/cues/
+ // ttk/projects, tela ou serviço de fundo) recarrega mídia e projeto na
+ // hora — acompanhar sem F5.
+ useEffect(()=>subscribeAiActivity(activity=>{
+  if(activityTouchesProject(activity,projectId)){void refresh();onProjectUpdated?.();}
+ }),[projectId,refresh]);
  const durationSeconds=(cache?.durationMs??info?.durationMs??0)/1000;
  useEffect(()=>{void refresh();},[refresh]);
  // Mídia única do projeto (sem "arquivos vinculados"): a associada direto;

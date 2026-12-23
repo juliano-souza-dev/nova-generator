@@ -86,6 +86,10 @@ export const desktopApi = {
 
   aiEditWatchStop: () => invoke<void>("ai_edit_watch_stop"),
 
+  // Nova reativo: polling de segurança do ai-edit.json (sem F5).
+  aiEditReadOps: (projectId: string) =>
+    invoke<string | null>("ai_edit_read_ops", { projectId }),
+
   aiEditWriteState: (projectId: string, payload: string) =>
     invoke<void>("ai_edit_write_state", { projectId, payload }),
 

@@ -4,6 +4,8 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { desktopApi, isDesktopRuntime } from "./services/desktop-api";
+import { claimAiOps } from "../../ai-edit/AiEditPanel";
+import { emitAiActivity } from "../../ai-edit/reactive";
 import type { TranscriptResult } from "./services/desktop-api";
 import type { useTranscription } from "./features/transcription/useTranscription";
 import type { MediaAsset } from "./shared/types";
@@ -1487,18 +1489,20 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
     }
     let cancelled = false;
     let unlisten: (() => void) | undefined;
+    let pollTimer: number | undefined;
     setAiEditStatus("Ligando o watcher…");
-    void (async () => {
-      try {
-        const paths = await desktopApi.aiEditWatchStart(projectId);
-        if (cancelled) return;
-        unlisten = await desktopApi.subscribeToAiEditOps(payload => {
-          if (payload.projectId !== projectId) return;
+    // Nova reativo (23/12/2026): listener antes do watcher + polling de
+    // segurança 1,5s; claimAiOps evita aplicar o mesmo conteúdo 2x.
+    const handleContent = (content: string) => {
+          if (cancelled || !content.trim()) return;
+          if (!claimAiOps("ttk", projectId, content)) return;
+          emitAiActivity({ context: "ttk", contextId: projectId, phase: "applying" });
+          setAiEditStatus("Aplicando operações da IA…");
           void (async () => {
             // add_media com path: importa primeiro (backend existente) e
             // só então aplica tudo, na ordem escrita pela IA.
             let knownAssets = assetsRef.current;
-            const importPaths = extractAiEditImportPaths(payload.content, knownAssets);
+            const importPaths = extractAiEditImportPaths(content, knownAssets);
             const importErrors: string[] = [];
             if (importPaths.length) {
               try {
@@ -1513,7 +1517,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
               }
             }
             if (cancelled) return;
-            const result = applyAiEditOps(motionRef.current, payload.content, {
+            const result = applyAiEditOps(motionRef.current, content, {
               clips: clipsRef.current,
               assets: knownAssets,
               elements: motionElementsRef.current,
@@ -1587,9 +1591,23 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
               ...result.errors,
             ];
             setAiEditStatus(parts.join(" "));
+            emitAiActivity({ context: "ttk", contextId: projectId, phase: "applied",
+              applied: result.applied, errors: [...importErrors, ...result.errors] });
           })();
+    };
+    void (async () => {
+      try {
+        unlisten = await desktopApi.subscribeToAiEditOps(payload => {
+          if (payload.projectId === projectId) handleContent(payload.content);
         });
         if (cancelled) { unlisten(); return; }
+        const paths = await desktopApi.aiEditWatchStart(projectId);
+        if (cancelled) return;
+        pollTimer = window.setInterval(() => {
+          void desktopApi.aiEditReadOps(projectId)
+            .then(content => { if (content) handleContent(content); })
+            .catch(() => undefined);
+        }, 1500);
         // LIGADO só com watcher de pé + listener registrado (badge real).
         setAiEditPaths(paths);
         setAiEditStatus("Aguardando operações da IA…");
@@ -1600,6 +1618,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
     return () => {
       cancelled = true;
       unlisten?.();
+      if (pollTimer !== undefined) window.clearInterval(pollTimer);
       void desktopApi.aiEditWatchStop().catch(() => undefined);
     };
   }, [aiEditOn, projectId, setMotion]);

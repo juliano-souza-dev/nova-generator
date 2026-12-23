@@ -21,6 +21,13 @@ posteriores geram aplicação. Escreva o arquivo de forma atômica (temporário 
 rename) ou de uma vez só — escritas parciais/vazias são ignoradas e a próxima
 leitura completa é aplicada. Limite: 5 MB por arquivo.
 
+**Nova reativo (23/12/2026):** cada comando reflete na interface em tempo
+real, sem F5. Listener registrado antes do watcher + polling de segurança
+do arquivo a cada 1,5s (dedupe por conteúdo); quem aplica emite atividade
+interna e as telas abertas (projetos, projeto/mídia, editor de cues,
+editor ttk) recarregam o que a ação tocou. Status do painel mostra
+"Aplicando…" e o horário da última aplicação.
+
 ## Formato das operações
 
 ```json

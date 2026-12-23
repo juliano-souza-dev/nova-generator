@@ -7,6 +7,7 @@ import Settings from "./features/settings/Settings";
 import AudioStudio from "./features/audio/AudioStudio";
 import AiEditPanel, { useAiEdit } from "./features/ai-edit/AiEditPanel";
 import { applyProjectOps } from "./features/ai-edit/ops-domains";
+import { subscribeAiActivity } from "./features/ai-edit/reactive";
 import { loadProduction, loadProductionQueue, subscribeProduction, subscribeProductionQueue, type AiProduction, type QueuedProduction } from "./features/ai-edit/production";
 import { loadLastProductionSummary, pauseActiveProduction, resumeProduction, sendProjectToIhubHeadless, startBackgroundProduction, startOrQueueProduction, updateProjectIhubCuesHeadless } from "./features/ai-edit/background-production";
 import { ensureTiktokProject, loadTiktokProjectState, loadTiktokRegistry, subscribeTiktokProject, type TiktokProjectState } from "./features/ai-edit/tiktok-project";
@@ -104,6 +105,19 @@ function AppContent() {
     }
   }
   useEffect(() => { void refreshProjects(); }, []);
+  // Nova reativo (23/12/2026): cada ação aplicada do Modo IA e cada
+  // mudança de produção atualizam a lista/projeto aberto na hora, sem F5.
+  useEffect(() => {
+    let timer: number | undefined;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => { void refreshProjects(); }, 250);
+    };
+    const offActivity = subscribeAiActivity(a => { if (a.phase === "applied") schedule(); });
+    const offProduction = subscribeProduction(() => schedule());
+    return () => { window.clearTimeout(timer); offActivity(); offProduction(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const sorted = useMemo(() => [...projects].sort((a, b) => b.updated_at.localeCompare(a.updated_at)), [projects]);
   const inProgress = useMemo(() => sorted.filter(p => p.status === "in_progress"), [sorted]);

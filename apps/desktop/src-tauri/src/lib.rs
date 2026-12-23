@@ -377,6 +377,8 @@ pub fn run() {
             ttk::commands::ai_edit::ai_edit_context_watch_start,
             ttk::commands::ai_edit::ai_edit_context_watch_stop,
             ttk::commands::ai_edit::ai_edit_context_write_state,
+            ttk::commands::ai_edit::ai_edit_context_read_ops,
+            ttk::commands::ai_edit::ai_edit_read_ops,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Nova Generator")

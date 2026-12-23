@@ -9,6 +9,7 @@ import { applyCueOps } from "../ai-edit/ops-domains";
 import { loadProduction, subscribeProduction, updateProduction, type AiProduction } from "../ai-edit/production";
 import { completeAgentRequests, createTranslateRequest, isRequestTranslated, loadAgentRequests, pendingAgentRequests, subscribeAgentRequests, upsertAgentRequest, WAITING_AGENT_MESSAGE, waitingAgentMessage, type AgentRequest, type AgentRequestSource } from "../ai-edit/agent-requests";
 import { registerEditorPresence } from "../ai-edit/background-production";
+import { subscribeAiActivity } from "../ai-edit/reactive";
 import { buildCueUpdatePayload, enrichDidacticsWithCuts, loadStoredDidactics, saveStoredDidactics } from "../ihub/didactics";
 import SubtitleTimingAdjuster, { type SubtitleTimingCue } from "./SubtitleTimingAdjuster";
 import { loadIhubSend, subscribeIhubSend, updateIhubCues } from "../ihub/ihub";
@@ -130,8 +131,7 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
   useEffect(() => registerEditorPresence(projectId, asset.id), [projectId, asset.id]);
   useEffect(() => { // serviço de fundo aplicou ops: recarrega cues/traduções
     let stop: (() => void) | undefined; let disposed = false;
-    listen<{ projectId: string; assetId: string }>("ai-edit:cues-applied", e => {
-      if (e.payload.projectId !== projectId || e.payload.assetId !== asset.id) return;
+    const reload = () => {
       void Promise.all([
         invoke<Cue[]>("load_project_subtitles", { projectId, assetId: asset.id }),
         invoke<TranslationCue[]>("load_project_translations", { projectId, assetId: asset.id }).catch(() => [] as TranslationCue[]),
@@ -139,8 +139,16 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
         setCues(stored); setTranslations(storedTranslations);
         setDirty(false); setTranslationDirty(false); setSaved(stored.length > 0);
       }).catch(() => undefined);
+    };
+    listen<{ projectId: string; assetId: string }>("ai-edit:cues-applied", e => {
+      if (e.payload.projectId === projectId && e.payload.assetId === asset.id) reload();
     }).then(fn => { if (disposed) fn(); else stop = fn; }).catch(() => undefined);
-    return () => { disposed = true; stop?.(); };
+    // Nova reativo: mesmo recarregamento pelo barramento interno (sem F5).
+    const offActivity = subscribeAiActivity(a => {
+      if (a.phase === "applied" && a.context === "cues"
+        && a.contextId === `${projectId}-${asset.id}`) reload();
+    });
+    return () => { disposed = true; stop?.(); offActivity(); };
   }, [projectId, asset.id]);
   // Pedidos de tradução ao agente (persistidos; sobrevivem à troca de tela).
   const [agentRequests, setAgentRequests] = useState<AgentRequest[]>(() => loadAgentRequests());
