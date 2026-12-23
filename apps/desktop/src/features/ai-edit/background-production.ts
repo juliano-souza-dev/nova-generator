@@ -149,7 +149,7 @@ async function evaluate() {
   evaluatePending = false;
   try {
     const prod = loadProduction();
-    if (!prod || prod.status === "completed" || prod.status === "failed") {
+    if (!prod || prod.status === "completed" || prod.status === "failed" || prod.status === "cancelled") {
       if (prod) saveLastProductionSummary(prod);
       const next = dequeueProduction();
       if (next) beginProduction(next.fields, next.projectId, next.projectName);
@@ -177,7 +177,7 @@ async function evaluate() {
     if (prod.status === "running") await runFromCurrentStage(prod);
   } catch (e) {
     const prod = loadProduction();
-    if (prod && prod.status !== "completed")
+    if (prod && prod.status !== "completed" && prod.status !== "cancelled")
       updateProduction({ stage: "failed", status: "failed", error: String(e),
         message: "Falha na produção em segundo plano." });
   } finally {

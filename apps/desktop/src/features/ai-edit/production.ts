@@ -46,7 +46,7 @@ export type AiProduction = {
   /** waiting_agent: etapa editorial esperando o agente (sem erro).
    *  paused: conflito com tela aberta pelo Juliano (editor do mesmo
    *  projeto) — retoma sozinho quando o conflito some, sem tomar a tela. */
-  status: "running" | "waiting_agent" | "paused" | "completed" | "failed";
+  status: "running" | "waiting_agent" | "paused" | "completed" | "failed" | "cancelled";
   /** Pedido ao agente pendente, quando waiting_agent. */
   agentRequestId: string | null;
   percent: number | null;
@@ -85,6 +85,9 @@ export function saveProduction(p: AiProduction | null): AiProduction | null {
 export function updateProduction(patch: Partial<AiProduction>): AiProduction | null {
   const current = loadProduction();
   if (!current) return null;
+  // Produção encerrada pelo Juliano não ressuscita por um passo assíncrono
+  // que ainda estava em voo quando ele clicou em encerrar.
+  if (current.status === "cancelled" && patch.status !== "cancelled") return current;
   return saveProduction({ ...current, ...patch, updatedAt: new Date().toISOString() });
 }
 
@@ -307,3 +310,16 @@ export function dequeueProduction(): QueuedProduction | null {
 /** Produção ativa = rodando, esperando agente ou pausada por conflito. */
 export const isProductionActive = (p: AiProduction | null) =>
   !!p && (p.status === "running" || p.status === "waiting_agent" || p.status === "paused");
+
+/** Encerra a produção ativa (Juliano, 23/12/2026: não havia como encerrar).
+ *  Estado terminal: não bloqueia atualização nem fila; passos em voo não
+ *  ressuscitam (guarda em updateProduction). clearQueue também esvazia a
+ *  fila — usado ao encerrar para instalar atualização. */
+export function cancelProduction(clearQueue = false): AiProduction | null {
+  const current = loadProduction();
+  if (clearQueue) saveProductionQueue([]);
+  if (!current || !isProductionActive(current)) return current;
+  return saveProduction({ ...current, status: "cancelled", agentRequestId: null,
+    percent: null, error: null, message: "Produção encerrada por você.",
+    updatedAt: new Date().toISOString() });
+}

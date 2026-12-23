@@ -2,35 +2,35 @@ import { useEffect, useRef, useState } from "react";
 import { Download, RefreshCw, X } from "lucide-react";
 import type { Update } from "@tauri-apps/plugin-updater";
 import {
+  cancelProduction,
   loadProduction,
-  loadProductionQueue,
   subscribeProduction,
   subscribeProductionQueue,
 } from "../ai-edit/production";
-import {
-  loadAgentRequests,
-  pendingFromList,
-  subscribeAgentRequests,
-} from "../ai-edit/agent-requests";
+import { subscribeAgentRequests } from "../ai-edit/agent-requests";
 
 type Phase = "idle" | "downloading" | "waiting" | "installing" | "error";
 
+/** Só trabalho REALMENTE executando agora segura a instalação.
+ *  waiting_agent/paused/fila/pedidos pendentes são estado persistido e
+ *  ocioso: sobrevivem ao reinício e retomam sozinhos — bloquear neles
+ *  travava a atualização para sempre (produção esperando o agente nunca
+ *  "termina" sozinha; Juliano, 23/12/2026). Running sem atualização há
+ *  mais de 15 min é tratado como travado e também não bloqueia. */
 function workInProgress(): boolean {
   const production = loadProduction();
-  return Boolean(
-    (production && ["running", "waiting_agent", "paused"].includes(production.status)) ||
-    loadProductionQueue().length > 0 ||
-    pendingFromList(loadAgentRequests()).length > 0,
-  );
+  if (!production || production.status !== "running") return false;
+  const updated = Date.parse(production.updatedAt);
+  return Number.isNaN(updated) || Date.now() - updated < 15 * 60_000;
 }
 
 /**
  * Auto-atualização do app instalado.
  *
  * Ao abrir, verifica o manifesto da release mais recente no GitHub, baixa a
- * versão nova em segundo plano e instala/reinicia sem bloquear o uso. Se uma
- * produção estiver rodando (ou esperando o agente), o download acontece, mas
- * a instalação espera o trabalho terminar para não interromper o fluxo.
+ * versão nova em segundo plano e instala/reinicia sem bloquear o uso. Só uma
+ * produção executando de verdade adia a instalação (com botões "Instalar
+ * agora" e "Encerrar produção" no aviso); espera ociosa não bloqueia.
  * Falha de rede/verificação é silenciosa: o Nova abre normalmente e tenta de
  * novo na próxima abertura. Em modo dev, não faz nada.
  */
@@ -44,10 +44,10 @@ export default function AutoUpdater() {
   const downloadedRef = useRef(false);
   const installingRef = useRef(false);
 
-  async function installWhenIdle() {
+  async function installWhenIdle(force = false) {
     const update = updateRef.current;
     if (!update || !downloadedRef.current || installingRef.current) return;
-    if (workInProgress()) {
+    if (!force && workInProgress()) {
       setPhase("waiting");
       return;
     }
@@ -143,6 +143,18 @@ export default function AutoUpdater() {
     <div className="auto-updater-notice" role="status" aria-live="polite">
       {phase === "installing" ? <RefreshCw size={15} className="auto-updater-spin" /> : <Download size={15} />}
       <span>{message}</span>
+      {phase === "waiting" && (
+        <>
+          <button type="button" className="auto-updater-action"
+            onClick={() => { void installWhenIdle(true); }}>
+            Instalar agora
+          </button>
+          <button type="button" className="auto-updater-action"
+            onClick={() => { cancelProduction(true); void installWhenIdle(true); }}>
+            Encerrar produção
+          </button>
+        </>
+      )}
       {phase === "error" && (
         <button type="button" aria-label="Fechar aviso" onClick={() => setDismissed(true)}>
           <X size={14} />
