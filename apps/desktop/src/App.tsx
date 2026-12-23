@@ -8,7 +8,7 @@ import AudioStudio from "./features/audio/AudioStudio";
 import AiEditPanel, { useAiEdit } from "./features/ai-edit/AiEditPanel";
 import { applyProjectOps } from "./features/ai-edit/ops-domains";
 import { loadProduction, loadProductionQueue, subscribeProduction, subscribeProductionQueue, type AiProduction, type QueuedProduction } from "./features/ai-edit/production";
-import { loadLastProductionSummary, resumeProduction, sendProjectToIhubHeadless, startBackgroundProduction, startOrQueueProduction } from "./features/ai-edit/background-production";
+import { loadLastProductionSummary, resumeProduction, sendProjectToIhubHeadless, startBackgroundProduction, startOrQueueProduction, updateProjectIhubCuesHeadless } from "./features/ai-edit/background-production";
 import { ensureTiktokProject, loadTiktokProjectState, loadTiktokRegistry, subscribeTiktokProject, type TiktokProjectState } from "./features/ai-edit/tiktok-project";
 import { buildTiktokMomentProject, loadTiktokMomentProjectState, subscribeTiktokMomentProject, type TiktokMomentProjectState } from "./features/ai-edit/tiktok-moment-project";
 import { loadAgentRequests, pendingFromList, subscribeAgentRequests, type AgentRequest } from "./features/ai-edit/agent-requests";
@@ -252,6 +252,13 @@ function AppContent() {
             const result = await sendProjectToIhubHeadless(action as never);
             if (result.status === "error")
               errors.push(result.error ?? "Falha no envio ao iHub.");
+          } else if (action.type === "update_ihub_cues_project") {
+            // Correção headless das cues de uma draft existente com as
+            // cues persistidas do projeto: quieto, sem abrir tela.
+            // Resultado (updated/error) no estado publicado.
+            const result = await updateProjectIhubCuesHeadless(action as never);
+            if (result.status === "error")
+              errors.push(result.error ?? "Falha ao corrigir as cues no iHub.");
           } else if (action.type === "create_tiktok_project") {
             // Projeto TikTok dos moments de lesson já existente, quieto:
             // reusa o vídeo já baixado, sem download novo, sem abrir tela.

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { applyCueOps, applyMediaOps, applyProjectOps, applySettingsOps, applyVoiceOps } from "./ops-domains";
 import { completeInList, createAgentRequest, createTranslateRequest, isRequestTranslated, mergeAgentRequest, pendingFromList, WAITING_AGENT_MESSAGE, waitingAgentMessage } from "./agent-requests";
 import { DEFAULT_PRODUCTION_STEPS, isProductionActive, parseProductionFields, productionStepsAfter, productionWaitingAgentPatch } from "./production";
-import { enrichDidacticsWithCuts, findSecretField, resolveMomentCuts, stripMomentCuts, validateDidactics, validateIhubBaseUrl, validateIhubTokenFormat } from "../ihub/didactics";
+import { buildCueUpdatePayload, enrichDidacticsWithCuts, findSecretField, resolveMomentCuts, stripMomentCuts, validateDidactics, validateIhubBaseUrl, validateIhubTokenFormat } from "../ihub/didactics";
 import { buildMomentVideoTimeline, buildTiktokTimeline, tiktokProjectName } from "./tiktok-timeline";
 
 const env = (context: string, ops: unknown[]) => JSON.stringify({ version: "1.0", context, ops });
@@ -300,6 +300,52 @@ assert.ok(sendProj.errors[0].includes("projeto não encontrado"));
 assert.ok(sendProj.errors[2].includes("ttk_media"));
 assert.ok(sendProj.errors[3].includes("campo secreto"));
 assert.ok(sendProj.errors[4].includes("campo secreto"));
+
+// Correção de cues de draft existente (update_ihub_cues): lessonId
+// obrigatório, didactics opcional, segredo rejeitado — cues e projects
+const updCues = applyCueOps(cue0, env("cues", [
+  { op: "update_ihub_cues", lessonId: 9, didactics },
+  { op: "update_ihub_cues", lessonId: "9" },
+  { op: "update_ihub_cues" },
+  { op: "update_ihub_cues", lessonId: 0 },
+  { op: "update_ihub_cues", lessonId: 9, token: "ihub_pat_nao-pode" },
+  { op: "update_ihub_cues", lessonId: 9, didactics: { moments: "não" } },
+]));
+assert.equal(updCues.applied, 2); assert.equal(updCues.errors.length, 4);
+assert.deepEqual(updCues.actions[0], { type: "update_ihub_cues", lessonId: "9", didactics });
+assert.equal(updCues.actions[1].didactics, null);
+assert.ok(updCues.errors[0].includes("lessonId é obrigatório"));
+assert.ok(updCues.errors[2].includes("campo secreto"));
+const updProj = applyProjectOps(sendProjectsState, env("projects", [
+  { op: "update_ihub_cues", projectId: "suits-1", lessonId: 9, didactics },
+  { op: "update_ihub_cues", projectId: "suits-1", lessonId: 9 },
+  { op: "update_ihub_cues", projectId: "suits-1" },
+  { op: "update_ihub_cues", projectId: "inexistente", lessonId: 9 },
+  { op: "update_ihub_cues", projectId: "ttk-1", lessonId: 9 },
+  { op: "update_ihub_cues", projectId: "suits-1", lessonId: 9, apiKey: "segredo" },
+]));
+assert.equal(updProj.applied, 2); assert.equal(updProj.errors.length, 4);
+assert.deepEqual(updProj.actions[0], { type: "update_ihub_cues_project", projectId: "suits-1",
+  projectName: "Donna's Salary Is Actually Insane | Suits", assetId: null,
+  defaultAssetId: "asset-1", lessonId: "9", didactics });
+assert.equal(updProj.actions[1].didactics, null);
+// payload das cues do projeto: ordem sequencial, PT/speaker, regra 84/15
+const cuePayload = buildCueUpdatePayload([
+  { id: "b", startMs: 2000, endMs: 3500, text: "You heard me.", speaker: "Harvey" },
+  { id: "a", startMs: 0, endMs: 1800, text: "Wait, what?", speaker: "Mike" },
+], [{ id: "a", text: "Espera, o quê?" }]);
+assert.ok(!("error" in cuePayload));
+if (!("error" in cuePayload)) assert.deepEqual(cuePayload.cues, [
+  { order: 1, startMs: 0, endMs: 1800, textEn: "Wait, what?", textPt: "Espera, o quê?", speaker: "Mike" },
+  { order: 2, startMs: 2000, endMs: 3500, textEn: "You heard me.", textPt: null, speaker: "Harvey" },
+]);
+assert.ok("error" in buildCueUpdatePayload([], []));
+assert.ok("error" in buildCueUpdatePayload(
+  [{ id: "x", startMs: 0, endMs: 9000, text: "a".repeat(85) }], []));
+assert.ok("error" in buildCueUpdatePayload(
+  [{ id: "x", startMs: 0, endMs: 9000, text: Array(16).fill("word").join(" ") }], []));
+assert.ok("error" in buildCueUpdatePayload(
+  [{ id: "x", startMs: 0, endMs: 1000, text: "  " }], []));
 
 
 // Melhor resolução sempre: sem quality = 0 (melhor); explícito respeitado

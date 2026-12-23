@@ -230,6 +230,71 @@ fn validate_package(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Espelho da validação de cues (frontend + servidor): 1..500 cues,
+/// order sequencial, tempos relativos ao recorte e a regra do Juliano
+/// (máx. 84 caracteres e 15 palavras por cue, EN e PT equivalente).
+pub(crate) fn validate_cues(value: &Value) -> Result<(), String> {
+    if let Some(secret) = find_secret_field(value, "cues") {
+        return Err(format!(
+            "campo secreto \"{secret}\" não entra pelo modo IA — o token do iHub fica só nas Configurações."
+        ));
+    }
+    let cues = value
+        .as_array()
+        .ok_or("cues precisa ser uma lista de {order,startMs,endMs,textEn,textPt,speaker}.")?;
+    if cues.is_empty() || cues.len() > 500 {
+        return Err("cues precisa ter de 1 a 500 itens.".into());
+    }
+    let mut previous_start: i64 = -1;
+    for (i, cue) in cues.iter().enumerate() {
+        let at = format!("cues[{i}]");
+        let cue = cue
+            .as_object()
+            .ok_or_else(|| format!("{at} precisa ser um objeto."))?;
+        let order = cue.get("order").and_then(Value::as_u64);
+        if order != Some((i + 1) as u64) {
+            return Err(format!("{at}.order deve ser {} (sequencial a partir de 1).", i + 1));
+        }
+        let start = cue.get("startMs").and_then(Value::as_i64);
+        let end = cue.get("endMs").and_then(Value::as_i64);
+        match (start, end) {
+            (Some(s), Some(e)) if s >= 0 && e > s && e - s <= 120_000 => {
+                if s < previous_start {
+                    return Err(format!("{at}.startMs volta no tempo (ordem cronológica)."));
+                }
+                previous_start = s;
+            }
+            _ => return Err(format!("{at} precisa de 0 <= startMs < endMs (até 120s).")),
+        }
+        for field in ["textEn", "textPt"] {
+            let required = field == "textEn";
+            match cue.get(field) {
+                Some(Value::String(text)) if !text.trim().is_empty() => {
+                    let text = text.trim();
+                    if text.chars().count() > 84 {
+                        return Err(format!(
+                            "{at}.{field} passa de 84 caracteres — quebre a fala em 2+ cues."
+                        ));
+                    }
+                    if text.split_whitespace().count() > 15 {
+                        return Err(format!(
+                            "{at}.{field} passa de 15 palavras — quebre a fala em 2+ cues."
+                        ));
+                    }
+                }
+                Some(Value::Null) | None if !required => {}
+                _ => return Err(format!("{at}.{field} é obrigatório.")),
+            }
+        }
+        match cue.get("speaker") {
+            Some(Value::String(s)) if s.chars().count() <= 100 => {}
+            Some(Value::Null) | None => {}
+            _ => return Err(format!("{at}.speaker deve ser texto de até 100 caracteres ou nulo.")),
+        }
+    }
+    Ok(())
+}
+
 /// Remove qualquer eco do token de um texto vindo do servidor.
 fn scrub(text: &str, token: &str) -> String {
     let mut out = text.replace(token, "[oculto]");
@@ -489,6 +554,18 @@ pub struct IhubSendResult {
     didactics_error: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IhubCuesResult {
+    status: String,
+    lesson_id: Option<Value>,
+    admin_url: Option<String>,
+    message: String,
+    cues: Option<Value>,
+    didactics: Option<Value>,
+    didactics_error: Option<String>,
+}
+
 fn status_of(app: &tauri::AppHandle) -> Result<IhubConnectionStatus, String> {
     Ok(IhubConnectionStatus {
         connected: load_token()?.is_some(),
@@ -708,6 +785,80 @@ pub async fn ihub_set_lesson_format(
     .map_err(|_| "Falha interna trocando o formato da lição.".to_string())?
 }
 
+/// Corrige as cues de uma lição DRAFT existente (op update_ihub_cues)
+/// e, se houver didática, reaplica em seguida (moments/ditado/revisão
+/// com os cueOrders novos). Publicada volta 409 do servidor e vira
+/// erro sanitizado — nunca publica, nunca duplica, sem retry. Se as
+/// cues entrarem e a didática falhar, o resultado traz o erro da
+/// didática com as contagens das cues (reenviar a op é idempotente).
+#[tauri::command]
+pub async fn ihub_update_lesson_cues(
+    app: tauri::AppHandle,
+    lesson_id: String,
+    cues: Value,
+    didactics: Option<Value>,
+) -> Result<IhubCuesResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if lesson_id.is_empty()
+            || !lesson_id.chars().all(|c| c.is_ascii_digit())
+            || lesson_id.starts_with('0')
+        {
+            return Err("lessonId inválido (id numérico da lição draft no iHub).".into());
+        }
+        validate_cues(&cues)?;
+        if let Some(didactics) = &didactics {
+            validate_didactics(didactics)?;
+        }
+        let base_url = load_base_url(&app);
+        let token = load_token()?.ok_or(NOT_CONNECTED)?;
+        let payload = json!({ "cues": cues });
+        let path = format!("/api/v1/integrations/nova/lessons/{lesson_id}/cues");
+        let (status, body) = request(&base_url, &token, reqwest::Method::POST, &path, Some(&payload))?;
+        if status != 200 && status != 201 {
+            return Err(if status == 409 {
+                "O iHub recusou a correção (409): a lição não está em rascunho (draft) — lição publicada não é alterada por aqui.".to_string()
+            } else {
+                http_error(status, &body, &token)
+            });
+        }
+        let mut result = IhubCuesResult {
+            status: "updated".into(),
+            lesson_id: lesson_id_value(&body)
+                .or_else(|| lesson_id.parse::<u64>().ok().map(|n| json!(n))),
+            admin_url: short_string(&body, "adminUrl", 1000),
+            message: "Cues da lição (rascunho) corrigidas no iHub. Valide e publique no admin.".into(),
+            cues: sanitize_counts(&body),
+            didactics: None,
+            didactics_error: None,
+        };
+        if let Some(didactics) = &didactics {
+            let path = format!("/api/v1/integrations/nova/lessons/{lesson_id}/didactics");
+            match request(&base_url, &token, reqwest::Method::POST, &path, Some(didactics)) {
+                Ok((200 | 201, counts)) => {
+                    result.didactics = sanitize_counts(&counts);
+                    result.message =
+                        "Cues corrigidas e didática reaplicada na lição (rascunho) no iHub. Valide e publique no admin."
+                            .into();
+                }
+                Ok((status, body)) => {
+                    result.didactics_error = Some(format!(
+                        "Cues corrigidas, mas a didática foi recusada: {} Reenvie a op update_ihub_cues com a didática corrigida (idempotente).",
+                        http_error(status, &body, &token)
+                    ));
+                }
+                Err(error) => {
+                    result.didactics_error = Some(format!(
+                        "Cues corrigidas, mas a didática falhou: {error} Reenvie a op update_ihub_cues (idempotente)."
+                    ));
+                }
+            }
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|_| "Falha interna corrigindo as cues da lição no iHub.".to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -770,6 +921,27 @@ mod tests {
         assert!(validate_didactics(&didactics).is_ok());
         assert!(validate_didactics(&json!({ "moments": [{ "cueOrder": 0 }] })).is_err());
         assert!(validate_didactics(&json!({ "dictation": { "cueOrders": [1] } })).is_err());
+    }
+
+    #[test]
+    fn cues_validas_e_limites_da_regra() {
+        let ok = json!([
+            { "order": 1, "startMs": 0, "endMs": 1800, "textEn": "Wait, what?",
+              "textPt": "Espera, o quê?", "speaker": "Mike" },
+            { "order": 2, "startMs": 1800, "endMs": 3400, "textEn": "You heard me.",
+              "textPt": null, "speaker": null }
+        ]);
+        assert!(validate_cues(&ok).is_ok());
+        // Ordem fora da sequência, cue longa (84 chars) e segredo rejeitam.
+        let bad_order = json!([{ "order": 2, "startMs": 0, "endMs": 1000, "textEn": "Hi." }]);
+        assert!(validate_cues(&bad_order).is_err());
+        let long = json!([{ "order": 1, "startMs": 0, "endMs": 9000,
+            "textEn": "a".repeat(85) }]);
+        assert!(validate_cues(&long).is_err());
+        let secret = json!([{ "order": 1, "startMs": 0, "endMs": 1000,
+            "textEn": "Hi.", "token": "ihub_pat_nao-pode" }]);
+        assert!(validate_cues(&secret).is_err());
+        assert!(validate_cues(&json!([])).is_err());
     }
 
     #[test]

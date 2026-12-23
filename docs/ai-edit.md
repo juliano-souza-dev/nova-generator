@@ -837,8 +837,9 @@ timing invalida o alinhamento de palavras, salvo `keepAlignment:true`),
 `merge_cues` (ids), `set_translation`, `set_speaker` (id ou fromSpeaker),
 `shift_cues` (deltaMs/fromMs), `select_cue` (seek opcional),
 `clear_cues` (exige `confirm:true`), jobs `start_transcription`/
-`start_alignment`/`start_translation`/`export_package`/`send_to_ihub`
-(ver produção e conexão iHub).
+`start_alignment`/`start_translation`/`export_package`/`send_to_ihub`/
+`update_ihub_cues` (lessonId + didactics opcional: corrige as cues de
+uma lição draft existente; ver produção e conexão iHub).
 Autosave imediato
 (save_project_subtitles/translations); o playhead não se move sozinho.
 Exemplo: [`examples/ai-edit-cues.json`](examples/ai-edit-cues.json).
@@ -1169,6 +1170,67 @@ zero abertura de projeto/editor, zero foco roubado, zero diálogo.
   é aplicada pelo contexto `projects`, e o pacote lê as cues
   persistidas (o editor salva a cada edição). A tela do Juliano não muda.
 
+### Op `update_ihub_cues` (contextos `cues` e `projects`) — corrigir draft existente
+
+Fala misturada/cue longa descoberta **depois** do import não precisa
+de lição nova (duplicata é 409): a op manda as **cues atuais do
+projeto** para `POST /api/v1/integrations/nova/lessons/{id}/cues`
+(mesmo token e escopo `lessons:didactics` — nenhum token novo) e o
+servidor substitui as cues da lição **draft** transacionalmente
+(tempos relativos ao recorte, como no import; o offset é o gravado na
+lição). Com `didactics` presente, ela é **reaplicada em seguida**
+(moments/ditado/revisão já com os `cueOrder`s novos); omitida no
+contexto `projects`, usa a didática guardada por projeto+mídia, se
+houver. Lição **publicada é recusada (409)** — nada é publicado nem
+duplicado por aqui. Reenviar a op é idempotente.
+
+Contexto `cues` (usa as cues da tela/produção, já com os `split_cue`/
+`set_translation` das ops anteriores aplicados):
+
+```json
+{ "version": "1.0", "context": "cues", "ops": [
+  { "op": "split_cue", "id": "cue-7", "atMs": 14200,
+    "firstText": "Wait, what?", "secondText": "You heard me." },
+  { "op": "update_ihub_cues", "lessonId": 9,
+    "didactics": {
+      "moments": [
+        { "cueOrder": 8, "expression": "you heard me", "meaningPt": "você me ouviu",
+          "explanation": "Confirma o que foi dito, sem repetir.",
+          "examples": [
+            { "en": "You heard me, now go.", "pt": "Você me ouviu, agora vai." }
+          ] }
+      ],
+      "dictation": { "cueOrders": [7, 8] }
+    } }
+] }
+```
+
+Contexto `projects` (headless, cues persistidas de qualquer projeto,
+quieto em segundo plano — mesmo caminho do envio headless):
+
+```json
+{ "version": "1.0", "context": "projects", "ops": [
+  { "op": "update_ihub_cues", "projectId": "4cd2caf260f64269b6ab27ae12b2669b",
+    "lessonId": 9,
+    "didactics": { "moments": [ "..." ], "dictation": { "cueOrders": [7, 8] } } }
+] }
+```
+
+- `lessonId` é obrigatório (id numérico da lição draft, ex.: `9`).
+  No contexto `projects`, `projectId` (ou `id`/`name`/`projectName`)
+  também é obrigatório e `assetId` opcional escolhe a mídia (estrito).
+- Pré-validação no Nova (e igual no servidor): 1–500 cues, ordem
+  sequencial/cronológica e a regra por cue — **máx. 84 caracteres e
+  15 palavras** (EN; PT equivalente), um falante por cue. Cue fora da
+  regra volta erro com a ordem dela: quebre com `split_cue` e reenvie.
+- Resultado no estado publicado: `ihub.status: "updated"` com
+  `lessonId`/`adminUrl` e as contagens (`cues`/`inserted`/`updated`/
+  `removed`, ou as da didática reaplicada). Se as cues entrarem e a
+  didática falhar, vira `error` sanitizado com as contagens das cues
+  preservadas — corrija a didática e reenvie a op. Sem retry
+  automático; token nunca aparece em op, estado ou erro.
+  Exemplo: [`examples/ai-edit-update-ihub-cues.json`](examples/ai-edit-update-ihub-cues.json).
+
 ### Etapa `send_ihub` na produção
 
 `create_production`/`import_from_url` aceita o step opcional
@@ -1187,7 +1249,7 @@ Contextos `projects`/`media`/`cues` publicam `ihub` (e `production.ihub`
 quando a produção tem a etapa):
 
 ```json
-{ "status": "idle|sending|created|duplicate|error",
+{ "status": "idle|sending|created|duplicate|updated|error",
   "lessonId": 123, "adminUrl": "https://ihubenglish.com/admin/...",
   "title": "...", "message": "...", "error": null,
   "didactics": { "moments": 5, "dictation": 8 },

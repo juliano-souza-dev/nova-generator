@@ -39,9 +39,9 @@ import {
   pendingAgentRequests, subscribeAgentRequests, upsertAgentRequest,
   waitingAgentMessage, type AgentRequestKind,
 } from "./agent-requests";
-import { enrichDidacticsWithCuts, loadStoredDidactics, saveStoredDidactics, type IhubDidactics, type IhubSendState } from "../ihub/didactics";
+import { buildCueUpdatePayload, enrichDidacticsWithCuts, loadStoredDidactics, saveStoredDidactics, type IhubDidactics, type IhubSendState } from "../ihub/didactics";
 import { ensureTiktokProject, loadTiktokProjectState, type TiktokProjectState } from "./tiktok-project";
-import { loadIhubSend, saveIhubSend, sendPackageToIhub } from "../ihub/ihub";
+import { loadIhubSend, saveIhubSend, sendPackageToIhub, updateIhubCues } from "../ihub/ihub";
 
 type Asset = { id: string; name: string; kind: string; sizeBytes: number; source: string;
   relativePath: string; durationMs?: number | null; sourceVideoId?: string | null;
@@ -543,6 +543,51 @@ export function sendProjectToIhubHeadless(input: {
   });
 }
 
+/**
+ * Correção HEADLESS das cues de uma lição draft existente — op
+ * update_ihub_cues no contexto projects. Lê as cues persistidas do
+ * projeto (editor salva a cada edição), envia ao endpoint de cues e,
+ * com didática (da op ou guardada por projeto+mídia), reaplica em
+ * seguida com os cueOrders novos. Quieto: zero navegação/foco/diálogo;
+ * resultado (updated/error sanitizado) no estado publicado (ihub).
+ * Lição publicada é recusada pelo servidor (409) — nunca publica.
+ */
+export function updateProjectIhubCuesHeadless(input: {
+  projectId: string; projectName: string | null;
+  assetId?: string | null; defaultAssetId?: string | null;
+  lessonId: string; didactics?: IhubDidactics | null;
+}): Promise<IhubSendState> {
+  const origin = { projectId: input.projectId, projectName: input.projectName };
+  return enqueueIhubSend(async () => {
+    try {
+      const { asset } = await buildPackageFor(
+        input.projectId, input.projectName,
+        input.assetId ?? input.defaultAssetId, !!input.assetId);
+      const [cues, translations] = await Promise.all([
+        loadCuesFor(input.projectId, asset.id),
+        loadTranslationsFor(input.projectId, asset.id)]);
+      const payload = buildCueUpdatePayload(cues, translations);
+      if ("error" in payload) throw new Error(payload.error);
+      const rawDidactics = input.didactics
+        ?? loadStoredDidactics(input.projectId, asset.id);
+      const didactics = rawDidactics
+        ? enrichDidacticsWithCuts(rawDidactics, cues) : null;
+      if (didactics) saveStoredDidactics(input.projectId, asset.id, didactics);
+      return await runTrackedTask("export", "Corrigir cues da lição no iHub (segundo plano)",
+        () => updateIhubCues(input.lessonId, payload.cues, didactics, origin));
+    } catch (e) {
+      const current = loadIhubSend();
+      if (current.status === "error" && current.projectId === input.projectId
+        && String(current.lessonId) === input.lessonId) return current;
+      return saveIhubSend({
+        status: "error", lessonId: input.lessonId, adminUrl: null,
+        title: input.projectName, message: null, error: String(e),
+        didactics: null, updatedAt: null, ...origin,
+      });
+    }
+  });
+}
+
 /* ---------------- Watcher de cues headless (ops de resposta) ---------------- */
 async function ensureCuesWatcher(prod: AiProduction) {
   if (!prod.projectId || !prod.assetId) return;
@@ -643,6 +688,23 @@ async function onCuesOps(payload: { context: string; contextId: string | null; c
           { projectId: prod.projectId, projectName: prod.projectName, assetId: prod.assetId },
           didactics);
         if (tiktok) updateProduction({ tiktok });
+      } else if (action.type === "update_ihub_cues") {
+        // Correção de draft existente com as cues já corrigidas aqui
+        // (split_cue/set_translation das ops anteriores já aplicadas).
+        const payload = buildCueUpdatePayload(result.state.cues, result.state.translations);
+        if ("error" in payload) throw new Error(payload.error);
+        const rawDidactics = (action.didactics as IhubDidactics | null)
+          ?? loadProduction()?.didactics
+          ?? loadStoredDidactics(prod.projectId, prod.assetId);
+        const didactics = rawDidactics
+          ? enrichDidacticsWithCuts(rawDidactics, result.state.cues) : null;
+        if (didactics) saveStoredDidactics(prod.projectId, prod.assetId, didactics);
+        const updateResult = await enqueueIhubSend(async () =>
+          updateIhubCues(String(action.lessonId), payload.cues, didactics,
+            { projectId: prod.projectId, projectName: prod.projectName }));
+        updateProduction({ ihub: updateResult });
+        if (updateResult.status === "error")
+          errors.push(updateResult.error ?? "Falha ao corrigir as cues no iHub.");
       } else if (action.type === "export_package") {
         if (!action.path) errors.push("export_package em segundo plano exige path (sem diálogo).");
         else {

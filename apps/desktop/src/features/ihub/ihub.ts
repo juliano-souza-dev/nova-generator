@@ -9,7 +9,8 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import {
-  IHUB_IDLE, stripMomentCuts, type IhubDidactics, type IhubSendState,
+  IHUB_IDLE, stripMomentCuts,
+  type IhubCueUpdate, type IhubDidactics, type IhubSendState,
 } from "./didactics";
 
 export type IhubConnectionStatus = { connected: boolean; baseUrl: string };
@@ -138,6 +139,79 @@ export async function sendPackageToIhub(
   } catch (e) {
     const message = String(e);
     saveIhubSend({ ...IHUB_IDLE, ...origin, status: "error", error: message, message: null });
+    throw new Error(message);
+  }
+}
+
+/** Resultado do backend na correção de cues (status "updated"). */
+export type IhubCuesResult = {
+  status: "updated";
+  lessonId: string | number | null;
+  adminUrl: string | null;
+  message: string;
+  cues: Record<string, unknown> | null;
+  didactics: Record<string, unknown> | null;
+  didacticsError: string | null;
+};
+
+/**
+ * Corrige as cues de uma lição DRAFT existente (op update_ihub_cues):
+ * envia as cues atuais do projeto e, se houver didática, reaplica em
+ * seguida (moments/ditado/revisão com os cueOrders novos). Lição
+ * publicada é recusada pelo servidor (409) e vira estado "error"
+ * sanitizado — nunca publica, nunca duplica, sem retry automático.
+ * O token continua só no cofre, lido pelo backend Rust.
+ */
+export async function updateIhubCues(
+  lessonId: string,
+  cues: IhubCueUpdate[],
+  didactics: IhubDidactics | null,
+  meta?: { projectId?: string | null; projectName?: string | null },
+): Promise<IhubSendState> {
+  const origin = { projectId: meta?.projectId ?? null, projectName: meta?.projectName ?? null };
+  saveIhubSend({
+    ...IHUB_IDLE, ...origin, status: "sending", lessonId,
+    message: `Corrigindo as cues da lição ${lessonId} (rascunho) no iHub…`,
+  });
+  try {
+    const result = await invoke<IhubCuesResult>("ihub_update_lesson_cues", {
+      lessonId,
+      cues,
+      didactics: didactics ? stripMomentCuts(didactics) : null,
+    });
+    if (result.didacticsError) {
+      // Cues corrigidas, mas a didática falhou: erro com link e
+      // contagens preservados — reenviar a op é seguro (idempotente).
+      return saveIhubSend({
+        ...origin,
+        status: "error",
+        lessonId: result.lessonId ?? lessonId,
+        adminUrl: result.adminUrl,
+        title: null,
+        message: result.message,
+        error: result.didacticsError,
+        didactics: result.cues,
+        updatedAt: null,
+      });
+    }
+    return saveIhubSend({
+      ...origin,
+      status: "updated",
+      lessonId: result.lessonId ?? lessonId,
+      adminUrl: result.adminUrl,
+      title: null,
+      message: result.message
+        || "Cues da lição (rascunho) corrigidas no iHub. Valide e publique no admin.",
+      error: null,
+      didactics: result.didactics ?? result.cues,
+      updatedAt: null,
+    });
+  } catch (e) {
+    const message = String(e);
+    saveIhubSend({
+      ...IHUB_IDLE, ...origin, status: "error", lessonId,
+      error: message, message: null,
+    });
     throw new Error(message);
   }
 }

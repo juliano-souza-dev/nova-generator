@@ -68,6 +68,26 @@ function parseSendToIhub(op: Raw, actions: AiAction[]): string | null {
   return null;
 }
 
+/**
+ * Op update_ihub_cues (cues/projects): corrige as cues de uma lição
+ * DRAFT já importada com as cues atuais do projeto (falas misturadas/
+ * longas), sem publicar nem duplicar. lessonId obrigatório; didactics
+ * opcional é reaplicada em seguida com os cueOrders novos. Token
+ * nunca vem na op — campo secreto em qualquer nível rejeita.
+ */
+function parseUpdateIhubCues(op: Raw):
+  { lessonId: string; didactics: unknown } | { error: string } {
+  const parsed = parseDidacticsField(op);
+  if ("error" in parsed) return parsed;
+  const raw = op.lessonId;
+  const lessonId = typeof raw === "number" && Number.isInteger(raw) && raw >= 1
+    ? String(raw)
+    : typeof raw === "string" && /^[1-9]\d*$/.test(raw.trim()) ? raw.trim() : null;
+  if (!lessonId)
+    return { error: "lessonId é obrigatório (id numérico da lição draft no iHub, ex.: 9)." };
+  return { lessonId, didactics: parsed.didactics };
+}
+
 /* ---------------- Voz (Audio Studio) ---------------- */
 export type VoiceSegment = { id: string; text: string; title?: string; voiceId?: string; language?: string; seed?: string };
 export type VoiceAiState = {
@@ -315,6 +335,13 @@ export function applyCueOps(initial: CueAiState, content: string): AiOpResult<Cu
       }
       case "send_to_ihub":
         return parseSendToIhub(op, actions);
+      case "update_ihub_cues": { // corrige draft existente c/ as cues daqui
+        const parsed = parseUpdateIhubCues(op);
+        if ("error" in parsed) return parsed.error;
+        actions.push({ type: "update_ihub_cues",
+          lessonId: parsed.lessonId, didactics: parsed.didactics });
+        return null;
+      }
       // Didática autorada pelo agente (etapa didactics ou avulsa): valida
       // igual ao send_to_ihub (segredo em qualquer nível rejeita) e guarda
       // para a etapa send_ihub / envio manual posterior neste projeto.
@@ -480,6 +507,24 @@ export function applyProjectOps(initial: ProjectAiState, content: string): AiOpR
         actions.push({ type: "send_to_ihub_project", projectId: p.id, projectName: p.name,
           assetId: str(op.assetId) ?? null, defaultAssetId: p.media_asset_id ?? null,
           didactics: parsed.didactics });
+        return null;
+      }
+      case "update_ihub_cues": { // correção headless de draft existente
+        // com as cues persistidas de QUALQUER projeto (quieto, sem
+        // abrir tela). didactics omitida = guardada por projeto+mídia.
+        const parsed = parseUpdateIhubCues(op);
+        if ("error" in parsed) return parsed.error;
+        const wantedId = str(op.projectId) ?? str(op.id);
+        const wantedName = str(op.projectName) ?? str(op.name);
+        const p = s.projects.find(x => (wantedId && x.id === wantedId)
+          || (wantedName && x.name.toLowerCase() === wantedName.toLowerCase()));
+        if (!p)
+          return "projeto não encontrado: informe projectId (ou name) do projeto com as cues corrigidas — veja a lista no estado publicado.";
+        if (p.project_type === "ttk_media")
+          return "projeto de vídeo (ttk_media) não tem cues de lição: update_ihub_cues vale para projeto de mídia e legendas.";
+        actions.push({ type: "update_ihub_cues_project", projectId: p.id, projectName: p.name,
+          assetId: str(op.assetId) ?? null, defaultAssetId: p.media_asset_id ?? null,
+          lessonId: parsed.lessonId, didactics: parsed.didactics });
         return null;
       }
       case "create_tiktok_project": { // projeto TikTok dos Learning Moments

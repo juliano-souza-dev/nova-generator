@@ -9,9 +9,9 @@ import { applyCueOps } from "../ai-edit/ops-domains";
 import { loadProduction, subscribeProduction, updateProduction, type AiProduction } from "../ai-edit/production";
 import { completeAgentRequests, createTranslateRequest, isRequestTranslated, loadAgentRequests, pendingAgentRequests, subscribeAgentRequests, upsertAgentRequest, WAITING_AGENT_MESSAGE, waitingAgentMessage, type AgentRequest, type AgentRequestSource } from "../ai-edit/agent-requests";
 import { registerEditorPresence } from "../ai-edit/background-production";
-import { enrichDidacticsWithCuts, loadStoredDidactics, saveStoredDidactics } from "../ihub/didactics";
+import { buildCueUpdatePayload, enrichDidacticsWithCuts, loadStoredDidactics, saveStoredDidactics } from "../ihub/didactics";
 import SubtitleTimingAdjuster, { type SubtitleTimingCue } from "./SubtitleTimingAdjuster";
-import { loadIhubSend, subscribeIhubSend } from "../ihub/ihub";
+import { loadIhubSend, subscribeIhubSend, updateIhubCues } from "../ihub/ihub";
 import type { IhubDidactics, IhubSendState } from "../ihub/didactics";
 
 type Cue = { id: string; startMs: number; endMs: number; text: string; speaker?: string | null; language?: string | null; wordAlignment?: string | null; wordAlignmentHash?: string | null; words?: { text: string; startMs: number; endMs: number }[] };
@@ -1131,6 +1131,28 @@ export default function MediaEditor({ projectId, asset, onClose, onExportPackage
             const result = await sendToIhubViaAi(action.didactics as IhubDidactics | null);
             if (result.status === "error")
               errors.push(result.error ?? "Falha no envio ao iHub.");
+          } else if (action.type === "update_ihub_cues") {
+            // Correção de draft existente com as cues atuais da tela
+            // (ops anteriores já aplicadas); didática da op ou guardada.
+            const payload = buildCueUpdatePayload(result.state.cues, result.state.translations);
+            if ("error" in payload) throw new Error(payload.error);
+            const rawDidactics = (action.didactics as IhubDidactics | null)
+              ?? loadStoredDidactics(projectId, asset.id);
+            const didactics = rawDidactics
+              ? enrichDidacticsWithCuts(rawDidactics, result.state.cues as Cue[]) : null;
+            if (didactics) saveStoredDidactics(projectId, asset.id, didactics);
+            setJob({ kind: "update_ihub_cues", status: "running", percent: null,
+              message: `Corrigindo as cues da lição ${String(action.lessonId)} (rascunho) no iHub…`,
+              error: null });
+            const result2 = await updateIhubCues(String(action.lessonId), payload.cues, didactics,
+              { projectId, projectName: null });
+            setJob({ kind: "update_ihub_cues",
+              status: result2.status === "error" ? "failed" : "completed",
+              percent: result2.status === "error" ? null : 100,
+              message: result2.message ?? "Correção de cues concluída.",
+              error: result2.error });
+            if (result2.status === "error")
+              errors.push(result2.error ?? "Falha ao corrigir as cues no iHub.");
           }
         } catch (e) {
           errors.push(String(e));

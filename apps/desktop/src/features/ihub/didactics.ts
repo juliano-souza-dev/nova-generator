@@ -35,7 +35,7 @@ export type IhubDidactics = {
   [key: string]: unknown;
 };
 
-export type IhubSendStatus = "idle" | "sending" | "created" | "duplicate" | "error";
+export type IhubSendStatus = "idle" | "sending" | "created" | "duplicate" | "updated" | "error";
 /** Estado publicado do envio (ai-edit-state.json). Nunca contém token. */
 export type IhubSendState = {
   status: IhubSendStatus;
@@ -66,6 +66,12 @@ export const IHUB_LIMITS = {
   moments: 200,
   examplesPerMoment: 10,
   dictationCues: 500,
+  cues: 500,
+  /** Regra do Juliano (22/12/2026): máx. 84 chars e 15 palavras por cue. */
+  cueTextChars: 84,
+  cueTextWords: 15,
+  cueSpeakerChars: 100,
+  cueDurationMs: 120000,
   expressionChars: 500,
   meaningChars: 500,
   explanationChars: 4000,
@@ -182,6 +188,68 @@ export function validateDidactics(value: unknown): { didactics: IhubDidactics } 
     return { error: "didactics.review precisa ser um objeto." };
 
   return { didactics: value as IhubDidactics };
+}
+
+/* ---------------- Correção de cues de draft existente ----------------
+ * Op update_ihub_cues: as cues ATUAIS do projeto substituem as da
+ * lição draft no iHub (falas misturadas/longas descobertas depois do
+ * import, sem publicar nem duplicar). Tempos relativos ao recorte,
+ * como no pacote de import — o servidor soma o offset gravado na
+ * lição. A didática opcional é reaplicada em seguida, já com os
+ * cueOrders novos. */
+export type IhubCueUpdate = {
+  order: number; startMs: number; endMs: number;
+  textEn: string; textPt: string | null; speaker: string | null;
+};
+export type CueUpdateSource = {
+  id: string; startMs: number; endMs: number; text: string;
+  speaker?: string | null;
+};
+
+/**
+ * Monta e pré-valida o payload {cues:[...]} das cues do projeto
+ * (ordenadas por início; order sequencial 1..N, a mesma numeração da
+ * didática). Erro claro antes de enviar: cue longa demais volta com a
+ * ordem dela para o agente quebrar a fala (split_cue) e tentar de
+ * novo — o servidor valida igual e recusaria com 400.
+ */
+export function buildCueUpdatePayload(
+  cues: CueUpdateSource[],
+  translations: { id: string; text: string }[],
+): { cues: IhubCueUpdate[] } | { error: string } {
+  const sorted = [...cues].sort((a, b) => a.startMs - b.startMs);
+  if (!sorted.length)
+    return { error: "projeto sem cues: transcreva (e divida/traduza) antes de corrigir a lição no iHub." };
+  if (sorted.length > IHUB_LIMITS.cues)
+    return { error: `cues excedem ${IHUB_LIMITS.cues} itens.` };
+  const byId = new Map(translations.map(t => [t.id, t.text]));
+  const out: IhubCueUpdate[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const cue = sorted[i];
+    const order = i + 1;
+    const startMs = Math.round(cue.startMs);
+    const endMs = Math.round(cue.endMs);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)
+      || startMs < 0 || endMs <= startMs
+      || endMs - startMs > IHUB_LIMITS.cueDurationMs)
+      return { error: `cue ${order} com tempo inválido (${cue.startMs}–${cue.endMs}ms): corrija o timing antes de enviar.` };
+    const textEn = cue.text.trim();
+    if (!textEn)
+      return { error: `cue ${order} sem texto em inglês: preencha ou remova a cue antes de enviar.` };
+    const textPt = (byId.get(cue.id) ?? "").trim() || null;
+    for (const [label, text] of [["EN", textEn], ["PT", textPt]] as const) {
+      if (text === null) continue;
+      if ([...text].length > IHUB_LIMITS.cueTextChars)
+        return { error: `cue ${order} (${label}) passa de ${IHUB_LIMITS.cueTextChars} caracteres — quebre a fala em 2+ cues (split_cue, um falante por cue) antes de enviar.` };
+      if (text.split(/\s+/).length > IHUB_LIMITS.cueTextWords)
+        return { error: `cue ${order} (${label}) passa de ${IHUB_LIMITS.cueTextWords} palavras — quebre a fala em 2+ cues (split_cue, um falante por cue) antes de enviar.` };
+    }
+    const speaker = cue.speaker?.trim() || null;
+    if (speaker && [...speaker].length > IHUB_LIMITS.cueSpeakerChars)
+      return { error: `cue ${order} com speaker longo demais (máx. ${IHUB_LIMITS.cueSpeakerChars} caracteres).` };
+    out.push({ order, startMs, endMs, textEn, textPt, speaker });
+  }
+  return { cues: out };
 }
 
 /** Valida a URL base da conexão (espelho da validação do backend). */
