@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isOutsideTikTokSafeArea, TIKTOK_SAFE_AREA } from "./safe-area";
+import { clampBoxToSafeArea, contrastRatio, ensureContrast, isOutsideTikTokSafeArea, SAFE_CENTER_X, TIKTOK_SAFE_AREA } from "./safe-area";
 
 describe("área segura do TikTok", () => {
   it("centro útil dentro, zonas da UI fora", () => {
@@ -16,5 +16,19 @@ describe("área segura do TikTok", () => {
     expect(isOutsideTikTokSafeArea(84, 83)).toBe(false);
     expect(isOutsideTikTokSafeArea(85, 50)).toBe(true);
     expect(isOutsideTikTokSafeArea(50, 84)).toBe(true);
+  });
+});
+
+describe("clampBoxToSafeArea + contraste (padrão iHub)", () => {
+  it("caixa larga centrada em 50 é reduzida e recentrada na área útil", () => {
+    const b = clampBoxToSafeArea(50, 30, 972, 240);
+    expect(b.width).toBeLessThanOrEqual(810);
+    expect(b.x - b.width / 1080 * 50).toBeGreaterThanOrEqual(3);
+    expect(b.x + b.width / 1080 * 50).toBeLessThanOrEqual(84);
+    expect(SAFE_CENTER_X).toBe(43.5);
+  });
+  it("texto sem contraste é corrigido pra legível", () => {
+    expect(contrastRatio("#ffffff", "#0b1425")).toBeGreaterThan(10);
+    expect(ensureContrast("#777777", "#888888")).toBe("#ffffff");
   });
 });
