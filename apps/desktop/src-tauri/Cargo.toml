@@ -1,6 +1,6 @@
 [package]
 name = "nova-generator"
-version = "0.4.6"
+version = "0.4.7"
 description = "Nova Generator desktop application"
 authors = ["JulianoDev"]
 edition = "2021"
