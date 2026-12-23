@@ -38,10 +38,10 @@ export const IHUB_PRESET_LABELS: Record<IhubPresetId, string> = {
   "three-rings": "3D · Anéis pulsando",
 };
 
-function title(startMs: number, totalMs: number, text: string, y: number, fontSize = 84): MotionElement {
+function title(startMs: number, totalMs: number, text: string, y: number, fontSize = 72): MotionElement {
   return {
     ...createMotionElement("title", startMs, totalMs),
-    text, x: SAFE_CENTER_X, y, width: 810, height: 260, fontSize,
+    text, x: SAFE_CENTER_X, y, width: 810, height: 300, fontSize,
     color: IHUB_TOKENS.text, accentColor: IHUB_TOKENS.orange,
     backgroundColor: IHUB_TOKENS.panel, entrance: "pop", entranceDurationMs: 450,
   };
@@ -50,7 +50,7 @@ function title(startMs: number, totalMs: number, text: string, y: number, fontSi
 function card(startMs: number, totalMs: number, text: string, y = 74): MotionElement {
   return {
     ...createMotionElement("lower-third", startMs, totalMs),
-    text, x: SAFE_CENTER_X, y, width: 810, height: 170, fontSize: 54,
+    text, x: SAFE_CENTER_X, y, width: 810, height: 230, fontSize: 50,
     color: IHUB_TOKENS.text, accentColor: IHUB_TOKENS.orange,
     backgroundColor: IHUB_TOKENS.panel, entrance: "slide-up", entranceDurationMs: 500,
   };
@@ -82,9 +82,9 @@ export function createIhubPreset(id: IhubPresetId, startMs: number, totalMs: num
         backgroundColor: IHUB_TOKENS.lime, entrance: "pop",
       }];
     case "caption-card":
-      return [card(startMs, totalMs, "*let it all out* — botar tudo pra fora")];
+      return [card(startMs, totalMs, "*let it all out*\nbotar tudo pra fora")];
     case "meaning":
-      return [title(startMs, totalMs, "*let it all out* é botar tudo pra fora", 30)];
+      return [title(startMs, totalMs, "*let it all out*\né botar tudo pra fora", 30, 68)];
     case "connected-speech":
       return [card(startMs, totalMs, "emendado: *lé-ti-tól-aut*", 66)];
     case "new-example":
@@ -117,7 +117,8 @@ export function createIhubLearningSequence(totalMs: number): MotionElement[] {
     ...createIhubPreset("repara-aqui", third, totalMs),
     ...createIhubPreset("caption-card", third, totalMs),
     ...createIhubPreset("meaning", third * 2, totalMs),
-    ...createIhubPreset("connected-speech", third * 2, totalMs),
+    // Sem connected speech na sequência padrão (corte do Juliano 23/12):
+    // significado limpo primeiro; pronúncia emendada é preset opcional.
     ...createIhubPreset("progress", 0, totalMs),
   ];
 }

@@ -16,7 +16,7 @@ pub(super) fn estimate_text_width(value: &str, font_size: u32) -> f64 {
 }
 
 pub(super) fn wrap_text_for_export(value: &str, font_size: u32) -> String {
-    wrap_text_for_export_width(value, font_size, 972.0)
+    wrap_text_for_export_width(value, font_size, 746.0)
 }
 
 pub(super) fn wrap_text_for_export_width(value: &str, font_size: u32, max_width: f64) -> String {
@@ -86,8 +86,8 @@ pub(super) fn ass_escape_text(value: &str) -> String {
 }
 
 pub(super) fn ass_caption_script(item: &ExportMotion) -> String {
-    let width = (item.caption_width.clamp(60.0, 100.0) * 10.8).round();
-    let margin = ((1080.0 - width) / 2.0).round() as u32;
+    let width = (item.caption_width.clamp(40.0, 75.0) * 10.8).round();
+    let margin = (469.8 - width / 2.0).max(32.4).round() as u32; // eixo área útil 43,5%
     let font_size = item.font_size.clamp(18, 180);
     let text_margin = margin + (font_size as f64 * 0.55).round() as u32;
     let font_name = if item.font_family.trim().is_empty() { "Arial" } else { item.font_family.trim() };
@@ -95,7 +95,7 @@ pub(super) fn ass_caption_script(item: &ExportMotion) -> String {
     let primary = ass_color(&item.color, 0);
     let secondary = ass_color(if item.caption_accent.is_empty() { "#65d6c0" } else { &item.caption_accent }, 0);
     let alignment = match item.text_align.as_str() { "left" => 4, "right" => 6, _ => 5 };
-    let anchor_x = match item.text_align.as_str() { "left" => text_margin as f64, "right" => 1080.0 - text_margin as f64, _ => 540.0 };
+    let anchor_x = match item.text_align.as_str() { "left" => text_margin as f64, "right" => 1080.0 - text_margin as f64, _ => 469.8 }; // centro da área útil, não do canvas
     let anchor_y = (item.y.clamp(0.0, 100.0) / 100.0 * 1920.0).round();
     let style = format!(
         "Style: Caption,{font_name},{font_size},{primary},{secondary},&H00000000&,&H00000000&,{bold},0,0,0,100,100,0,0,1,0,0,{alignment},{text_margin},{text_margin},0,1"
@@ -228,8 +228,9 @@ pub(super) fn ffmpeg_escape_filter_path(path: &std::path::Path) -> String {
 pub(super) fn caption_background_geometry(item: &ExportMotion) -> Option<(f64, f64, f64, f64, String)> {
     let opacity = item.caption_background_opacity.clamp(0.0, 1.0);
     if opacity <= 0.0 { return None; }
-    let width = item.caption_width.clamp(60.0, 100.0) * 10.8;
-    let x = (1080.0 - width) / 2.0;
+    let width = item.caption_width.clamp(40.0, 75.0) * 10.8;
+    // Eixo da área útil (43,5%), não centro do canvas: legenda nunca sob a coluna de ações.
+    let x = (469.8 - width / 2.0).max(32.4);
     let font_size = item.font_size.clamp(18, 180);
     let max_text_width = (width - font_size as f64 * 1.1).max(font_size as f64);
     let source = if item.caption_words.is_empty() {

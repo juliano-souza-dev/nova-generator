@@ -62,6 +62,61 @@ export function clampBoxToSafeArea(x: number, y: number, widthPx: number, height
   };
 }
 
+/** Largura de texto dentro do card (810 - respiro lateral 32+32). */
+export const SAFE_TEXT_WIDTH_PX = SAFE_MAX_WIDTH_PX - 64;
+
+/** Estimativa de largura (mesmos fatores do export Rust captions.rs). */
+export function estimateTextWidthPx(text: string, fontSize: number): number {
+  let w = 0;
+  for (const c of text.replace(/\*/g, "")) {
+    const f = "ilI!.,:;'|".includes(c) ? 0.28
+      : "ftr()[]".includes(c) ? 0.36
+      : "mwMW@%".includes(c) ? 0.88
+      : c === " " ? 0.30
+      : c >= "A" && c <= "Z" ? 0.66
+      : c >= "0" && c <= "9" ? 0.56 : 0.54;
+    w += f * fontSize;
+  }
+  return w;
+}
+
+/** Linhas que o texto ocupa quebrando por palavra numa largura dada. */
+export function wrappedLineCount(text: string, fontSize: number, widthPx: number): number {
+  let lines = 0;
+  for (const raw of text.split("\n")) {
+    lines += 1; let cur = "";
+    for (const word of raw.split(/\s+/).filter(Boolean)) {
+      const cand = cur ? cur + " " + word : word;
+      if (cur && estimateTextWidthPx(cand, fontSize) > widthPx) { lines += 1; cur = word; }
+      else cur = cand;
+      while (estimateTextWidthPx(cur, fontSize) > widthPx && cur.length > 1) {
+        lines += 1; cur = cur.slice(Math.max(1, Math.floor(cur.length / 2)));
+      }
+    }
+  }
+  return Math.max(1, lines);
+}
+
+/**
+ * Maturação visual: fonte que CABE na caixa segura. Antes a caixa era
+ * travada (clampBox) mas o texto renderizava nowrap/pre por cima dela e
+ * saía cortado nas bordas (prints 23/12). Agora quebra por palavra e,
+ * se passar de maxLines/altura, a fonte encolhe até caber — nunca corta.
+ */
+export function fitFontSizeToSafeBox(
+  text: string, fontSize: number,
+  widthPx = SAFE_TEXT_WIDTH_PX, heightPx = 300, maxLines = 3,
+): number {
+  let size = Math.max(18, Math.min(180, fontSize));
+  const width = Math.max(120, Math.min(SAFE_TEXT_WIDTH_PX, widthPx));
+  while (size > 28) {
+    const lines = wrappedLineCount(text, size, width);
+    if (lines <= maxLines && lines * size * 1.18 <= Math.max(60, heightPx)) break;
+    size -= 2;
+  }
+  return size;
+}
+
 /** Tokens visuais padrão iHub (hang out/shadowing): contraste sempre. */
 export const IHUB_TOKENS = {
   navy: "#0b1425", panel: "#101b31", text: "#ffffff", muted: "#c7d2e4",

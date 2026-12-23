@@ -1,5 +1,6 @@
 import { memo, type CSSProperties } from "react";
 import { captionBackgroundRgba } from "./caption-style";
+import { fitFontSizeToSafeBox, SAFE_TEXT_WIDTH_PX } from "./safe-area";
 import { motionElementEntranceState, motionElementLabel, parseHighlightedText } from "./elements";
 import { nullParentsById, resolveTransform } from "./parenting";
 import { effectsToCss } from "./effects";
@@ -157,7 +158,7 @@ function ElementPreview({ elements, playheadMs, previewScale, totalDurationMs, s
             ...glowVars,
             width: element.width * previewScale,
             color: element.color,
-            fontSize: element.fontSize * previewScale,
+            fontSize: fitFontSizeToSafeBox(element.text, element.fontSize, Math.min(SAFE_TEXT_WIDTH_PX, element.width - 64), Math.max(180, element.height), 3) * previewScale,
             textShadow,
             filter: effectsCss.filter,
             clipPath: effectsCss.clipPath,
@@ -190,7 +191,7 @@ function ElementPreview({ elements, playheadMs, previewScale, totalDurationMs, s
             borderRadius: 18 * previewScale,
             padding: `0 ${36 * previewScale}px`,
             color: element.color,
-            fontSize: element.fontSize * previewScale,
+            fontSize: fitFontSizeToSafeBox(element.text, element.fontSize, Math.min(SAFE_TEXT_WIDTH_PX, element.width - 110), element.height - 24, 3) * previewScale,
             filter: [dropShadow, effectsCss.filter].filter(Boolean).join(" ") || undefined,
             clipPath: effectsCss.clipPath,
             maskImage: effectsCss.maskImage,

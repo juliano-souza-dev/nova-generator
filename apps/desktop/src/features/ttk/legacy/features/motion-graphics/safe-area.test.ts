@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampBoxToSafeArea, contrastRatio, ensureContrast, isOutsideTikTokSafeArea, SAFE_CENTER_X, TIKTOK_SAFE_AREA } from "./safe-area";
+import { clampBoxToSafeArea, contrastRatio, ensureContrast, fitFontSizeToSafeBox, isOutsideTikTokSafeArea, SAFE_CENTER_X, SAFE_TEXT_WIDTH_PX, TIKTOK_SAFE_AREA, wrappedLineCount } from "./safe-area";
 
 describe("área segura do TikTok", () => {
   it("centro útil dentro, zonas da UI fora", () => {
@@ -26,6 +26,14 @@ describe("clampBoxToSafeArea + contraste (padrão iHub)", () => {
     expect(b.x - b.width / 1080 * 50).toBeGreaterThanOrEqual(3);
     expect(b.x + b.width / 1080 * 50).toBeLessThanOrEqual(84);
     expect(SAFE_CENTER_X).toBe(43.5);
+  });
+  it("texto longo dos prints quebra e encolhe pra caber, nunca corta", () => {
+    const t = "let it all out — botar tudo pra fora";
+    expect(wrappedLineCount(t, 84, SAFE_TEXT_WIDTH_PX)).toBeGreaterThan(1);
+    const fitted = fitFontSizeToSafeBox(t, 84, SAFE_TEXT_WIDTH_PX, 220, 3);
+    expect(fitted).toBeLessThan(84);
+    expect(wrappedLineCount(t, fitted, SAFE_TEXT_WIDTH_PX)).toBeLessThanOrEqual(3);
+    expect(fitFontSizeToSafeBox("REPARA AQUI", 52, 430, 104, 1)).toBe(52);
   });
   it("texto sem contraste é corrigido pra legível", () => {
     expect(contrastRatio("#ffffff", "#0b1425")).toBeGreaterThan(10);

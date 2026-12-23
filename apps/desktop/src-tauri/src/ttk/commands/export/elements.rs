@@ -704,7 +704,7 @@ impl<'a> Builder<'a> {
 
     fn title(&mut self, previous: &str, element: &ExportMotionElement) -> String {
         let font_size = element.font_size.clamp(18, 180);
-        let lines = wrap_highlighted_lines(&element.text, font_size, 972.0);
+        let lines = wrap_highlighted_lines(&element.text, font_size, (element.width.clamp(40, 810) as f64 - 64.0).max(120.0));
         let pad = self.glow_padding(element);
         let box_width = 1080u32;
         let text_height = (font_size as f64 * 1.12 * lines.len() as f64).ceil() as u32;
@@ -721,12 +721,12 @@ impl<'a> Builder<'a> {
         let opacity = self.opacity_filter(element);
         self.parts.push(format!("[{drawn}]format=rgba{opacity}[{faded}]"));
         let frozen = self.freeze_static(&faded, element);
-        let mask_box = (center_x - element.width.clamp(40, 1080) as f64 / 2.0, pad as f64, element.width.clamp(40, 1080) as f64, text_height as f64);
+        let mask_box = (center_x - element.width.clamp(40, 810) as f64 / 2.0, pad as f64, element.width.clamp(40, 810) as f64, text_height as f64);
         self.composite(previous, &frozen, element, box_width, box_height, center_x / 1080.0, center_x, center_y, mask_box)
     }
 
     fn lower_third(&mut self, previous: &str, element: &ExportMotionElement) -> String {
-        let width = element.width.clamp(40, 1080);
+        let width = element.width.clamp(40, 810);
         let height = element.height.clamp(24, 1920);
         let pad = self.glow_padding(element);
         let box_width = width + pad * 2;
