@@ -5,6 +5,7 @@ import { nullParentsById, resolveTransform } from "./parenting";
 import { effectsToCss } from "./effects";
 import { arrowHeadPoints, isClosedVectorShape, trimDash, vectorPathD } from "./shapes";
 import BackgroundPreview from "./BackgroundPreview";
+import "./framelab-cards.css";
 import { defaultBackground } from "./backgrounds";
 import type { MotionElement } from "./elements";
 import type { EnvelopeResolverForOwner } from "./parenting";
@@ -23,7 +24,7 @@ type Props = {
 
 function highlightedText(element: MotionElement) {
   return parseHighlightedText(element.text).map((segment, index) => (
-    <span key={index} style={segment.highlight ? { color: element.accentColor } : undefined}>
+    <span key={index} style={segment.highlight ? { color: element.accentColor, fontWeight: 900 } : undefined}>
       {segment.text}
     </span>
   ));

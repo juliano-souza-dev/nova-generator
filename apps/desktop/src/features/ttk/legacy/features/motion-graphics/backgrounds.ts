@@ -46,7 +46,7 @@
  * partículas que o preview (documentado na UI e nas ops).
  */
 
-export type BackgroundVariant = "particles" | "gradient" | "grid";
+export type BackgroundVariant = "particles" | "gradient" | "grid" | "three-orb" | "three-particles" | "three-wave" | "three-rings";
 
 export type BackgroundSpec = {
   variant: BackgroundVariant;
@@ -95,6 +95,10 @@ export const BACKGROUND_VARIANT_LABELS: Record<BackgroundVariant, string> = {
   particles: "Partículas",
   gradient: "Gradiente vivo",
   grid: "Grade em movimento",
+  "three-orb": "3D · Orbe + anéis",
+  "three-particles": "3D · Partículas em profundidade",
+  "three-wave": "3D · Malha ondulando",
+  "three-rings": "3D · Anéis pulsando",
 };
 
 export const MAX_PARTICLES = 300;
@@ -108,12 +112,12 @@ export function defaultBackground(variant: BackgroundVariant = "particles"): Bac
     baseOpacity: 0,
     particleCount: 60,
     particleSize: 7,
-    particleColor: "#65a30d",
+    particleColor: "#ff8a1e",
     particleOpacity: 0.55,
     particleSpeed: 55,
     particleSpread: 0.7,
     seed: 42,
-    gradientColors: ["#0b1026", "#3b0764", "#0f766e"],
+    gradientColors: ["#0b1425", "#101b31", "#2fb9f0"],
     gradientAngle: 135,
     gradientSpeed: 4,
     gradientOpacity: 1,
@@ -134,7 +138,7 @@ function safeColor(value: unknown, fallback: string): string {
   return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : fallback;
 }
 
-const VARIANTS: BackgroundVariant[] = ["particles", "gradient", "grid"];
+const VARIANTS: BackgroundVariant[] = ["particles", "gradient", "grid", "three-orb", "three-particles", "three-wave", "three-rings"];
 
 /**
  * Normaliza um `background` persistido/cru das ops: variante inválida

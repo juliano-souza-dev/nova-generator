@@ -7,6 +7,7 @@ import {
   particlesAt,
 } from "./backgrounds";
 import type { BackgroundSpec } from "./backgrounds";
+import ThreePreview from "./ThreePreview";
 
 type Props = {
   spec: BackgroundSpec;
@@ -101,6 +102,9 @@ export default function BackgroundPreview({ spec, width, height, relativeMs, pre
     }
   }, [normalized, width, height, relativeMs, previewScale]);
 
+  if (normalized.variant.startsWith("three-")) {
+    return <ThreePreview spec={normalized} width={width} height={height} relativeMs={relativeMs} previewScale={previewScale} />;
+  }
   return <canvas
     ref={canvasRef}
     className="mg-background-canvas"

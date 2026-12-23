@@ -1,0 +1,29 @@
+/* FrameLab — cards/legenda no padrão Jokeborg/iHub.
+   Contraste sempre: texto branco sobre navy translúcido, destaque
+   laranja, sombra pra separar do vídeo. Safe area é travada no
+   normalize (clampBoxToSafeArea); aqui é só acabamento visual. */
+.mg-element { box-sizing: border-box; }
+.mg-title {
+  font-weight: 900;
+  line-height: 1.12;
+  letter-spacing: -0.01em;
+  text-align: center;
+  text-wrap: balance;
+  padding: 0.32em 0.42em;
+  border-radius: 0.42em;
+  background: rgba(11, 20, 37, 0.72);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+}
+.mg-title span { font-weight: 900; }
+.mg-lower-third {
+  display: flex;
+  align-items: center;
+  font-weight: 800;
+  line-height: 1.18;
+  text-align: left;
+  text-wrap: balance;
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(6px);
+}
+.mg-background-canvas, .mg-three-preview { border-radius: inherit; }
+.mg-three-preview canvas { pointer-events: none; }
