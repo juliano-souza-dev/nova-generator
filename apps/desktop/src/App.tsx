@@ -8,7 +8,7 @@ import AudioStudio from "./features/audio/AudioStudio";
 import AiEditPanel, { useAiEdit } from "./features/ai-edit/AiEditPanel";
 import { applyProjectOps } from "./features/ai-edit/ops-domains";
 import { loadProduction, loadProductionQueue, subscribeProduction, subscribeProductionQueue, type AiProduction, type QueuedProduction } from "./features/ai-edit/production";
-import { loadLastProductionSummary, resumeProduction, sendProjectToIhubHeadless, startBackgroundProduction, startOrQueueProduction, updateProjectIhubCuesHeadless } from "./features/ai-edit/background-production";
+import { loadLastProductionSummary, pauseActiveProduction, resumeProduction, sendProjectToIhubHeadless, startBackgroundProduction, startOrQueueProduction, updateProjectIhubCuesHeadless } from "./features/ai-edit/background-production";
 import { ensureTiktokProject, loadTiktokProjectState, loadTiktokRegistry, subscribeTiktokProject, type TiktokProjectState } from "./features/ai-edit/tiktok-project";
 import { buildTiktokMomentProject, loadTiktokMomentProjectState, subscribeTiktokMomentProject, type TiktokMomentProjectState } from "./features/ai-edit/tiktok-moment-project";
 import { loadAgentRequests, pendingFromList, subscribeAgentRequests, type AgentRequest } from "./features/ai-edit/agent-requests";
@@ -235,8 +235,11 @@ function AppContent() {
           } else if (action.type === "close_editor") {
             setEditorRequest(r => r ? { ...r, open: false, nonce: Date.now() }
               : activeProject ? { projectId: activeProject.id, assetId: null, open: false, nonce: Date.now() } : null);
+          } else if (action.type === "pause_production") {
+            if (!pauseActiveProduction()) errors.push("nenhuma produção ativa para pausar.");
           } else if (action.type === "resume_production") {
-            if (!resumeProduction()) errors.push("nenhuma produção para retomar.");
+            if (!resumeProduction(typeof action.target === "string" ? action.target : null))
+              errors.push("nenhuma produção pausada para retomar.");
           } else if (action.type === "set_ml_guided") {
             await invoke("ihub_set_lesson_format", { lessonId: action.lessonId, guided: action.enabled });
           } else if (action.type === "create_production") {

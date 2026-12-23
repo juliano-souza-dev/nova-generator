@@ -859,8 +859,10 @@ Ops: `create_project` (name/projectType ttk_media|original/open),
 `navigate` (view home|settings|audio|project|production; project exige
 id/name), `open_editor` (projectId ou name + assetId opcional: abre o
 projeto E o editor de cues), `close_editor`, `focus_production` (abre
-projeto+editor da produção ativa), `resume_production` (retoma produção
-pausada/falha), `set_ml_guided` (lessonId + enabled: troca o formato
+projeto+editor da produção ativa), `pause_production` (pausa a produção ativa SEM deletar: estado/etapa/pedido
+preservados, fila liberada pra outra começar) e `resume_production`
+(id/name opcionais; retoma pausada — com outra ativa, alterna pausando a
+ativa; nunca duas simultâneas), `set_ml_guided` (lessonId + enabled: troca o formato
 de lesson draft existente sem reimportar; na didática nova, incluir
 `guided_explore_enabled: true` no set_didactics). Ops de cues da produção são aplicadas pelo serviço de
 fundo no estado persistido mesmo com o editor aberto (aplicador único;

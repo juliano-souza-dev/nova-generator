@@ -46,7 +46,11 @@ export type AiProduction = {
   /** waiting_agent: etapa editorial esperando o agente (sem erro).
    *  paused: conflito com tela aberta pelo Juliano (editor do mesmo
    *  projeto) — retoma sozinho quando o conflito some, sem tomar a tela. */
-  status: "running" | "waiting_agent" | "paused" | "completed" | "failed" | "cancelled";
+  status: "running" | "waiting_agent" | "paused" | "suspended" | "completed" | "failed" | "cancelled";
+  /** suspended: pausada pelo Juliano para alternar de projeto (23/12/2026).
+   *  Estado inteiro preservado, fila liberada; suspendedFrom guarda o
+   *  status a restaurar ao retomar (waiting_agent mantém o pedido). */
+  suspendedFrom?: "running" | "waiting_agent" | "paused" | null;
   /** Pedido ao agente pendente, quando waiting_agent. */
   agentRequestId: string | null;
   percent: number | null;
@@ -88,6 +92,10 @@ export function updateProduction(patch: Partial<AiProduction>): AiProduction | n
   // Produção encerrada pelo Juliano não ressuscita por um passo assíncrono
   // que ainda estava em voo quando ele clicou em encerrar.
   if (current.status === "cancelled" && patch.status !== "cancelled") return current;
+  // Pausada pelo Juliano também não ressuscita por passo em voo: só
+  // retomar (status restaurado via saveProduction) ou encerrar mudam.
+  if (current.status === "suspended" && patch.status !== "suspended" && patch.status !== "cancelled")
+    return current;
   return saveProduction({ ...current, ...patch, updatedAt: new Date().toISOString() });
 }
 
@@ -311,6 +319,83 @@ export function dequeueProduction(): QueuedProduction | null {
 export const isProductionActive = (p: AiProduction | null) =>
   !!p && (p.status === "running" || p.status === "waiting_agent" || p.status === "paused");
 
+/* ---------------- Pausar / alternar produções ----------------
+ * Juliano, 23/12/2026: "não devo ser obrigado a me manter em um projeto.
+ * O que não posso é trabalhar simultaneamente em vários, mas não há
+ * problema algum em alternar entre eles." Pausar preserva o estado
+ * inteiro (etapa, cues, pedido ao agente) e LIBERA a fila: a próxima
+ * produção começa. Retomar uma pausada com outra ativa alterna — a
+ * ativa é pausada e guardada, nunca duas rodando ao mesmo tempo. */
+const PARKED_KEY = "nova-ai-production-parked";
+const PARKED_EVENT = "nova:ai-production-parked";
+
+export function loadParkedProductions(): AiProduction[] {
+  try {
+    const raw = localStorage.getItem(PARKED_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed as AiProduction[] : [];
+  } catch { return []; }
+}
+export function saveParkedProductions(list: AiProduction[]): AiProduction[] {
+  try { localStorage.setItem(PARKED_KEY, JSON.stringify(list)); } catch { /* segue em memória */ }
+  if (typeof window !== "undefined")
+    window.dispatchEvent(new CustomEvent(PARKED_EVENT, { detail: list }));
+  return list;
+}
+export function subscribeParkedProductions(fn: (l: AiProduction[]) => void): () => void {
+  const handler = (e: Event) => fn((e as CustomEvent<AiProduction[]>).detail);
+  window.addEventListener(PARKED_EVENT, handler);
+  return () => window.removeEventListener(PARKED_EVENT, handler);
+}
+/** Guarda uma produção pausada fora do slot ativo (sem duplicar id). */
+export function parkProduction(prod: AiProduction): AiProduction[] {
+  const rest = loadParkedProductions().filter(p => p.id !== prod.id);
+  return saveParkedProductions([...rest, prod]);
+}
+const suspendedCopy = (prod: AiProduction): AiProduction => ({
+  ...prod, status: "suspended",
+  suspendedFrom: prod.status === "suspended" ? (prod.suspendedFrom ?? null)
+    : (prod.status as "running" | "waiting_agent" | "paused"),
+  percent: null, error: null,
+  message: "Produção pausada por você — estado preservado, fila liberada. Retome quando quiser.",
+  updatedAt: new Date().toISOString(),
+});
+/** Pausa a produção ativa sem deletar nada; libera a fila. */
+export function pauseProduction(): AiProduction | null {
+  const current = loadProduction();
+  if (!current || !isProductionActive(current)) return null;
+  return saveProduction(suspendedCopy(current));
+}
+const restoredCopy = (prod: AiProduction): AiProduction => ({
+  ...prod,
+  status: prod.suspendedFrom ?? (prod.agentRequestId ? "waiting_agent" : "running"),
+  suspendedFrom: null, error: null,
+  message: "Produção retomada — continuando de onde parou.",
+  updatedAt: new Date().toISOString(),
+});
+/** Retoma produção pausada (slot ou guardada, por id/nome ou a mais
+ *  recente). Com outra ativa, alterna: a ativa é pausada e guardada. */
+export function resumeParkedProduction(idOrName?: string | null): AiProduction | null {
+  const current = loadProduction();
+  const wanted = (p: AiProduction) => !idOrName || p.id === idOrName
+    || (p.projectName ?? p.name ?? "").toLowerCase() === idOrName.toLowerCase();
+  if (current?.status === "suspended" && wanted(current))
+    return saveProduction(restoredCopy(current));
+  const parked = loadParkedProductions();
+  const target = [...parked].reverse().find(wanted);
+  if (!target) return null;
+  saveParkedProductions(parked.filter(p => p.id !== target.id));
+  if (current && isProductionActive(current)) parkProduction(suspendedCopy(current));
+  return saveProduction(restoredCopy(target));
+}
+/** Encerra uma produção guardada/pausada sem tocar na ativa. */
+export function cancelParkedProduction(id: string): boolean {
+  const parked = loadParkedProductions();
+  if (!parked.some(p => p.id === id)) return false;
+  saveParkedProductions(parked.filter(p => p.id !== id));
+  return true;
+}
+
 /** Encerra a produção ativa (Juliano, 23/12/2026: não havia como encerrar).
  *  Estado terminal: não bloqueia atualização nem fila; passos em voo não
  *  ressuscitam (guarda em updateProduction). clearQueue também esvazia a
@@ -318,7 +403,7 @@ export const isProductionActive = (p: AiProduction | null) =>
 export function cancelProduction(clearQueue = false): AiProduction | null {
   const current = loadProduction();
   if (clearQueue) saveProductionQueue([]);
-  if (!current || !isProductionActive(current)) return current;
+  if (!current || (!isProductionActive(current) && current.status !== "suspended")) return current;
   return saveProduction({ ...current, status: "cancelled", agentRequestId: null,
     percent: null, error: null, message: "Produção encerrada por você.",
     updatedAt: new Date().toISOString() });

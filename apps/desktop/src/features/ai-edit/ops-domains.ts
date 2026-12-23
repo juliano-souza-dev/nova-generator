@@ -422,8 +422,12 @@ export function applyProjectOps(initial: ProjectAiState, content: string): AiOpR
         actions.push({ type: "close_editor" }); return null;
       case "focus_production": // abre projeto+editor da produção ativa
         actions.push({ type: "focus_production" }); return null;
-      case "resume_production": // retoma produção pausada/falha sem clique
-        actions.push({ type: "resume_production" }); return null;
+      case "pause_production": // pausa sem deletar, libera a fila (alternar)
+        actions.push({ type: "pause_production" }); return null;
+      case "resume_production": { // retoma pausada (alterna se houver ativa)
+        const target = str(op.id) ?? str(op.productionId) ?? str(op.name) ?? str(op.projectName) ?? null;
+        actions.push({ type: "resume_production", target }); return null;
+      }
       case "set_ml_guided": { // formato de lesson draft existente, sem reimportar
         const lessonId = str(op.lessonId) ?? (num(op.lessonId) !== undefined ? String(num(op.lessonId)) : undefined);
         if (!lessonId) return "lessonId é obrigatório.";

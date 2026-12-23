@@ -29,7 +29,8 @@ import { emit } from "@tauri-apps/api/event";
 import { applyCueOps, type AiCue } from "./ops-domains";
 import {
   dequeueProduction, enqueueProduction, isAgentStep, isProductionActive,
-  loadProduction, loadProductionQueue, newProduction, productionStepsAfter,
+  loadProduction, loadProductionQueue, newProduction, parkProduction, pauseProduction,
+  productionStepsAfter, resumeParkedProduction,
   productionWaitingAgentPatch, saveProduction, subscribeProduction,
   subscribeProductionQueue, updateProduction,
   type AiProduction, type ProductionStep, type QueuedProduction,
@@ -96,6 +97,8 @@ export function startOrQueueProduction(
 function beginProduction(
   fields: QueuedProduction["fields"], projectId: string | null, projectName: string | null,
 ) {
+  const current = loadProduction();
+  if (current?.status === "suspended") parkProduction(current);
   const prod = newProduction(fields as never);
   saveProduction({ ...prod, projectId, projectName,
     stage: projectId ? "download" : "inspect",
@@ -149,8 +152,10 @@ async function evaluate() {
   evaluatePending = false;
   try {
     const prod = loadProduction();
-    if (!prod || prod.status === "completed" || prod.status === "failed" || prod.status === "cancelled") {
-      if (prod) saveLastProductionSummary(prod);
+    if (!prod || prod.status === "completed" || prod.status === "failed" || prod.status === "cancelled"
+      || prod.status === "suspended") {
+      // Pausada pelo Juliano: estado preservado, fila anda sem ela.
+      if (prod && prod.status !== "suspended") saveLastProductionSummary(prod);
       const next = dequeueProduction();
       if (next) beginProduction(next.fields, next.projectId, next.projectName);
       return;
@@ -261,7 +266,10 @@ async function runSteps(prodIn: AiProduction, steps: ProductionStep[]) {
   runningKey = key;
   try {
     for (const step of steps) {
-      const prod = loadProduction() ?? prodIn;
+      const slot = loadProduction();
+      if (!slot || slot.id !== prodIn.id || slot.status === "suspended" || slot.status === "cancelled")
+        return; // pausada/alternada no meio: não avança nem toca na outra
+      const prod = slot;
       if (!prod.projectId || !prod.assetId) throw new Error("Produção sem projeto/mídia.");
       // Editor aberto não pausa nada (22/12/2026): o serviço aplica no
       // estado persistido e avisa a tela pra recarregar.
@@ -350,6 +358,7 @@ async function runSteps(prodIn: AiProduction, steps: ProductionStep[]) {
 
 function finishProduction(prod: AiProduction) {
   const current = loadProduction();
+  if (!current || current.id !== prod.id || current.status === "suspended") return;
   const ihub = current?.ihub ?? prod.ihub;
   const tiktok = current?.tiktok ?? prod.tiktok ?? null;
   const tiktokNote = tiktok?.status === "created"
@@ -736,10 +745,27 @@ async function onCuesOps(payload: { context: string; contextId: string | null; c
   scheduleEvaluate();
 }
 
-/** Op resume_production: retoma produção pausada/falha sem clique. */
-export function resumeProduction(): boolean {
+/** Op pause_production: pausa sem deletar, libera a fila (alternar). */
+export function pauseActiveProduction(): boolean {
+  if (!pauseProduction()) return false;
+  scheduleEvaluate(); // próxima da fila começa
+  return true;
+}
+
+/** Op resume_production: retoma pausada (alternando se houver ativa),
+ *  pausada por conflito ou falha, sem clique. id/name opcionais. */
+export function resumeProduction(idOrName?: string | null): boolean {
   const prod = loadProduction();
-  if (!prod || prod.status === "completed") return false;
+  if (prod?.status === "suspended" || idOrName) {
+    if (!resumeParkedProduction(idOrName ?? null)) return false;
+    scheduleEvaluate();
+    return true;
+  }
+  if (!prod || prod.status === "completed") {
+    if (!resumeParkedProduction(null)) return false;
+    scheduleEvaluate();
+    return true;
+  }
   if (prod.status === "paused" || prod.status === "failed")
     updateProduction({ status: "running", error: null, message: "Retomando produção pelo modo IA…" });
   scheduleEvaluate();
