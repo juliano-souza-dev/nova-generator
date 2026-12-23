@@ -25,6 +25,7 @@ export type { LayerExpression } from "./expressions";
 import { defaultVectorShape, normalizeVectorShape } from "./shapes";
 import { normalizeParentLinks, resolveTransform, transformVectorPx } from "./parenting";
 import { BACKGROUND_VARIANT_LABELS, defaultBackground, normalizeBackground } from "./backgrounds";
+import { clampBoxToSafeArea, ensureContrast, IHUB_TOKENS, SAFE_CENTER_X } from "./safe-area";
 import type { BackgroundSpec } from "./backgrounds";
 export type { BackgroundSpec, BackgroundVariant } from "./backgrounds";
 import type { ParentsById } from "./parenting";
@@ -138,14 +139,14 @@ function baseElement(kind: MotionElementKind, startMs: number): MotionElement {
     text: "",
     startMs: Math.max(0, Math.round(startMs)),
     endMs: Math.max(0, Math.round(startMs)) + 3000,
-    x: 50,
+    x: SAFE_CENTER_X,
     y: 50,
     width: 640,
     height: 200,
     fontSize: 64,
     color: "#ffffff",
-    accentColor: "#ffd23f",
-    backgroundColor: "#6d28d9",
+    accentColor: IHUB_TOKENS.orange,
+    backgroundColor: IHUB_TOKENS.panel,
     opacity: 1,
     shape: "rounded-rect",
     entrance: "fade",
@@ -166,8 +167,8 @@ export function createMotionElement(kind: MotionElementKind, startMs: number, to
       return {
         ...element,
         text: "Aprenda *inglês* de verdade",
-        y: 30,
-        width: 972,
+        y: 24,
+        width: 810,
         height: 240,
         fontSize: 96,
         entrance: "pop",
@@ -176,8 +177,8 @@ export function createMotionElement(kind: MotionElementKind, startMs: number, to
       return {
         ...element,
         text: "Dica *importante*",
-        y: 78,
-        width: 920,
+        y: 74,
+        width: 810,
         height: 150,
         fontSize: 56,
         entrance: "slide-left",
@@ -444,6 +445,10 @@ export function normalizeStoredMotionElements(parsed: unknown): MotionElement[] 
     const shape = SHAPES.includes(record.shape as MotionElementShape) ? record.shape as MotionElementShape : "rounded-rect";
     const startMs = clamp(Number(record.startMs), 0, 24 * 3600 * 1000, 0);
     const endMs = Math.max(startMs + 300, clamp(Number(record.endMs), 0, 24 * 3600 * 1000, startMs + 3000));
+    const rawBox = { x: clamp(Number(record.x), 0, 100, SAFE_CENTER_X), y: clamp(Number(record.y), 0, 100, 50),
+      width: clamp(Number(record.width), 8, 1080, defaults.width), height: clamp(Number(record.height), 4, 1920, defaults.height) };
+    const box = (kind === "background" || kind === "null" || kind === "progress-bar") ? rawBox
+      : clampBoxToSafeArea(rawBox.x, rawBox.y, rawBox.width, rawBox.height);
     elements.push({
       id: record.id,
       kind,
@@ -451,12 +456,12 @@ export function normalizeStoredMotionElements(parsed: unknown): MotionElement[] 
       text: typeof record.text === "string" ? record.text.slice(0, 500) : defaults.text,
       startMs,
       endMs,
-      x: clamp(Number(record.x), 0, 100, 50),
-      y: clamp(Number(record.y), 0, 100, 50),
-      width: clamp(Number(record.width), 8, 1080, defaults.width),
-      height: clamp(Number(record.height), 4, 1920, defaults.height),
+      x: box.x,
+      y: box.y,
+      width: box.width,
+      height: box.height,
       fontSize: clamp(Number(record.fontSize), 18, 180, defaults.fontSize),
-      color: safeColor(record.color, defaults.color),
+      color: kind === "title" || kind === "lower-third" ? ensureContrast(safeColor(record.color, defaults.color), safeColor(record.backgroundColor, defaults.backgroundColor)) : safeColor(record.color, defaults.color),
       accentColor: safeColor(record.accentColor, defaults.accentColor),
       backgroundColor: safeColor(record.backgroundColor, defaults.backgroundColor),
       opacity: clamp(Number(record.opacity), 0, 1, 1),
