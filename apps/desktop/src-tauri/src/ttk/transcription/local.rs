@@ -141,7 +141,23 @@ report("loading_model", 8, 0, 0, "Baixando ou carregando o modelo " + model_name
 with contextlib.redirect_stdout(sys.stderr):
     model = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=4, num_workers=1)
     report("transcribing", 15, 0, 0, "Modelo carregado; iniciando reconhecimento do áudio")
-    segments, info = model.transcribe(audio_path, language=(language or None), word_timestamps=True, vad_filter=True, beam_size=1)
+    def run(vad):
+        segments, info = model.transcribe(audio_path, language=(language or None), word_timestamps=True, vad_filter=vad, beam_size=1)
+        segments = list(segments)
+        coverage = sum(max(0.0, s.end - s.start) for s in segments)
+        words = sum(len(s.words or []) for s in segments)
+        return segments, info, coverage, words
+    segments, info, coverage, words = run(True)
+    duration = float(info.duration or 0)
+    # O VAD (Silero) descarta vocal cantado sobre instrumental denso
+    # (música: 1 fragmento de 0,6s em 50s; sem VAD: 16 seg/126 palavras).
+    # Cobertura baixa demais => repete sem VAD, aceitando só resultado
+    # denso de verdade, p/ não trocar silêncio legítimo por alucinação.
+    if duration >= 10 and coverage < duration * 0.25:
+        report("transcribing", 15, 0, 0, "Pouca fala detectada; repetindo sem filtro de voz (música/canto)")
+        segments2, info2, coverage2, words2 = run(False)
+        if coverage2 >= duration * 0.35 and coverage2 >= coverage * 3 and words2 > words:
+            segments, info = segments2, info2
     total_duration = max(float(info.duration or 0), 0.001)
     for index, s in enumerate(segments, 1):
         words=[{"text":clean_unicode(w.word),"startMs":round(w.start*1000),"endMs":round(w.end*1000)} for w in (s.words or [])]

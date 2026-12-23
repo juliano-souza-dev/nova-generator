@@ -69,7 +69,23 @@ name,path,lang=sys.argv[1],sys.argv[2],sys.argv[3]
 out=[]
 with contextlib.redirect_stdout(sys.stderr):
  m=WhisperModel(name,device='auto',compute_type='auto')
- segs,info=m.transcribe(path,language=(lang or None),word_timestamps=True,vad_filter=True)
+ def run(vad):
+  segs,info=m.transcribe(path,language=(lang or None),word_timestamps=True,vad_filter=vad)
+  segs=list(segs)
+  coverage=sum(max(0.0,s.end-s.start) for s in segs)
+  words=sum(len(s.words or []) for s in segs)
+  return segs,info,coverage,words
+ segs,info,coverage,words=run(True)
+ duration=float(info.duration or 0)
+ # O VAD (Silero) foi feito p/ fala conversacional e descarta vocal
+ # cantado sobre instrumental denso: na música ele devolveu 1 fragmento
+ # de 0,6s num recorte de 50s, contra 16 segmentos/126 palavras sem VAD.
+ # Cobertura suspeitosamente baixa => repete sem VAD e só aceita se o
+ # resultado for denso de verdade (protege cena com silêncio legítimo).
+ if duration>=10 and coverage<duration*0.25:
+  segs2,info2,coverage2,words2=run(False)
+  if coverage2>=duration*0.35 and coverage2>=coverage*3 and words2>words:
+   segs,info=segs2,info2
  for s in segs:
   words=[{'text':clean(w.word),'startMs':round(w.start*1000),'endMs':round(w.end*1000)} for w in (s.words or [])]
   out.append({'id':'','text':clean(s.text.strip()),'startMs':round(s.start*1000),'endMs':round(s.end*1000),'words':words})
