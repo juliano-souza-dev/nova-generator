@@ -36,3 +36,52 @@ export function isOutsideTikTokSafeArea(x: number, y: number): boolean {
   const u = TIKTOK_SAFE_AREA.useful;
   return x < u.left || x > u.right || y < u.top || y > u.bottom;
 }
+
+/** Centro horizontal da área útil (3–84) — eixo padrão de todo texto/card. */
+export const SAFE_CENTER_X = (TIKTOK_SAFE_AREA.useful.left + TIKTOK_SAFE_AREA.useful.right) / 2; // 43.5
+/** Largura máxima útil em px do canvas 1080 (81% = 874,8; margem interna). */
+export const SAFE_MAX_WIDTH_PX = 810;
+
+/**
+ * Trava uma caixa (centro % + tamanho px do canvas 1080×1920) dentro da
+ * área útil inteira — não só o centro. Elemento maior que a área é
+ * reduzido; centro é empurrado pra dentro. É o enforcement que faltava:
+ * antes só havia aviso de centro fora e o export saía sob a UI do TikTok.
+ */
+export function clampBoxToSafeArea(x: number, y: number, widthPx: number, heightPx: number) {
+  const u = TIKTOK_SAFE_AREA.useful;
+  const width = Math.min(Math.max(8, widthPx), SAFE_MAX_WIDTH_PX);
+  const maxHeightPx = (u.bottom - u.top) / 100 * 1920;
+  const height = Math.min(Math.max(4, heightPx), maxHeightPx);
+  const halfW = width / 1080 * 100 / 2;
+  const halfH = height / 1920 * 100 / 2;
+  return {
+    x: Math.max(u.left + halfW, Math.min(u.right - halfW, x)),
+    y: Math.max(u.top + halfH, Math.min(u.bottom - halfH, y)),
+    width, height,
+  };
+}
+
+/** Tokens visuais padrão iHub (hang out/shadowing): contraste sempre. */
+export const IHUB_TOKENS = {
+  navy: "#0b1425", panel: "#101b31", text: "#ffffff", muted: "#c7d2e4",
+  orange: "#ff8a1e", amber: "#ffb020", lime: "#b8f34a", blue: "#2fb9f0",
+  cardBg: "rgba(11,20,37,0.88)", captionBg: "rgba(0,0,0,0.82)",
+} as const;
+
+/** Luminância relativa WCAG de um #rrggbb. */
+export function relativeLuminance(hex: string): number {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex); if (!m) return 0;
+  const v = parseInt(m[1], 16);
+  const f = (c: number) => { const s = c / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * f(v >> 16 & 255) + 0.7152 * f(v >> 8 & 255) + 0.0722 * f(v & 255);
+}
+export function contrastRatio(a: string, b: string): number {
+  const [l1, l2] = [relativeLuminance(a), relativeLuminance(b)].sort((p, q) => q - p);
+  return (l1 + 0.05) / (l2 + 0.05);
+}
+/** Garante texto legível: se contraste < 4.5, troca pra branco/navy. */
+export function ensureContrast(text: string, bg: string): string {
+  if (contrastRatio(text, bg) >= 4.5) return text;
+  return contrastRatio("#ffffff", bg) >= contrastRatio(IHUB_TOKENS.navy, bg) ? "#ffffff" : IHUB_TOKENS.navy;
+}
