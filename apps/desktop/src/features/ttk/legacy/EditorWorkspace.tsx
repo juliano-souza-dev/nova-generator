@@ -27,6 +27,8 @@ import type { TtkTimelineState } from "./features/timeline/persistence";
 import { captionBackgroundRgba } from "./features/motion-graphics/caption-style";
 import { createMotionElement, createNeonArrowElement, createTrimUnderlineElement, motionElementLabel, normalizeStoredMotionElements, MOTION_ELEMENT_LABELS } from "./features/motion-graphics/elements";
 import type { MotionElement, MotionElementKind } from "./features/motion-graphics/elements";
+import { createIhubLearningSequence, createIhubPreset, IHUB_PRESET_LABELS } from "./features/motion-graphics/framelab-presets";
+import type { IhubPresetId } from "./features/motion-graphics/framelab-presets";
 import ElementPreview from "./features/motion-graphics/ElementPreview";
 import ElementProperties from "./features/motion-graphics/ElementProperties";
 import KeyframeProperties from "./features/motion-graphics/KeyframeProperties";
@@ -59,6 +61,22 @@ type CaptionGlobalStyle = Required<Pick<MotionGraphic, "fontFamily" | "fontSize"
 const DEFAULT_CAPTION_GLOBAL_STYLE: CaptionGlobalStyle = { fontFamily: "Arial", fontSize: 48, fontWeight: 900, textAlign: "center", x: 50, y: 82, captionWidth: 90, captionBackgroundColor: "#000000", captionBackgroundOpacity: 0.76, captionPaddingEm: 0.32, color: "#ffffff", accent: "#65d6c0", captionMode: "karaoke" };
 
 type Props = { projectId: string; assets: MediaAsset[]; onAddMedia: () => void; onAssetsImported?: (imported: MediaAsset[]) => void; onStartTranscription?: (assetId: string | undefined, context: { clipId: string; timelineStartMs: number; sourceStartMs: number; sourceEndMs: number }) => void; transcription: ReturnType<typeof useTranscription> };
+// Presets iHub (framelab-presets.ts) expostos na UI: rótulo da biblioteca,
+// descrição curta aqui. Ordem = fluxo do vídeo de learning (hang out).
+const ihubPresetButtons: { id: IhubPresetId; hint: string }[] = [
+  { id: "hook", hint: "Pergunta de abertura no playhead" },
+  { id: "repara-aqui", hint: "Selo lime no topo da safe area" },
+  { id: "caption-card", hint: "EN em destaque + PT, y 74" },
+  { id: "meaning", hint: "Significado completo, sem emendar" },
+  { id: "connected-speech", hint: "Forma falada emendada" },
+  { id: "new-example", hint: "Frase nova de outro contexto" },
+  { id: "final-question", hint: "Pergunta pra comentar" },
+  { id: "progress", hint: "Barra laranja, vídeo inteiro" },
+  { id: "three-orb", hint: "Fundo 3D atrás de tudo" },
+  { id: "three-particles", hint: "Fundo 3D atrás de tudo" },
+  { id: "three-wave", hint: "Fundo 3D atrás de tudo" },
+  { id: "three-rings", hint: "Fundo 3D atrás de tudo" },
+];
 const motionPresets = [{id:"pop",label:"Pop Impact",sound:"pop"},{id:"slide",label:"Slide + Whoosh",sound:"whoosh"},{id:"zoom",label:"Zoom + Impact",sound:"impact"},{id:"typewriter",label:"Typewriter",sound:"click"},{id:"impact",label:"Big Impact",sound:"impact"},{id:"words",label:"Palavra por palavra",sound:"pop"},{id:"letters",label:"Letra por letra",sound:"pop"},{id:"words-slide",label:"Palavras deslizando",sound:"whoosh"}] as const;
 
 
@@ -1182,6 +1200,29 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
     setMotionElements(current => [...current, item]);
     selectElement(item);
   }
+  // Presets iHub (padrão Jokeborg: eixo 43,5, largura 810, safe area).
+  // Fundo entra PRIMEIRO na lista (atrás); o resto entra por cima, na
+  // ordem da biblioteca. Não move o playhead: fundo/progresso nascem em
+  // 0 e puxariam a prévia pro início sem o usuário pedir.
+  function insertIhubPresetElements(items: MotionElement[]) {
+    if (!items.length) return;
+    const backgrounds = items.filter(item => item.kind === "background");
+    const rest = items.filter(item => item.kind !== "background");
+    setMotionElements(current => [...backgrounds, ...current, ...rest]);
+    const focus = rest.find(item => item.kind !== "progress-bar") ?? items[0];
+    setSelectedElementId(focus.id);
+    setSelectedId(null);
+    setSelectedMotionId(null);
+    setSelectedOverlayId(null);
+    setPreviewTick(value => value + 1);
+    stopPlayback();
+  }
+  function addIhubPreset(id: IhubPresetId) {
+    insertIhubPresetElements(createIhubPreset(id, playheadMs, totalDuration));
+  }
+  function addIhubLearningSequence() {
+    insertIhubPresetElements(createIhubLearningSequence(totalDuration));
+  }
   function updateElement(id: string, patch: Partial<MotionElement>) {
     setMotionElements(current => current.map(item => {
       if (item.id !== id) return item;
@@ -2051,6 +2092,11 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
           <button className="motion-preset" onClick={() => addElement("progress-bar")}><b>Barra de progresso</b><small>Automática, vídeo inteiro</small><span>+ Adicionar</span></button>
           <button className="motion-preset" onClick={() => addElement("null")}><b>Objeto nulo</b><small>Controle invisível: câmera/parallax dos filhos</small><span>+ Adicionar</span></button>
           <button className="motion-preset" onClick={() => addElement("background")}><b>Fundo animado</b><small>Partículas, gradiente vivo ou grade (primeiro da lista = atrás)</small><span>+ Adicionar</span></button>
+        </div>
+        <div className="editor-panel-head mg-panel-head"><div><b><Sparkles size={14}/> Presets iHub · padrão Jokeborg</b><small>Safe area do TikTok: eixo 43,5, largura 810, contraste navy/laranja. Texto entra no playhead (3 s); fundo 3D e progresso cobrem o vídeo inteiro.</small></div><span className="preview-live">IHUB</span></div>
+        <div className="motion-presets editor-preset-grid mg-add-grid">
+          <button type="button" className="motion-preset" style={{ borderColor: "#ff8a1e", background: "linear-gradient(145deg,#101b31,#0b1425)" }} title="Fundo 3D + gancho + REPARA AQUI + card EN/PT + significado + connected speech + progresso, distribuídos no vídeo inteiro" onClick={addIhubLearningSequence}><b>Sequência learning completa</b><small>Um clique: fundo, gancho, card, significado, fala emendada e progresso</small><span>+ Adicionar tudo</span></button>
+          {ihubPresetButtons.map(preset => <button key={preset.id} type="button" className="motion-preset" onClick={() => addIhubPreset(preset.id)}><b>{IHUB_PRESET_LABELS[preset.id]}</b><small>{preset.hint}</small><span>+ Adicionar</span></button>)}
         </div>
         {motionElements.length > 0 && <div className="mg-element-list">
           {motionElements.map(item => <div key={item.id} className={"layer-manager-row" + (selectedElementId === item.id ? " selected" : "")} onClick={() => selectElement(item)}>
