@@ -210,6 +210,33 @@ async function runPipelineStart(prod: AiProduction) {
   if (runningKey === key) return;
   runningKey = key;
   try {
+    // Trecho já pronto neste projeto (mesmo vídeo/recorte, qualidade que
+    // satisfaz o pedido — 0 = melhor resolução p/ mídia TikTok): pula
+    // inspect/download/trim inteiros em vez de baixar de novo.
+    if (prod.projectId && !prod.assetId && prod.endMs !== null) {
+      const reusable = await invoke<Asset | null>("nova_find_reusable_clip", {
+        projectId: prod.projectId, url: prod.url,
+        startMs: prod.startMs, endMs: prod.endMs, maxHeight: prod.quality,
+      }).catch(() => null);
+      if (reusable) {
+        updateProduction({ assetId: reusable.id, assetName: reusable.name,
+          stage: "trim", status: "running", error: null, percent: null,
+          message: "Trecho já disponível no projeto — reutilizando sem baixar de novo.",
+          artifacts: [{ kind: "clip", id: reusable.id, name: reusable.name }] });
+        const fresh = loadProduction()!;
+        if (!fresh.steps.length) { finishProduction(fresh); return; }
+        runningKey = null;
+        await runSteps(fresh, fresh.steps);
+        return;
+      }
+    }
+    if (prod.assetId) { // mídia já associada: nada de inspect à toa
+      const fresh = loadProduction()!;
+      if (!fresh.steps.length) { finishProduction(fresh); return; }
+      runningKey = null;
+      await runSteps(fresh, fresh.steps);
+      return;
+    }
     updateProduction({ stage: "inspect", status: "running", error: null, message: "Consultando o vídeo…" });
     const info = await runTrackedTask("download", "Consultar vídeo (produção em segundo plano)",
       () => invoke<{ title: string; durationMs?: number | null }>("nova_inspect_youtube", { url: prod.url }));

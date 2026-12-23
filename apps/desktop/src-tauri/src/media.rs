@@ -38,6 +38,81 @@ pub(crate) fn cache_satisfies_height(cached: Option<u32>, requested: u32) -> boo
     let cached = cached.unwrap_or(1080);
     if requested == 0 { cached == 0 } else { cached == 0 || cached >= requested }
 }
+/// ID do vídeo direto da URL (watch?v=, youtu.be/, shorts/, embed/),
+/// sem consultar o YouTube — é o que permite reusar cache/trecho local
+/// pulando inspect/download quando a qualidade já serve.
+pub(crate) fn youtube_video_id(raw: &str) -> Option<String> {
+    let url = validate_youtube_url(raw).ok()?;
+    let valid = |id: &str| id.len() == 11
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if let Some(query) = url.split('?').nth(1) {
+        for pair in query.split('&') {
+            if let Some(id) = pair.strip_prefix("v=") {
+                let id = id.split(['#', '/']).next().unwrap_or("");
+                if valid(id) { return Some(id.to_string()); }
+            }
+        }
+    }
+    for marker in ["youtu.be/", "/shorts/", "/embed/", "/live/"] {
+        if let Some(rest) = url.split(marker).nth(1) {
+            let id = rest.split(['?', '#', '/', '&']).next().unwrap_or("");
+            if valid(id) { return Some(id.to_string()); }
+        }
+    }
+    None
+}
+
+/// Cache local válido e com qualidade suficiente? Devolve a entrada
+/// reusável sem tocar na rede. Expirado ou qualidade menor = None
+/// (baixa de novo na maior qualidade pedida, nunca degrada em silêncio).
+fn reusable_cache_entry(media: &Path, video_id: &str, height: u32) -> Option<YoutubeCacheEntry> {
+    let video = media.join(format!("{video_id}.mp4"));
+    if !video.is_file() || fs::metadata(&video).map(|m| m.len()).unwrap_or(0) == 0 { return None; }
+    let manifest = fs::read(media.join(format!("{video_id}.json"))).ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())?;
+    let expires_at = manifest.get("expiresAt").and_then(Value::as_u64)?;
+    if expires_at <= now_ms() { return None; }
+    let max_height = manifest.get("maxHeight").and_then(Value::as_u64).map(|h| h as u32);
+    if !cache_satisfies_height(max_height, height) { return None; }
+    Some(YoutubeCacheEntry {
+        video_id: video_id.to_string(),
+        title: manifest.get("title").and_then(Value::as_str).unwrap_or("Vídeo do YouTube").to_string(),
+        duration_ms: manifest.get("durationMs").and_then(Value::as_u64),
+        file_path: video.to_string_lossy().into_owned(),
+        updated_at: now_ms(), expires_at, reused: true,
+        max_height: Some(max_height.unwrap_or(1080)),
+    })
+}
+
+/// Trecho já recortado neste projeto, do mesmo vídeo/recorte e com
+/// qualidade que satisfaz o pedido (0 = melhor resolução). Existindo,
+/// a produção pula inspect/download/trim inteiros.
+#[tauri::command]
+pub fn nova_find_reusable_clip(app: AppHandle, project_id: String, url: String,
+    start_ms: u64, end_ms: u64, max_height: Option<u32>) -> Result<Option<MediaAsset>, String> {
+    let Some(video_id) = youtube_video_id(&url) else { return Ok(None) };
+    let height = max_height.unwrap_or(0);
+    let root = project_dir(&app, &project_id)?;
+    let assets = read_assets(&root)?;
+    let Some(asset) = assets.into_iter().find(|a| a.kind == "video"
+        && a.source_video_id.as_deref() == Some(video_id.as_str())
+        && a.source_start_ms == Some(start_ms) && a.source_end_ms == Some(end_ms)) else {
+        return Ok(None);
+    };
+    let file = root.join(&asset.relative_path);
+    if !file.is_file() || fs::metadata(&file).map(|m| m.len()).unwrap_or(0) == 0 { return Ok(None); }
+    // Qualidade do trecho = qualidade do cache que o gerou (manifesto).
+    // Sem manifesto, assume o padrão histórico 1080 — pedido "melhor
+    // resolução" (0) então baixa de novo em vez de reusar menor.
+    let media = crate::nova_runtime::manager::root()
+        .map_err(|e| format!("Armazenamento do Nova indisponível: {e:#}"))?.join("media");
+    let manifest_height = fs::read(media.join(format!("{video_id}.json"))).ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|v| v.get("maxHeight").and_then(Value::as_u64).map(|h| h as u32));
+    if !cache_satisfies_height(manifest_height, height) { return Ok(None); }
+    Ok(Some(asset))
+}
+
 fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64 }
 fn valid_id(v: &str) -> bool { !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') }
 fn project_dir(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
@@ -173,8 +248,27 @@ pub async fn nova_prepare_youtube_cache(app: AppHandle, project_id: String, url:
         let send = |status: &str, percent: f32, message: &str| {
             let _ = emitter.emit("media-task-progress", Progress { project_id: project_id.clone(), status: status.into(), percent, message: message.into() });
         };
-        send("running", 2.0, "Consultando o vídeo e verificando a biblioteca local...");
+        send("running", 2.0, "Verificando a biblioteca local...");
         let s = nova_media_resources(&app)?;
+        // Cache que já satisfaz a qualidade pedida dispensa inspect E
+        // download (era o engasgo: consultar/baixar de novo com o vídeo
+        // já disponível). Qualidade menor que a pedida não reusa.
+        let height = max_height.unwrap_or(0);
+        if height != 0 && !(144..=2160).contains(&height) { return Err("Qualidade selecionada inválida.".into()); }
+        if let Some(video_id) = youtube_video_id(&url) {
+            let video_lock = crate::infrastructure::youtube_cache::shared_video_lock(&video_id);
+            let _video_guard = crate::infrastructure::youtube_cache::lock_guard(&video_lock);
+            if let Some(entry) = reusable_cache_entry(&s.media, &video_id, height) {
+                // Renova o lease de 7 dias sem tocar na rede.
+                let renewed = YoutubeCacheEntry { updated_at: now_ms(),
+                    expires_at: now_ms().saturating_add(TTL_MS), ..entry };
+                crate::fsutil::atomic_write(&s.media.join(format!("{video_id}.json")),
+                    &serde_json::to_vec_pretty(&renewed).map_err(|e| e.to_string())?)?;
+                send("completed", 100.0, "Vídeo original reutilizado na biblioteca local.");
+                return Ok(renewed);
+            }
+        }
+        send("running", 4.0, "Consultando o vídeo...");
         let info = inspect(&s, &url)?;
         if !s.media.is_dir() { return Err("A biblioteca local de mídia do Nova ainda não está disponível.".into()); }
         let video = s.media.join(format!("{}.mp4", info.video_id));
@@ -440,7 +534,15 @@ pub(crate) fn project_media_root(app: &AppHandle, project_id: &str) -> Result<Pa
 
 #[cfg(test)]
 mod cache_height_tests {
-    use super::cache_satisfies_height;
+    use super::{cache_satisfies_height, youtube_video_id};
+
+    #[test]
+    fn video_id_from_url_without_inspect() {
+        assert_eq!(youtube_video_id("https://www.youtube.com/watch?v=221F55VPp2M&t=4").as_deref(), Some("221F55VPp2M"));
+        assert_eq!(youtube_video_id("https://youtu.be/zsCD5XCu6CM?si=x").as_deref(), Some("zsCD5XCu6CM"));
+        assert_eq!(youtube_video_id("https://www.youtube.com/shorts/zsCD5XCu6CM").as_deref(), Some("zsCD5XCu6CM"));
+        assert_eq!(youtube_video_id("https://example.com/watch?v=221F55VPp2M"), None);
+    }
 
     #[test]
     fn best_resolution_never_reuses_lower_cache() {

@@ -52,7 +52,7 @@ pub(crate) fn hidden_command<S: AsRef<OsStr>>(program: S) -> Command {
 pub(crate) const YTDLP_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// Consulta de metadados (--dump-single-json); o --socket-timeout já limita
 /// cada socket, isto limita o processo inteiro (retries do extrator etc.).
-pub(crate) const YTDLP_INSPECT_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const YTDLP_INSPECT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Sondagem rápida de executável (--version).
 pub(crate) const TOOL_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Extração/conversão de áudio pelo FFmpeg quando a duração é desconhecida.

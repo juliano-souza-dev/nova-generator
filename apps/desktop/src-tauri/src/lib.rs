@@ -308,7 +308,7 @@ pub fn run() {
             local_ai::local_ai_status, local_ai::local_ai_delete,
             ihub::ihub_connection_status, ihub::ihub_save_connection, ihub::ihub_test_connection, ihub::ihub_disconnect, ihub::ihub_send_lesson, ihub::ihub_set_lesson_format, ihub::ihub_update_lesson_cues,
             voice_system::list_voice_engines, voice_system::list_voice_effects,
-            media::nova_inspect_youtube, media::nova_prepare_youtube_cache, media::nova_authorize_youtube_preview, media::list_project_media,
+            media::nova_inspect_youtube, media::nova_prepare_youtube_cache, media::nova_find_reusable_clip, media::nova_authorize_youtube_preview, media::list_project_media,
             media::nova_import_media_files, media::nova_trim_youtube_cache,
             media::rename_project_media, media::open_project_media, media::load_project_subtitles, media::save_project_subtitles,
             alignment::align_project_subtitles, alignment::align_timeline_clip_cues,

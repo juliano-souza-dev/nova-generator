@@ -1,7 +1,7 @@
 {
   "name": "nova-generator-workspace",
   "private": true,
-  "version": "0.4.11",
+  "version": "0.4.12",
   "workspaces": [
     "apps/desktop"
   ],
