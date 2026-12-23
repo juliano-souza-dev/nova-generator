@@ -29,6 +29,8 @@ import { createMotionElement, createNeonArrowElement, createTrimUnderlineElement
 import type { MotionElement, MotionElementKind } from "./features/motion-graphics/elements";
 import { createIhubLearningSequence, createIhubPreset, IHUB_PRESET_LABELS } from "./features/motion-graphics/framelab-presets";
 import type { IhubPresetId } from "./features/motion-graphics/framelab-presets";
+import { createFramelabStyle, FRAMELAB_STYLES } from "./features/motion-graphics/framelab-styles";
+import type { FramelabStyleId } from "./features/motion-graphics/framelab-styles";
 import ElementPreview from "./features/motion-graphics/ElementPreview";
 import ElementProperties from "./features/motion-graphics/ElementProperties";
 import KeyframeProperties from "./features/motion-graphics/KeyframeProperties";
@@ -1223,6 +1225,11 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
   function addIhubLearningSequence() {
     insertIhubPresetElements(createIhubLearningSequence(totalDuration));
   }
+  // Estilos dos modelos mapeados (framelab-styles.ts): Juliano escolhe
+  // o estilo, as regras dele já nascem aplicadas na composição.
+  function addFramelabStyle(id: FramelabStyleId) {
+    insertIhubPresetElements(createFramelabStyle(id, totalDuration));
+  }
   function updateElement(id: string, patch: Partial<MotionElement>) {
     setMotionElements(current => current.map(item => {
       if (item.id !== id) return item;
@@ -2092,6 +2099,10 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
           <button className="motion-preset" onClick={() => addElement("progress-bar")}><b>Barra de progresso</b><small>Automática, vídeo inteiro</small><span>+ Adicionar</span></button>
           <button className="motion-preset" onClick={() => addElement("null")}><b>Objeto nulo</b><small>Controle invisível: câmera/parallax dos filhos</small><span>+ Adicionar</span></button>
           <button className="motion-preset" onClick={() => addElement("background")}><b>Fundo animado</b><small>Partículas, gradiente vivo ou grade (primeiro da lista = atrás)</small><span>+ Adicionar</span></button>
+        </div>
+        <div className="editor-panel-head mg-panel-head"><div><b><Sparkles size={14}/> Estilos FrameLab · modelos mapeados</b><small>Escolha o estilo: layout, safe area, contraste e timing dele já nascem aplicados. Visual primeiro; som só com roteiro aprovado.</small></div><span className="preview-live">ESTILOS</span></div>
+        <div className="motion-presets editor-preset-grid mg-add-grid">
+          {FRAMELAB_STYLES.map(style => <button key={style.id} type="button" className="motion-preset" style={{ borderColor: "#2fb9f0", background: "linear-gradient(145deg,#101b31,#0b1425)" }} title={style.rules.join(" ")} onClick={() => addFramelabStyle(style.id)}><b>{style.label}</b><small>{style.targetDurationS} · {style.whenUse}</small><span>+ Aplicar estilo</span></button>)}
         </div>
         <div className="editor-panel-head mg-panel-head"><div><b><Sparkles size={14}/> Presets iHub · padrão Jokeborg</b><small>Safe area do TikTok: eixo 43,5, largura 810, contraste navy/laranja. Texto entra no playhead (3 s); fundo 3D e progresso cobrem o vídeo inteiro.</small></div><span className="preview-live">IHUB</span></div>
         <div className="motion-presets editor-preset-grid mg-add-grid">
