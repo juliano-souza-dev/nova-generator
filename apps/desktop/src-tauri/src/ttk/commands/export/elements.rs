@@ -16,8 +16,10 @@
 
 use super::backgrounds::{
     gradient_lum_expr, gradient_lut_exprs, grid_overlay_xy, grid_tile_mask_expr,
-    particle_disc_alpha_expr, particle_overlay_xy, particle_params, ExportBackground,
-    MAX_EXPORT_PARTICLES,
+    particle_disc_alpha_expr, particle_overlay_xy, particle_params, three_center,
+    three_lut_expr, three_orb_base_mask, three_particle_overlay_xy, three_particles,
+    three_px_per_unit, three_rings_mask, three_wave_color, three_wave_lines,
+    ExportBackground, ThreeLayer, MAX_EXPORT_PARTICLES,
 };
 use super::captions::{estimate_text_width, ffmpeg_escape_expression, ffmpeg_escape_filter_path};
 use super::effects::{apply_effects, effective_stroke, effects_padding, EffectsContext, ExportEffect};
@@ -980,6 +982,152 @@ impl<'a> Builder<'a> {
                 ));
                 combined
             }
+            "three-rings" => {
+                // Anéis concêntricos: máscara composta de um frame +
+                // pulso/tilt como scale global da camada (crop mantém
+                // a caixa; margem de 6% cobre o vale do pulso).
+                let base = canvas(self);
+                let (mask, layers) = three_rings_mask(&spec, (width / 2) as f64, (height / 2) as f64);
+                let layer = self.three_composed_layer(mask, &layers, width, height, pad, duration);
+                let pulsed = self.label("mgthree");
+                self.require("scale");
+                self.require("crop");
+                self.parts.push(format!(
+                    "[{layer}]scale=w='{:.1}*(1+0.03*sin(2*t))':h='{:.1}*(1+0.03*sin(2*t))*cos(0.22*sin(0.7*t))':eval=frame,crop={box_width}:{box_height}:x='(iw-{box_width})/2':y='(ih-{box_height})/2'[{pulsed}]",
+                    box_width as f64 * 1.06,
+                    box_height as f64 * 1.06,
+                ));
+                let combined = self.label("mgthree");
+                self.require("overlay");
+                self.parts.push(format!(
+                    "[{base}][{pulsed}]overlay=0:0:format=auto:eof_action=pass:shortest=0[{combined}]"
+                ));
+                combined
+            }
+            "three-orb" => {
+                // Orbe: base composta (núcleo + anéis orbitais +
+                // latitudes) balançando no overlay + meridianos e
+                // contorno como tiles de anel com scale em t
+                // (varredura da esfera, pulso 1+0,045*sin(2,2t)).
+                let base = canvas(self);
+                let (mask, layers) = three_orb_base_mask(&spec, (width / 2) as f64, (height / 2) as f64);
+                let layer = self.three_composed_layer(mask, &layers, width, height, pad, duration);
+                let bob = 0.18 * three_px_per_unit(height as f64);
+                let mut current = self.label("mgthree");
+                self.require("overlay");
+                self.parts.push(format!(
+                    "[{base}][{layer}]overlay=x=0:y='{bob:.2}*sin(1.1*t)':format=auto:eof_action=pass:shortest=0[{current}]"
+                ));
+                let (cx, cy) = three_center(width as f64, height as f64);
+                let radius = 2.1 * three_px_per_unit(height as f64);
+                let disc = ((radius * 2.0).ceil() as u32) + 8;
+                let (red, green, blue) = hex_rgb_pub(&spec.particle_color, (0xFF, 0x8A, 0x1E));
+                // Contorno (largura fixa) + 6 meridianos varrendo.
+                let mut widths: Vec<String> = vec![format!("{disc}*(1+0.045*sin(2.2*t))")];
+                for k in 0..6 {
+                    widths.push(format!(
+                        "max(8,{disc}*abs(cos(0.45*t+{:.4}))*(1+0.045*sin(2.2*t)))",
+                        k as f64 * std::f64::consts::PI / 6.0
+                    ));
+                }
+                for width_expr in widths {
+                    let tile = self.label("mgmeridian");
+                    self.require("geq");
+                    self.require("loop");
+                    self.require("trim");
+                    self.require("setpts");
+                    self.require("scale");
+                    self.parts.push(format!(
+                        "color=c=0x00000000:s={disc}x{disc}:r=30:d=0.033,format=rgba,geq=r={red}:g={green}:b={blue}:a='{}',loop=loop=-1:size=1:start=0,trim=duration={duration:.3},setpts=N/(30*TB),scale=w='{width_expr}':h='{disc}*(1+0.045*sin(2.2*t))':eval=frame[{tile}]",
+                        escape(&format!(
+                            "217*clip(2.5-abs(sqrt((X-{:.1})^2+(Y-{:.1})^2)-{radius:.2}),0,1)",
+                            disc as f64 / 2.0,
+                            disc as f64 / 2.0,
+                        )),
+                    ));
+                    let next = self.label("mgthree");
+                    self.require("overlay");
+                    self.parts.push(format!(
+                        "[{current}][{tile}]overlay=x='{:.2}-overlay_w/2':y='{:.2}+{bob:.2}*sin(1.1*t)-overlay_h/2':format=auto:eof_action=pass:shortest=0[{next}]",
+                        cx + pad as f64,
+                        cy + pad as f64,
+                    ));
+                    current = next;
+                }
+                current
+            }
+            "three-particles" => {
+                // Nuvem 3D: discos com overlay em projeção
+                // perspectiva (rotação Y + bob), seleção com teto em
+                // backgrounds.rs::three_particles.
+                let mut current = canvas(self);
+                let (red, green, blue) = hex_rgb_pub(&spec.particle_color, (0xFF, 0x8A, 0x1E));
+                for particle in three_particles(&spec, height as f64) {
+                    let disc = (particle.diameter.ceil() as u32).max(2);
+                    let disc_label = self.label("mgthreeparticle");
+                    self.require("geq");
+                    self.require("loop");
+                    self.require("trim");
+                    self.require("setpts");
+                    self.parts.push(format!(
+                        "color=c=0x00000000:s={disc}x{disc}:r=30:d=0.033,format=rgba,geq=r={red}:g={green}:b={blue}:a='{}',loop=loop=-1:size=1:start=0,trim=duration={duration:.3},setpts=N/(30*TB)[{disc_label}]",
+                        escape(&particle_disc_alpha_expr(
+                            particle.diameter / 2.0,
+                            particle.alpha,
+                            disc as f64,
+                        )),
+                    ));
+                    let (x, y) = three_particle_overlay_xy(
+                        &particle,
+                        width as f64,
+                        height as f64,
+                        pad as f64,
+                    );
+                    let next = self.label("mgthree");
+                    self.require("overlay");
+                    self.parts.push(format!(
+                        "[{current}][{disc_label}]overlay=x='{}':y='{}':format=auto:eof_action=pass:shortest=0[{next}]",
+                        escape(&x),
+                        escape(&y),
+                    ));
+                    current = next;
+                }
+                current
+            }
+            "three-wave" => {
+                // Malha ondulando: barras da grade projetada
+                // oscilando (fase/amplitude do deslocamento z),
+                // cor azul do gradiente com alfa 0,5 do preview.
+                let mut current = canvas(self);
+                let color = hex_ffmpeg(&three_wave_color(&spec), (0x2F, 0xB9, 0xF0));
+                for line in three_wave_lines(width as f64, height as f64) {
+                    let bar = self.label("mgwavebar");
+                    let (bar_w, bar_h) = if line.vertical { (3, height) } else { (width, 3) };
+                    self.parts.push(format!(
+                        "color=c={color}@0.5:s={bar_w}x{bar_h}:r=30:d={duration:.3},format=rgba[{bar}]"
+                    ));
+                    let wave = if line.cosine { "cos" } else { "sin" };
+                    let offset = format!(
+                        "{:.2}+{:.2}*{wave}({:.2}*t+{:.4})",
+                        line.position + pad as f64,
+                        line.amplitude,
+                        line.frequency,
+                        line.phase,
+                    );
+                    let (x, y) = if line.vertical {
+                        (offset, format!("{pad}"))
+                    } else {
+                        (format!("{pad}"), offset)
+                    };
+                    let next = self.label("mgthree");
+                    self.require("overlay");
+                    self.parts.push(format!(
+                        "[{current}][{bar}]overlay=x='{x}':y='{y}':format=auto:eof_action=pass:shortest=0[{next}]"
+                    ));
+                    current = next;
+                }
+                current
+            }
             _ => {
                 // Partículas: disco estático por partícula + overlay
                 // com posição em função de t (teto do export).
@@ -1024,6 +1172,64 @@ impl<'a> Builder<'a> {
         let mut element = element.clone();
         element.glow_enabled = false;
         self.composite(previous, &faded, &element, box_width, box_height, 0.5, center_x, center_y, mask_box)
+    }
+
+    /// Camada composta dos fundos 3D: máscara geq de UM frame em meia
+    /// resolução (código por camada), cor/alfa por lutrgb/lut,
+    /// alphamerge, scale pra caixa + pad dos efeitos, loop pela
+    /// duração. Animar fica por conta de scale/overlay de quem chama
+    /// — geq por frame com sqrt/trig custa >5 s/s (medido).
+    fn three_composed_layer(
+        &mut self,
+        mask: String,
+        layers: &[ThreeLayer],
+        width: u32,
+        height: u32,
+        pad: u32,
+        duration: f64,
+    ) -> String {
+        let escape = ffmpeg_escape_expression;
+        let half_w = (width / 2).max(2);
+        let half_h = (height / 2).max(2);
+        let box_width = width + pad * 2;
+        let box_height = height + pad * 2;
+        let channel = |pick: fn(&(u8, u8, u8)) -> u8| -> String {
+            let first = layers
+                .first()
+                .map(|layer| pick(&hex_rgb_pub(&layer.color, (0, 0, 0))) as f64)
+                .unwrap_or(0.0);
+            three_lut_expr(layers, first, |layer| {
+                pick(&hex_rgb_pub(&layer.color, (0, 0, 0))) as f64
+            })
+        };
+        let lut_r = channel(|c| c.0);
+        let lut_g = channel(|c| c.1);
+        let lut_b = channel(|c| c.2);
+        let lut_a = three_lut_expr(layers, 0.0, |layer| layer.alpha);
+        let color_label = self.label("mgthreecolor");
+        let alpha_label = self.label("mgthreealpha");
+        let layer = self.label("mgthreelayer");
+        for filter in ["geq", "split", "lutrgb", "lut", "alphamerge", "scale", "pad", "loop", "trim", "setpts"] {
+            self.require(filter);
+        }
+        self.parts.push(format!(
+            "color=c=black:s={half_w}x{half_h}:r=30:d=0.033,format=gray,geq=lum='{}',split[{color_label}src][{alpha_label}src]",
+            escape(&mask),
+        ));
+        self.parts.push(format!(
+            "[{color_label}src]format=rgb24,lutrgb=r='{}':g='{}':b='{}'[{color_label}]",
+            escape(&lut_r),
+            escape(&lut_g),
+            escape(&lut_b),
+        ));
+        self.parts.push(format!(
+            "[{alpha_label}src]lut=y='{}'[{alpha_label}]",
+            escape(&lut_a),
+        ));
+        self.parts.push(format!(
+            "[{color_label}][{alpha_label}]alphamerge,scale={width}:{height},format=rgba,pad={box_width}:{box_height}:{pad}:{pad}:color=0x00000000,loop=loop=-1:size=1:start=0,trim=duration={duration:.3},setpts=N/(30*TB)[{layer}]"
+        ));
+        layer
     }
 
     fn progress_bar(&mut self, previous: &str, element: &ExportMotionElement, total_ms: u64) -> String {
@@ -1361,6 +1567,60 @@ mod tests {
             .args(["-y", "-hide_banner", "-loglevel", "error", "-filter_complex"])
             .arg(parts.join(";\n"))
             .args(["-map", "[vout]", "-frames:v", "60", "-f", "null", "-"])
+            .output();
+        let output = match result {
+            Ok(output) => output,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => panic!("ffmpeg spawn failed: {error}"),
+        };
+        assert!(
+            output.status.success(),
+            "ffmpeg failed: {}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
+    #[test]
+    fn ffmpeg_renders_three_backgrounds() {
+        // Item 1: as 4 variantes three-* precisam sair no MP4 (antes
+        // caíam em partículas 2D). Grafo com os marcadores de cada
+        // equivalente + render real de 15 frames no FFmpeg.
+        let font = resolve_element_font_file();
+        let elements: Vec<ExportMotionElement> = [
+            "three-orb",
+            "three-particles",
+            "three-wave",
+            "three-rings",
+        ]
+        .iter()
+        .map(|variant| {
+            let mut element = background_element(serde_json::json!({
+                "variant": variant,
+                "baseColor": "#0b1425", "baseOpacity": 1,
+                "particleColor": "#ff8a1e", "particleCount": 60,
+                "particleSize": 7, "particleOpacity": 0.55, "seed": 42,
+                "gradientColors": ["#0b1425", "#101b31", "#2fb9f0"]
+            }));
+            element.end_ms = 1000;
+            element
+        })
+        .collect();
+        let output = motion_element_filters(&elements, 1000, "base0", &font);
+        let graph = output.parts.join(";\n");
+        assert!(graph.contains("cos(0.45*t"), "meridianos do orbe: {graph}");
+        assert!(graph.contains("cos(0.07*t)"), "partículas 3D em perspectiva");
+        assert!(graph.contains("0x2fb9f0@0.5"), "malha azul translúcida");
+        assert!(graph.contains("crop=1080:1920"), "pulso dos anéis");
+        for filter in ["geq", "split", "lutrgb", "lut", "alphamerge", "crop", "scale", "overlay", "loop"] {
+            assert!(output.required_filters.contains(&filter), "requires {filter}");
+        }
+        let mut parts = vec!["color=c=0x0b1425:s=1080x1920:r=30:d=1[base0]".to_string()];
+        parts.extend(output.parts.iter().cloned());
+        parts.push(format!("[{}]format=yuv420p[vout]", output.label));
+        let result = crate::process::hidden_command("ffmpeg")
+            .args(["-y", "-hide_banner", "-loglevel", "error", "-filter_complex"])
+            .arg(parts.join(";\n"))
+            .args(["-map", "[vout]", "-frames:v", "15", "-f", "null", "-"])
             .output();
         let output = match result {
             Ok(output) => output,

@@ -44,6 +44,15 @@
  * o preview aceita até 300, mas o export usa no máximo
  * MAX_EXPORT_PARTICLES (120) — acima disso o MP4 tem menos
  * partículas que o preview (documentado na UI e nas ops).
+ *
+ * Variantes three-* (ThreePreview.tsx): o export desenha o
+ * equivalente determinístico no FFmpeg com as mesmas constantes do
+ * preview (câmera fov 55/z=9, raios, cores, opacidades, hash,
+ * frequências, centro focal 43,5% x 46,5% da safe area) — máscara
+ * composta de um frame + scale/overlay por frame pros anéis/orbe,
+ * discos em projeção perspectiva pras partículas 3D (teto de 160,
+ * priorizando as que entram no quadro) e barras oscilando pra
+ * malha. Mesma composição/movimento, rasterizador aproximado.
  */
 
 export type BackgroundVariant = "particles" | "gradient" | "grid" | "three-orb" | "three-particles" | "three-wave" | "three-rings";
