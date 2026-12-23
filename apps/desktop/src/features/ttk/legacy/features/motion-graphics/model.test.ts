@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { motionPreviewState, parseAccentSegments } from "./model";
+import { motionAnimationTiming, motionPreviewState, parseAccentSegments } from "./model";
 import type { MotionGraphic } from "./model";
 
 const base: MotionGraphic = {
@@ -22,6 +22,17 @@ describe("*destaque* em todos os presets (bug WHILE 21/12)", () => {
     const state = motionPreviewState({ ...base, preset }, 3000);
     expect(state.units?.map(u => u.text).join("")).not.toContain("*");
     expect(state.units?.some(u => u.accent)).toBe(true);
+  });
+  it("none é estático desde o primeiro frame (karaoke sem piscar)", () => {
+    const item = { ...base, preset: "none" as const, entranceDurationMs: 0 };
+    for (const at of [0, 100, 3000]) {
+      const state = motionPreviewState(item, at);
+      expect(state.transform).toBe("none");
+      expect(state.opacity).toBe(1);
+      expect(state.segments?.some(seg => seg.accent && seg.text === "MEANWHILE")).toBe(true);
+    }
+    expect(motionAnimationTiming(item).entranceDurationMs).toBe(0);
+    expect(motionAnimationTiming(base).entranceDurationMs).toBe(700);
   });
   it("asterisco sem par continua literal", () => {
     expect(parseAccentSegments("2 * 3")).toEqual([{ text: "2 * 3", accent: false }]);

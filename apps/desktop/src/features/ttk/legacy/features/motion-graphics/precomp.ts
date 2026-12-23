@@ -97,7 +97,7 @@ export const MAX_PRECOMP_DEPTH = 4;
 export const MAX_EXPANDED_LAYERS = 512;
 
 const MAX_TIME_MS = 24 * 3600 * 1000;
-const PRESETS: MotionPreset[] = ["pop", "slide", "zoom", "typewriter", "impact", "composition", "words", "letters", "words-slide"];
+const PRESETS: MotionPreset[] = ["none", "pop", "slide", "zoom", "typewriter", "impact", "composition", "words", "letters", "words-slide"];
 const SOUNDS = ["pop", "whoosh", "impact", "click", "none"] as const;
 const ENTRANCE_ANIMATIONS = ["none", "fade", "slide-left", "slide-right", "slide-up", "slide-down"] as const;
 

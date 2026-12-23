@@ -80,16 +80,21 @@ import { applyExpressions } from "./expressions";
 import type { ExpressionEnvelopeResolver, LayerExpression } from "./expressions";
 export type { LayerExpression } from "./expressions";
 
-export type MotionPreset = "pop" | "slide" | "zoom" | "typewriter" | "impact" | "composition" | "words" | "letters" | "words-slide";
+export type MotionPreset = "none" | "pop" | "slide" | "zoom" | "typewriter" | "impact" | "composition" | "words" | "letters" | "words-slide";
 export type TextAnimatorEasing = "easeOutExpo" | "easeOutBack" | "linear";
 export type MotionGraphic = { id: string; sourceClipId?: string; visible?: boolean; locked?: boolean; isCaption?: boolean; captionSourceLanguage?: string; captionTranslationLanguage?: string; captionMode?: "source" | "bilingual" | "karaoke"; captionEnglish?: string; captionTranslation?: string; captionSourceCueId?: string; captionWords?: CaptionWord[]; captionBackgroundColor?: string; captionBackgroundOpacity?: number; captionWidth?: number; captionPaddingEm?: number; text: string; icon?: string; lucideIconName?: string; lucideIconAnchor?: "left" | "right" | "top" | "bottom"; lucideIconSize?: number; lucideIconColor?: string; elements?: Array<{ type: string; content: string }>; fontFamily?: string; fontWeight?: number; textAlign?: "left" | "center" | "right"; startMs: number; endMs: number; durationMs: number; entranceDurationMs?: number; preset: MotionPreset; typewriterDurationMs?: number; staggerMs?: number; unitDurationMs?: number; textEasing?: TextAnimatorEasing; risePx?: number; exitFade?: boolean; color: string; accent: string; fontSize: number; x: number; y: number; sound: "pop" | "whoosh" | "impact" | "click" | "none"; soundId?: string; soundVolume?: number; keyframes?: LayerKeyframes; effects?: LayerEffect[]; /** Expressões (expressions.ts); legendas não aceitam. */ expressions?: LayerExpression[]; /** Pai (objeto nulo, parenting.ts); legendas não aceitam. */ parentId?: string };
 
-export function motionAnimationTiming(item: Pick<MotionGraphic, "entranceDurationMs" | "typewriterDurationMs">) {
+export function motionAnimationTiming(item: Pick<MotionGraphic, "entranceDurationMs" | "typewriterDurationMs" | "preset">) {
   // Entrance speed is independent from how long the layer remains on screen.
+  // Preset "none" é estático: sem animação de entrada, entrance 0 (karaoke
+  // palavra a palavra usa dezenas de camadas; slide/pop a cada palavra
+  // pisca e dificulta a leitura — o destaque acumulado já marca o ritmo).
   const configuredEntrance = Number.isFinite(item.entranceDurationMs) && (item.entranceDurationMs ?? 0) > 0
     ? item.entranceDurationMs!
     : 700;
-  const entranceDurationMs = Math.max(100, Math.min(10000, configuredEntrance));
+  const entranceDurationMs = item.preset === "none"
+    ? 0
+    : Math.max(100, Math.min(10000, configuredEntrance));
   const configuredWriting = Number.isFinite(item.typewriterDurationMs) && (item.typewriterDurationMs ?? 0) > 0
     ? item.typewriterDurationMs!
     : 1500;
@@ -139,7 +144,7 @@ export function motionPreviewState(
     return { text: item.text, transform: "none", opacity: 1, units: textAnimatorUnits(item, playheadMs), segments: undefined as AnimatorSegment[] | undefined, keyframe };
   }
   const { entranceDurationMs: entranceDuration, typewriterDurationMs: writingDuration } = motionAnimationTiming(item);
-  const progress = Math.max(0, Math.min(1, (playheadMs - item.startMs) / entranceDuration));
+  const progress = entranceDuration > 0 ? Math.max(0, Math.min(1, (playheadMs - item.startMs) / entranceDuration)) : 1;
   const writingProgress = Math.max(0, Math.min(1, (playheadMs - item.startMs) / writingDuration));
   const eased = 1 - Math.pow(1 - progress, 3);
   let transform = "none";
@@ -151,6 +156,9 @@ export function motionPreviewState(
   let text = segments.map(seg => seg.text).join("");
 
   switch (item.preset) {
+    case "none":
+      // Estático desde o primeiro frame: transform "none", opacity 1.
+      break;
     case "typewriter": {
       const characters = Array.from(text);
       const visible = characters.length ? Math.min(characters.length, Math.floor(writingProgress * characters.length) + 1) : 0;

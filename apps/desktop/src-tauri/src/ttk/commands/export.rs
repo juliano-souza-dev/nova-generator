@@ -1269,6 +1269,10 @@ pub async fn export_timeline(
             let progress = format!("clip((t-{start:.6})/{duration:.6},0,1)");
             let eased = format!("(1-pow(1-{progress},3))");
             let (scale, x, alpha) = match item.preset.as_str() {
+                // "none": estático desde o primeiro frame, sem entrance
+                // (karaoke palavra a palavra; entrance_duration_ms pode vir 0,
+                // o clamp acima só protege a divisão do progress).
+                "none" => ("1".to_string(), base_x.clone(), "1".to_string()),
                 "pop" => (format!("0.35+0.65*{eased}"), base_x.clone(), "1".to_string()),
                 "slide" => ("1".to_string(), format!("({base_x})+text_w*(1-{eased})"), "1".to_string()),
                 "zoom" => (format!("2.4-1.4*{eased}"), base_x.clone(), format!("min(1,{progress}*4)")),
@@ -1318,6 +1322,7 @@ pub async fn export_timeline(
             let progress = format!("clip(t/{duration:.6},0,1)");
             let eased = format!("(1-pow(1-{progress},3))");
             let (scale, fade_alpha) = match item.preset.as_str() {
+                "none" => ("1".to_string(), false),
                 "pop" => (format!("0.35+0.65*{eased}"), false),
                 "zoom" => (format!("2.4-1.4*{eased}"), true),
                 "impact" => (format!("if(lt({progress},0.65),3-2.12*({progress}/0.65),0.88+0.12*(({progress}-0.65)/0.35))"), true),

@@ -63,7 +63,12 @@ Campos opcionais: `id` (gerado se ausente), `endMs` (alternativa a
 `durationMs`), `icon`, `fontFamily`, `fontWeight`, `textAlign`
 (`left|center|right`), `entranceDurationMs`, `sound`
 (`pop|whoosh|impact|click|none`), `visible`. `preset`:
-`pop|slide|zoom|typewriter|impact|composition`. Tempos em ms absolutos na
+`none|pop|slide|zoom|typewriter|impact|composition` (animadores por
+palavra/letra abaixo). `preset: "none"` é texto **estático**, sem animação
+de entrada: aparece pronto no primeiro frame (`entranceDurationMs: 0`,
+aceito em `add_text`/`update`; omitido com `none` vira 0). Use em karaoke
+palavra a palavra (dezenas de camadas com destaque acumulado): slide/pop a
+cada palavra pisca e dificulta a leitura. Tempos em ms absolutos na
 timeline; `x`/`y` em % (0–100). Asteriscos em volta de uma palavra destacam
 na cor `accent`, como no resto do editor.
 
@@ -769,7 +774,9 @@ objetos nulos aparecem em `elements` com `kind: "null"` e o transform base
 
 ## Animador de texto por palavra/letra
 
-Presets de texto `words` (palavra por palavra: sobe + fade + leve escala),
+Preset `none` (sem animação, estático — ver `add_text` acima) vale em
+`add_text`/`update` e na UI ("Sem animação"); preview e export FFmpeg não
+aplicam entrance. Presets de texto `words` (palavra por palavra: sobe + fade + leve escala),
 `letters` (letra por letra: pop com overshoot) e `words-slide` (palavras
 deslizando da esquerda), estilo After Effects. Valem em `add_text`/`update`
 como qualquer preset; parâmetros opcionais por camada:

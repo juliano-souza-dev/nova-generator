@@ -112,7 +112,8 @@ export function normalizeStoredMotion(source: unknown): MotionGraphic[] {
       ...item,
       captionMode,
       preset: legacyComposition ? "pop" as const : item.preset,
-      entranceDurationMs: Math.max(100, Math.min(10000, Number(item.entranceDurationMs) || 700)),
+      // Preset "none" persiste estático (entrance 0), nunca vira 700/pop.
+      entranceDurationMs: item.preset === "none" ? 0 : Math.max(100, Math.min(10000, Number(item.entranceDurationMs) || 700)),
       typewriterDurationMs: Math.max(100, Math.min(10000, Number(item.typewriterDurationMs) || 1500)),
       icon: legacyIcon || "",
       fontFamily: item.fontFamily || "Arial",

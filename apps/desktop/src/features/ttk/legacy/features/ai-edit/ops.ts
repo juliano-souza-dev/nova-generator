@@ -141,7 +141,7 @@ export type AiEditResult = {
   removedPrecompInstanceIds: string[];
 };
 
-const PRESETS = ["pop", "slide", "zoom", "typewriter", "impact", "composition", "words", "letters", "words-slide"] as const;
+const PRESETS = ["none", "pop", "slide", "zoom", "typewriter", "impact", "composition", "words", "letters", "words-slide"] as const;
 const TEXT_EASINGS = ["easeOutExpo", "easeOutBack", "linear"] as const;
 const SOUNDS = ["pop", "whoosh", "impact", "click", "none"] as const;
 const ALIGNS = ["left", "center", "right"] as const;
@@ -209,7 +209,11 @@ function readPatch(raw: Record<string, unknown>): Partial<MotionGraphic> {
     patch.sound = raw.sound as MotionGraphic["sound"];
   }
   const entrance = asNumber(raw.entranceDurationMs);
-  if (entrance !== undefined) patch.entranceDurationMs = clamp(Math.round(entrance), 100, 10000);
+  // 0 é válido: preset "none" (estático) não tem animação de entrada.
+  if (entrance !== undefined) patch.entranceDurationMs = clamp(Math.round(entrance), 0, 10000);
+  if (patch.preset === "none" && patch.entranceDurationMs === undefined) {
+    patch.entranceDurationMs = 0;
+  }
   if (typeof raw.visible === "boolean") patch.visible = raw.visible;
   const stagger = asNumber(raw.staggerMs);
   if (stagger !== undefined) patch.staggerMs = clamp(Math.round(stagger), 0, 2000);
@@ -247,7 +251,7 @@ function newTextLayer(id: string, raw: Record<string, unknown>): MotionGraphic {
     startMs,
     endMs: patch.endMs ?? startMs + 3000,
     durationMs: 3000,
-    entranceDurationMs: patch.entranceDurationMs ?? 700,
+    entranceDurationMs: patch.entranceDurationMs ?? (patch.preset === "none" ? 0 : 700),
     preset: patch.preset ?? "pop",
     typewriterDurationMs: 1500,
     color: patch.color ?? "#ffffff",
