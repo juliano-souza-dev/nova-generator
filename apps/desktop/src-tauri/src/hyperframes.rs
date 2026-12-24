@@ -459,7 +459,7 @@ pub struct RenderResult {
 /// (linhas do CLI); cancelável via hyperframes_cancel_render. O export
 /// TTK atual continua sendo o fallback quando o runtime não está baixado.
 #[tauri::command]
-pub fn hyperframes_render(
+pub async fn hyperframes_render(
     app: tauri::AppHandle,
     request: RenderRequest,
 ) -> Result<RenderResult, String> {
@@ -471,8 +471,12 @@ pub fn hyperframes_render(
         return Err("já existe um render HyperFrames em andamento — aguarde ou cancele.".into());
     }
     CANCEL_RENDER.store(false, Ordering::SeqCst);
-    let result = render_inner(&app, &request);
+    // Render fora da thread principal: comando síncrono congelava a UI
+    // inteira durante o export (validado no shop for, v0.4.14).
+    let app2 = app.clone();
+    let joined = tauri::async_runtime::spawn_blocking(move || render_inner(&app2, &request)).await;
     RENDERING.store(false, Ordering::SeqCst);
+    let result = joined.map_err(|e| e.to_string())?;
     let _ = app.emit("hyperframes-status", status(&app).ok());
     result
 }
@@ -529,13 +533,16 @@ fn render_inner(app: &tauri::AppHandle, request: &RenderRequest) -> Result<Rende
         .arg("-f")
         .arg(request.fps.unwrap_or(30).to_string())
         .current_dir(&dir);
-    // FFmpeg do Nova no PATH quando existir (senão o CLI procura no sistema).
-    if let Ok(app_data) = app.path().app_data_dir() {
-        let ffmpeg_bin = app_data.join("tools").join("ffmpeg");
-        if ffmpeg_bin.is_dir() {
-            let path = std::env::var("PATH").unwrap_or_default();
-            command.env("PATH", format!("{};{}", ffmpeg_bin.display(), path));
-        }
+    // FFmpeg/FFprobe gerenciados pelo Nova: o CLI exige os dois e não
+    // pode depender do PATH do Windows (o app não instala nada global).
+    // ensure_media_tools resolve o caminho real (Resources/tools/ffmpeg/…)
+    // e provisiona sob demanda se ainda não existir.
+    let tools = crate::media_tools::ensure_media_tools(app)?;
+    command.env("HYPERFRAMES_FFMPEG_PATH", &tools.ffmpeg);
+    command.env("HYPERFRAMES_FFPROBE_PATH", &tools.ffprobe);
+    if let Some(bin) = tools.ffmpeg.parent() {
+        let path = std::env::var("PATH").unwrap_or_default();
+        command.env("PATH", format!("{};{}", bin.display(), path));
     }
     run_child(app, "render", command, &CANCEL_RENDER)?;
     if !output.is_file() {

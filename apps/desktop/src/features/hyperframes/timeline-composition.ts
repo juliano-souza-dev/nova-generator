@@ -177,7 +177,7 @@ export function buildTimelineComposition(input: TimelineCompositionInput): strin
       const radius = item.shape === "circle" ? "50%" : item.shape === "line" || item.shape === "underline" ? "999px" : "28px";
       inner = `<div class="anim" style="width:100%;height:100%;background:${esc(item.color)};border-radius:${radius};opacity:${item.opacity}${item.glowEnabled ? `;box-shadow:0 0 ${item.glowRadius}px ${esc(item.glowColor)}` : ""}"></div>`;
     } else {
-      inner = `<div class="anim" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;text-align:center;background:${item.kind === "lower-third" ? rgba(item.backgroundColor, 0.94) : "transparent"};border-radius:28px;padding:24px 36px;font-size:${item.fontSize}px;font-weight:900;line-height:1.15;color:${esc(item.color)};text-shadow:0 3px 18px rgba(0,0,0,.85)">${accentHtml(item.text, item.color, item.accentColor, false)}</div>`;
+      inner = `<div class="anim" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;text-align:center;background:${item.kind === "lower-third" ? rgba(item.backgroundColor, 0.94) : "transparent"};border-radius:28px;padding:24px 36px;font-size:${item.fontSize}px;font-weight:900;line-height:1.15;color:${esc(item.color)};text-shadow:0 3px 18px rgba(0,0,0,.85)"><div>${accentHtml(item.text, item.color, item.accentColor, false)}</div></div>`;
     }
     if (item.entrance === "fade") tweens.push({ target: `#${id} .anim`, from: { opacity: 0 }, to: { opacity: 1 }, at: start, duration: entrance, ease: "power2.out" });
     if (item.entrance === "slide-left") tweens.push({ target: `#${id} .anim`, from: { x: -260, opacity: 0 }, to: { x: 0, opacity: 1 }, at: start, duration: entrance, ease: "power3.out" });
