@@ -110,10 +110,10 @@ function presetTweens(id: string, item: MotionGraphic): Tween[] {
       const unit = item.preset === "typewriter"
         ? Math.max(0.03, sec(typewriterDurationMs) / Math.max(1, item.text.length))
         : Math.max(0.05, sec(item.unitDurationMs ?? 450));
-      const from = item.preset === "words-slide"
+      const from: Record<string, string | number> = item.preset === "words-slide"
         ? { x: -120, opacity: 0 }
         : item.preset === "typewriter" ? { opacity: 0 } : { y: item.risePx ?? 42, opacity: 0, scale: 0.92 };
-      const to = item.preset === "words-slide" ? { x: 0, opacity: 1 } : item.preset === "typewriter" ? { opacity: 1 } : { y: 0, opacity: 1, scale: 1 };
+      const to: Record<string, string | number> = item.preset === "words-slide" ? { x: 0, opacity: 1 } : item.preset === "typewriter" ? { opacity: 1 } : { y: 0, opacity: 1, scale: 1 };
       return [{ target: `#${id} .unit`, from, to, at, duration: unit, ease: "expo.out", stagger: item.preset === "typewriter" ? unit : stagger }];
     }
     default: return [{ target, from: { y: 60, opacity: 0 }, to: { y: 0, opacity: 1 }, at, duration: dur, ease: "power3.out" }];
