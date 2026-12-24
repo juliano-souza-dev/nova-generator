@@ -428,6 +428,25 @@ pub struct RenderRequest {
     pub quality: Option<String>,
     #[serde(default)]
     pub fps: Option<u32>,
+    /// Mídias da timeline: copiadas p/ assets/ da composição (preview=export).
+    #[serde(default)]
+    pub assets: Vec<RenderAsset>,
+    /// Destino final do Exportar MP4; o render é copiado pra lá.
+    #[serde(default)]
+    pub destination: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RenderAsset {
+    pub source_path: String,
+    pub name: String,
+}
+
+/// Nome seguro dentro de assets/: sem caminho, sem traversal.
+pub fn safe_asset_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("asset");
+    let safe: String = base.chars().filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')).collect();
+    if safe.is_empty() || safe.starts_with('.') { "asset.bin".into() } else { safe }
 }
 
 #[derive(Debug, Serialize)]
@@ -468,6 +487,14 @@ fn render_inner(app: &tauri::AppHandle, request: &RenderRequest) -> Result<Rende
     // GSAP local ao lado da composição: render offline de verdade.
     let gsap_dest = dir.join("assets").join("gsap.min.js");
     std::fs::copy(gsap_path(app)?, &gsap_dest).map_err(|e| e.to_string())?;
+    for asset in &request.assets {
+        let source = Path::new(&asset.source_path);
+        if !source.is_file() {
+            return Err(format!("mídia da timeline não encontrada: {}", asset.source_path));
+        }
+        std::fs::copy(source, dir.join("assets").join(safe_asset_name(&asset.name)))
+            .map_err(|e| format!("não consegui copiar {}: {e}", asset.name))?;
+    }
     std::fs::write(dir.join("index.html"), &request.html).map_err(|e| e.to_string())?;
     std::fs::write(
         dir.join("package.json"),
@@ -514,6 +541,13 @@ fn render_inner(app: &tauri::AppHandle, request: &RenderRequest) -> Result<Rende
     if !output.is_file() {
         return Err("render terminou sem gerar o MP4 — veja o log na Central de processamento.".into());
     }
+    if let Some(destination) = &request.destination {
+        if let Some(parent) = Path::new(destination).parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::copy(&output, destination)
+            .map_err(|e| format!("render pronto, mas não consegui copiar p/ {destination}: {e}"))?;
+    }
     Ok(RenderResult {
         output_path: output.to_string_lossy().into_owned(),
         composition_dir: dir.to_string_lossy().into_owned(),
@@ -533,6 +567,14 @@ pub fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asset_names_are_safe() {
+        assert_eq!(safe_asset_name("friends.mp4"), "friends.mp4");
+        assert_eq!(safe_asset_name("../../etc/passwd"), "passwd");
+        assert_eq!(safe_asset_name("..\\..\\evil.exe"), "evil.exe");
+        assert_eq!(safe_asset_name(""), "asset.bin");
+    }
 
     #[test]
     fn catalog_is_pinned() {

@@ -1473,3 +1473,18 @@ render por segundo de vídeo em CPU/software GL no teste; micro-aula
 de 60–110 s ≈ 4–8 min) — não é instantâneo como o export TTK atual,
 que continua sendo o fallback rápido. Projeto jovem (releases quase
 diárias): CLI pinado em 0.10.63 até decisão de atualizar.
+
+## Export TikTok HyperFrames/GSAP (v0.4.13, 23/12/2026)
+
+O botão **Exportar MP4** do editor usa o HyperFrames real quando o
+runtime está baixado: a timeline (clipes, textos/legendas karaoke,
+elementos, overlays, keyframes) vira uma composição HTML+GSAP
+(`features/hyperframes/timeline-composition.ts`), as mídias são
+copiadas para `assets/` da composição e o render (Chrome headless
+frame a frame) é copiado para o destino escolhido. O botão
+**Preview HyperFrames** mostra a MESMA composição num iframe
+(driver de playhead só no preview): preview = export. Sem runtime,
+o export TTK/FFmpeg continua como fallback (aproximação).
+Templates motion em `MOTION_TEMPLATES` (Inglês em 1 minuto 60s,
+Expressão em contextos, Tente falar, Cena de filme explicada);
+`inglesEmUmMinutoComposition` monta o formato de 60.000 ms.

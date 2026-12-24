@@ -48,7 +48,7 @@ export type HyperframesRender = {
   progressMessage: string | null;
 };
 
-type StoredRender = HyperframesRender & { html?: string; outputName?: string; fps?: number };
+type StoredRender = HyperframesRender & { html?: string; outputName?: string; fps?: number; assets?: Array<{ sourcePath: string; name: string }>; destination?: string };
 
 const KEY = "nova-hyperframes-renders";
 const EVENT = "nova:hyperframes-renders";
@@ -72,7 +72,7 @@ function save(list: StoredRender[]) {
 }
 
 export function loadHyperframesRenders(): HyperframesRender[] {
-  return loadStored().map(({ html: _h, outputName: _o, fps: _f, ...render }) => render);
+  return loadStored().map(({ html: _h, outputName: _o, fps: _f, assets: _a, destination: _d, ...render }) => render);
 }
 
 export function subscribeHyperframesRenders(cb: (renders: HyperframesRender[]) => void): () => void {
@@ -107,6 +107,10 @@ export function enqueueHyperframesRender(input: {
   outputName?: string | null;
   quality?: string | null;
   fps?: number | null;
+  /** Mídias da timeline copiadas p/ assets/ da composição. */
+  assets?: Array<{ sourcePath: string; name: string }>;
+  /** Destino final escolhido no Exportar MP4 (cópia do render). */
+  destination?: string | null;
 }): HyperframesRender {
   const render: StoredRender = {
     id: `hyperframes-${Date.now()}-${++counter}`,
@@ -123,10 +127,12 @@ export function enqueueHyperframesRender(input: {
     html: input.html,
     outputName: input.outputName ?? undefined,
     fps: input.fps ?? undefined,
+    assets: input.assets ?? undefined,
+    destination: input.destination ?? undefined,
   };
   save([...loadStored(), render]);
   void runRenderQueue();
-  const { html: _h, outputName: _o, fps: _f, ...publicRender } = render;
+  const { html: _h, outputName: _o, fps: _f, assets: _a, destination: _d, ...publicRender } = render;
   return publicRender;
 }
 
@@ -153,6 +159,8 @@ async function runRender(render: StoredRender): Promise<void> {
       output_name: render.outputName ?? null,
       quality: render.quality,
       fps: render.fps ?? null,
+      assets: (render.assets ?? []).map(a => ({ source_path: a.sourcePath, name: a.name })),
+      destination: render.destination ?? null,
     },
   });
   const current = loadStored().find(r => r.id === render.id);
@@ -338,4 +346,17 @@ window.__timelines['main']=tl;
 </script>
 </body>
 </html>`;
+}
+
+/** Export do editor: enfileira e espera o fim (progresso na Central). */
+export async function renderHyperframesAndWait(input: Parameters<typeof enqueueHyperframesRender>[0]): Promise<HyperframesRender> {
+  const render = enqueueHyperframesRender(input);
+  for (;;) {
+    const current = loadHyperframesRenders().find(r => r.id === render.id);
+    if (current && (current.status === "done" || current.status === "failed" || current.status === "cancelled")) {
+      if (current.status !== "done") throw new Error(current.error || "render HyperFrames cancelado");
+      return current;
+    }
+    await new Promise(resolve => setTimeout(resolve, 800));
+  }
 }

@@ -50,6 +50,8 @@ import { summarizeVectorShape } from "./features/motion-graphics/shapes";
 import { normalizeBackground } from "./features/motion-graphics/backgrounds";
 import { hasAnyKeyframes, summarizeKeyframes } from "./features/motion-graphics/keyframes";
 import { buildExportTimelinePayload } from "./features/export/payload";
+import { buildTimelineComposition } from "../../hyperframes/timeline-composition";
+import { fetchHyperframesStatus, renderHyperframesAndWait } from "../../hyperframes/hyperframes";
 import { createPrecompFromLayers, createPrecompInstance, expandPrecompInstances, normalizeStoredPrecompInstances, normalizeStoredPrecomps, summarizePrecomp, summarizePrecompInstance } from "./features/motion-graphics/precomp";
 import type { PrecompDefinition, PrecompInstance } from "./features/motion-graphics/precomp";
 import { applyAiEditOps, extractAiEditImportPaths } from "./features/ai-edit/ops";
@@ -338,6 +340,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
   const [exportMessage, setExportMessage] = useState("");
+  const [hfPreviewHtml, setHfPreviewHtml] = useState<string | null>(null);
   const storageBrokenRef = useRef(false);
   function safeStore(key: string, value: string) {
     if (storageBrokenRef.current) return;
@@ -1060,6 +1063,44 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
     setSceneSpecMessage(`Super JSON compatível com iHubEnglish exportado com ${payload.cues.length} legendas.`);
   }
 
+
+  // HyperFrames real (23/12): a mesma composição HTML/GSAP alimenta o
+  // preview (iframe) e o render — preview = export. Sem runtime
+  // baixado, cai no export TTK/FFmpeg (fallback documentado).
+  async function hyperframesComposition(fitToViewport: boolean) {
+    const usedIds = [...new Set([...clips.map(c => c.assetId), ...imageOverlays.map(o => o.assetId)])];
+    const assetSrc: Record<string, string> = {};
+    const renderAssets: Array<{ sourcePath: string; name: string }> = [];
+    for (const assetId of usedIds) {
+      const asset = assets.find(a => a.id === assetId);
+      if (!asset) continue;
+      const path = await desktopApi.getAssetPath(projectId, assetId);
+      const name = `${assetId}-${asset.originalName || asset.name}`.replace(/[^a-zA-Z0-9._-]/g, "-");
+      assetSrc[assetId] = fitToViewport ? convertFileSrc(path) : `assets/${name}`;
+      renderAssets.push({ sourcePath: path, name });
+    }
+    const expanded = expandPrecompInstances(precomps, precompInstances);
+    const html = buildTimelineComposition({
+      clips, assets, assetSrc,
+      motion: [...motion, ...expanded.texts],
+      imageOverlays: [...imageOverlays, ...expanded.overlays],
+      motionElements: [...motionElements, ...expanded.elements],
+      durationMs: totalDuration,
+      gsapSrc: fitToViewport ? "https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js" : "assets/gsap.min.js",
+      fitToViewport,
+    });
+    return { html, renderAssets };
+  }
+  async function toggleHyperframesPreview() {
+    if (hfPreviewHtml) { setHfPreviewHtml(null); return; }
+    stopPlayback();
+    try {
+      const { html } = await hyperframesComposition(true);
+      setHfPreviewHtml(html);
+    } catch (error) {
+      setExportMessage("Preview HyperFrames falhou: " + String(error));
+    }
+  }
   async function exportVideo() {
     if (!isDesktopRuntime || exporting) return;
     stopPlayback();
@@ -1081,6 +1122,20 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
         setExportMessage("");
         return;
       }
+      const hfStatus = await fetchHyperframesStatus();
+      if (hfStatus?.installed) {
+        setExportMessage("Renderizando no HyperFrames (preview = export)… progresso na Central de processamento.");
+        const { html, renderAssets } = await hyperframesComposition(false);
+        await renderHyperframesAndWait({
+          title: "Export TikTok", html, quality: "delivery", fps: 30,
+          assets: renderAssets, destination,
+          outputName: destination.split(/[\\/]/).pop() || "video.mp4",
+        });
+        setExportProgress(100);
+        setExportMessage("Vídeo exportado (HyperFrames): " + destination);
+        return;
+      }
+      setExportMessage("HyperFrames ainda não baixado (~350 MB em Configurações) — exportando pelo motor TTK (aproximação do preview).");
       // Pulse-audio: garante os envelopes decodificados antes de montar
       // o payload (o envelope amostrado viaja nele p/ o FFmpeg).
       const exportEnvelopes = { ...audioEnvelopes };
@@ -2300,7 +2355,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
       </>}
     </aside>
     <section className="editor-center">
-      <div className="preview-stage"><div className="preview-media-frame" ref={previewFrameRef}>
+      <div className="preview-stage"><div className="preview-media-frame" ref={previewFrameRef}>{hfPreviewHtml && <iframe title="Preview HyperFrames (mesma composição do export)" srcDoc={hfPreviewHtml} style={{ position: "absolute", inset: 0, width: "100%", height: "100%", border: 0, zIndex: 60, background: "#000" }}/>}
         {!previewAsset ? <div className="preview-placeholder"><Play size={27}/><span>Seu vídeo aparecerá aqui</span><small>Adicione uma mídia à timeline para visualizar</small></div> :
           !previewUrl ? <div className="preview-placeholder"><span>Não foi possível carregar esta mídia.</span><small>{loadError || "Verifique se o arquivo continua na pasta do projeto."}</small></div> :
           previewAsset.kind === "video" ? <video key={previewAsset.id} ref={videoRef} src={previewUrl} preload="auto" playsInline muted={!!previewClip?.muted} style={{ opacity: previewOpacity, transition: "opacity 40ms linear", filter: previewClipFilter, clipPath: previewClipEffectsCss.clipPath, maskImage: previewClipEffectsCss.maskImage, WebkitMaskImage: previewClipEffectsCss.WebkitMaskImage, maskComposite: previewClipEffectsCss.maskComposite, WebkitMaskComposite: previewClipEffectsCss.WebkitMaskComposite }} onLoadedMetadata={event => { setLoadError(""); const measuredMs = Math.round(event.currentTarget.duration * 1000); if (Number.isFinite(measuredMs) && measuredMs > 0) { setMediaDurations(current => current[previewAsset.id] === measuredMs ? current : { ...current, [previewAsset.id]: measuredMs }); setClips(current => current.map(item => { if (item.assetId !== previewAsset.id) return item; const expand = item.sourceDurationMs == null && item.sourceEndMs === 30000; return { ...item, sourceDurationMs: measuredMs, sourceEndMs: expand ? measuredMs : Math.min(item.sourceEndMs, measuredMs) }; })); } const clip = activeVisualClip?.assetId === previewAsset.id ? activeVisualClip : visualClips.find(item => item.assetId === previewAsset.id && playheadMs >= item.timelineStartMs && playheadMs < clipEnd(item)); if (clip) { const rawTarget = Math.max(0, (clip.sourceStartMs + playheadMs - clip.timelineStartMs) / 1000); const target = measuredMs > 0 ? Math.min(rawTarget, Math.max(0, measuredMs / 1000 - 0.05)) : rawTarget; event.currentTarget.currentTime = Math.min(target + 0.04, Math.max(0.01, (measuredMs || 1000) / 1000 - 0.05)); } }} onCanPlay={event => { const clip = activeVisualClip?.assetId === previewAsset.id ? activeVisualClip : null; if (clip && !playing && !event.currentTarget.seeking) { const rawTarget = Math.max(0, (clip.sourceStartMs + playheadMs - clip.timelineStartMs) / 1000); const target = Number.isFinite(event.currentTarget.duration) && event.currentTarget.duration > 0 ? Math.min(rawTarget, Math.max(0, event.currentTarget.duration - 0.05)) : rawTarget; if (Math.abs(event.currentTarget.currentTime - target) > 0.15 || event.currentTarget.currentTime === 0) event.currentTarget.currentTime = Math.max(0.01, target); } }} onError={() => setLoadError("A prévia não conseguiu carregar este arquivo (caminho/codec). O arquivo continua no projeto; exportar funciona.")}/> :
@@ -2344,7 +2399,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
         <button className="transport-button" title="Voltar ao início" onClick={() => { stopPlayback(); seekTo(0); }}><SkipBack size={15}/></button>
         <button className="transport-play" onClick={togglePlayback} disabled={!clips.length}>{playing ? <Pause size={17}/> : <Play size={17} fill="currentColor"/>}{playing ? "Pausar" : "Reproduzir"}</button>
         <button className="transport-button" title="Avançar 5 segundos" onClick={() => seekTo(playheadMs + 5000)}><SkipForward size={15}/></button>
-        <span className="transport-time">{timeLabel(playheadMs)} / {timeLabel(totalDuration)}</span><button type="button" className="secondary-action" aria-pressed={safeAreaGuide} title="Guia de área segura do TikTok (só preview, não exporta)" onClick={() => { const next = !safeAreaGuide; setSafeAreaGuide(next); try { localStorage.setItem("nova-tiktok-safe-area", next ? "on" : "off"); } catch { /* sem persistência */ } }}>Área segura {safeAreaGuide ? "on" : "off"}</button>{(() => { const outside = previewMotion.filter(item => !item.isCaption && isOutsideTikTokSafeArea(item.x, item.y)).length; return outside ? <span className="safe-area-warning" title="Texto com centro fora da área útil do TikTok (pode ficar sob a interface)">{outside} texto(s) fora da área útil</span> : null; })()}<button className="secondary-action" onClick={exportIHubSuperJson} disabled={!captions.length} title="Exportar legendas, tempos e grupos semânticos para o iHubEnglish"><FileJson size={14}/> Super JSON</button><button className="primary export-inline" onClick={() => void exportVideo()} disabled={exporting || (!clips.length && !motion.length)} title={!visualClips.length ? "Sem vídeo/imagem: exporta com fundo escuro, narração e textos" : undefined}>{exporting ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {exporting ? "Exportando..." : "Exportar MP4"}</button>
+        <span className="transport-time">{timeLabel(playheadMs)} / {timeLabel(totalDuration)}</span><button type="button" className="secondary-action" aria-pressed={safeAreaGuide} title="Guia de área segura do TikTok (só preview, não exporta)" onClick={() => { const next = !safeAreaGuide; setSafeAreaGuide(next); try { localStorage.setItem("nova-tiktok-safe-area", next ? "on" : "off"); } catch { /* sem persistência */ } }}>Área segura {safeAreaGuide ? "on" : "off"}</button>{(() => { const outside = previewMotion.filter(item => !item.isCaption && isOutsideTikTokSafeArea(item.x, item.y)).length; return outside ? <span className="safe-area-warning" title="Texto com centro fora da área útil do TikTok (pode ficar sob a interface)">{outside} texto(s) fora da área útil</span> : null; })()}<button className="secondary-action" onClick={() => void toggleHyperframesPreview()} title="Mesma composição HTML/GSAP do export HyperFrames">{hfPreviewHtml ? "Fechar preview HF" : "Preview HyperFrames"}</button><button className="secondary-action" onClick={exportIHubSuperJson} disabled={!captions.length} title="Exportar legendas, tempos e grupos semânticos para o iHubEnglish"><FileJson size={14}/> Super JSON</button><button className="primary export-inline" onClick={() => void exportVideo()} disabled={exporting || (!clips.length && !motion.length)} title={!visualClips.length ? "Sem vídeo/imagem: exporta com fundo escuro, narração e textos" : undefined}>{exporting ? <LoaderCircle className="spin" size={15}/> : <Download size={15}/>} {exporting ? "Exportando..." : "Exportar MP4"}</button>
       </div>
       {exporting && <div className="export-progress" role="status" aria-label={`Exportando vídeo: ${Math.floor(exportProgress)}%`}><div className="export-progress-track"><div className="export-progress-fill" style={{ width: `${exportProgress}%` }}/></div><span>{Math.floor(exportProgress)}%</span></div>}{exportMessage && <div className="export-status export-error" role="alert">{exportMessage}</div>}
     </section>
