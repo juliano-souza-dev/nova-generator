@@ -2328,7 +2328,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
             <label>Estado (a IA lê)<code>{aiEditPaths.statePath}</code></label>
           </div>}
           <div className="sound-library-message" role="status">{aiEditStatus}</div>
-          <small>Operações: add_text, update, remove, clear_texts, import_scene_spec, move_clip, trim_clip, set_clip, remove_clip, add_media, add_element, update_element, remove_element, clear_elements, set_keyframes, clear_keyframes, set_effects, add_effect, clear_effects, set_parent, define_precomp, add_precomp_instance, remove_precomp_instance, set_expressions, clear_expressions, set_color_grade e clear_color_grade. Formato completo em docs/ai-edit.md. Legendas acompanham o clipe movido/aparado, como no arrastar manual.</small>
+          <small>Operações: add_text, update, remove, clear_texts, import_scene_spec, move_clip, trim_clip, set_clip, remove_clip, add_media, add_element, update_element, remove_element, clear_elements, set_keyframes, clear_keyframes, set_effects, add_effect, clear_effects, set_parent, define_precomp, add_precomp_instance, remove_precomp_instance, set_expressions, clear_expressions, set_color_grade, clear_color_grade e assemble_novelinha (novelinha: trechos curtos de até 20s, um falante por trecho, legendas na safe area). Formato completo em docs/ai-edit.md. Legendas acompanham o clipe movido/aparado, como no arrastar manual.</small>
         </div>}
       </>}
       {activeTool === "effects" && <>

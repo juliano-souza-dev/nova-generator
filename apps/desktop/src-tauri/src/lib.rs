@@ -40,6 +40,13 @@ struct Project {
 
 fn default_project_type() -> String { "original".into() }
 
+/// Projetos de vídeo (timeline TTK): "ttk_media" (TikTok) e "novelinha"
+/// (clipes curtos gerados fora, montagem/legendas/animações no Nova).
+/// Ambos nascem com ttk_project_id e nunca são projeto de mídia única.
+fn is_video_project_type(project_type: &str) -> bool {
+    matches!(project_type, "ttk_media" | "novelinha")
+}
+
 fn projects_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let mut dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -96,7 +103,7 @@ fn new_id() -> String {
 fn migrate_project_media(app: &tauri::AppHandle, projects: &mut [Project]) -> bool {
     let mut changed = false;
     for project in projects.iter_mut() {
-        if project.project_type == "ttk_media" || project.media_asset_id.is_some() { continue; }
+        if is_video_project_type(&project.project_type) || project.media_asset_id.is_some() { continue; }
         let file = match app.path().app_data_dir() {
             Ok(dir) => dir.join("projects").join(&project.id).join("media.json"),
             Err(_) => continue,
@@ -141,8 +148,8 @@ fn create_project(app: tauri::AppHandle, name: String, project_type: String) -> 
     let name = name.trim();
     if name.is_empty() { return Err("Informe um nome para o projeto.".into()); }
     if name.chars().count() > 80 { return Err("O nome deve ter no máximo 80 caracteres.".into()); }
-    if !["ttk_media", "original"].contains(&project_type.as_str()) { return Err("Tipo de projeto inválido.".into()); }
-    let ttk_project_id = if project_type == "ttk_media" {
+    if !["ttk_media", "novelinha", "original"].contains(&project_type.as_str()) { return Err("Tipo de projeto inválido.".into()); }
+    let ttk_project_id = if is_video_project_type(&project_type) {
         Some(app.state::<state::AppState>().projects.create(name)?.id)
     } else { None };
     let timestamp = now();
@@ -162,7 +169,7 @@ fn duplicate_project(app: tauri::AppHandle, id: String) -> Result<Project, Strin
     let original = projects.iter().find(|p| p.id == id).cloned().ok_or("Projeto não encontrado.")?;
     let timestamp = now();
     let copy_name = format!("{} (cópia)", original.name);
-    let ttk_project_id = if original.project_type == "ttk_media" {
+    let ttk_project_id = if is_video_project_type(&original.project_type) {
         Some(app.state::<state::AppState>().projects.create(&copy_name)?.id)
     } else { None };
     let copy = Project {
@@ -215,8 +222,8 @@ fn delete_project(app: tauri::AppHandle, id: String) -> Result<(), String> {
     write_projects(&app, &projects)?;
 
     // Projeto fora da lista: agora apaga os arquivos do disco (antes ficavam
-    // órfãos para sempre). Projeto TTK sai também do SQLite + pasta TTK
-    // (mídias e timeline.json).
+    // órfãos para sempre). Projeto de vídeo (ttk_media/novelinha, via
+    // ttk_project_id) sai também do SQLite + pasta TTK (mídias e timeline.json).
     let mut failures = Vec::new();
     if let Err(error) = remove_common_project_directory(&app, &target.id) {
         failures.push(error);

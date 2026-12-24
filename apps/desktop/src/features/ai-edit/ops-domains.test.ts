@@ -543,3 +543,32 @@ assert.equal(hf.applied, 4); assert.equal(hf.errors.length, 4);
 assert.deepEqual(hf.actions.map(a => a.type),
   ["hyperframes_status", "hyperframes_download", "hyperframes_render", "hyperframes_cancel_render"]);
 console.log("hyperframes ops: testes passaram");
+
+// Novelinha: create_project aceito; é projeto de vídeo (abre com
+// open_project, sem open_editor/iHub/cues/create_tiktok_project) e não
+// é fonte de build_tiktok_moment_project (só ttk_media dos moments)
+const novState = { projects: [
+  { id: "nov-1", name: "Novelinha — Ep. 1", status: "in_progress",
+    project_type: "novelinha", ttk_project_id: "editor-nov" },
+] };
+const nov = applyProjectOps(novState, env("projects", [
+  { op: "create_project", name: "Novelinha — Ep. 2", projectType: "novelinha" },
+  { op: "create_project", name: "X", projectType: "banana" },
+  { op: "open_project", id: "nov-1" },
+  { op: "open_editor", id: "nov-1" },
+  { op: "send_to_ihub", projectId: "nov-1" },
+  { op: "update_ihub_cues", projectId: "nov-1", lessonId: 9 },
+  { op: "create_tiktok_project", projectId: "nov-1" },
+  { ...momentOp, projectId: "nov-1" },
+]));
+assert.equal(nov.applied, 2); assert.equal(nov.errors.length, 6);
+assert.deepEqual(nov.actions[0], { type: "create_project",
+  name: "Novelinha — Ep. 2", projectType: "novelinha", open: true });
+assert.deepEqual(nov.actions[1], { type: "open_project", id: "nov-1" });
+assert.ok(nov.errors[0].includes("ttk_media | novelinha | original"));
+assert.ok(nov.errors[1].includes("novelinha abre com open_project"));
+assert.ok(nov.errors[2].includes("novelinha") && nov.errors[2].includes("send_to_ihub"));
+assert.ok(nov.errors[3].includes("novelinha") && nov.errors[3].includes("update_ihub_cues"));
+assert.ok(nov.errors[4].includes("novelinha") && nov.errors[4].includes("create_tiktok_project"));
+assert.ok(nov.errors[5].includes("ttk_media"));
+console.log("novelinha ops: testes passaram");

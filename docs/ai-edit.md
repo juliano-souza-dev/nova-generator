@@ -37,8 +37,11 @@ editor ttk) recarregam o que a ação tocou. Status do painel mostra
 Escopo: **camadas de texto, clipes de mídia, elementos animados,
 keyframes com easing, efeitos empilháveis, shape layers vetoriais com
 trim paths, fundo animado, null objects + parenting, pré-composições,
-expressões e color grading** da timeline. Legendas nunca
-são criadas/removidas diretamente por este modo; as legendas de um clipe
+expressões, color grading e montagem de novelinha
+(`assemble_novelinha`)** da timeline. Legendas nunca
+são criadas/removidas diretamente por este modo — a única exceção é o
+`assemble_novelinha`, que cria as legendas das falas já ligadas ao clipe;
+as legendas de um clipe
 movido/aparado acompanham o clipe, como no arrastar manual, e remover um
 clipe remove as legendas dele. IDs são estáveis: se a IA manda `id`, ele é
 respeitado; `add_text`/`add_element` com id existente viram update e
@@ -155,6 +158,132 @@ visuais; 0 para áudio), `sourceStartMs`, `sourceEndMs`/`durationMs`
 
 Exemplo pronto (alinhamento das cenas do Projeto Take à narração):
 [`docs/examples/ai-edit-take-clips.json`](examples/ai-edit-take-clips.json).
+
+### `assemble_novelinha` — novelinhas de trechos curtos
+
+Monta uma mini-novela vertical a partir de trechos **curtos gerados fora
+do Nova** e juntados aqui, com legendas/textos nascendo no Nova. Motivo:
+em clipe longo o gerador troca fisionomia/tamanho/cor do cabelo do
+personagem e põe a fala na boca de outro. As regras que seguram a
+consistência:
+
+- **Máximo 20 s por trecho** (erro acima disso); **prefira 5–10 s**
+  (warning acima de 10 s).
+- **Um único falante por trecho** (`speakerId` + `dialogue` exato). Quem
+  mais estiver em cena fica de boca fechada — isso vai travado no prompt
+  de geração de cada cena (`buildNovelinhaScenePrompt`, em
+  `apps/desktop/src/features/novelinhas/model.ts`), que o agente usa para
+  gerar o trecho fora do Nova.
+- **Character bible completa** por personagem: `appearance` (rosto,
+  cabelo, tamanho), `wardrobe` (roupa fixa), `voice`, `color` e imagem de
+  referência (`referenceAssetName`/`referencePath`). Faltando item, a
+  montagem avisa (warning), porque é a bible + referência que seguram a
+  identidade entre trechos.
+- **Fora do Nova gera-se só o vídeo** (9:16, sem texto/legenda/logo na
+  imagem). Legendas, hook e end card são criados na montagem: legenda
+  estática (`preset: "none"`) na safe area do TikTok (x 43,5, largura
+  75%, y 78), com `*Nome:* fala` e a cor do personagem como destaque,
+  ligada ao clipe por `sourceClipId`.
+
+```json
+{
+  "version": "1.0",
+  "ops": [
+    {
+      "op": "assemble_novelinha",
+      "replace": true,
+      "plan": {
+        "id": "ep1",
+        "title": "A Laranja Ciumenta",
+        "episode": 1,
+        "hookText": "Ela viu TUDO",
+        "endCardText": "Continua…",
+        "characters": [
+          {
+            "id": "laranja",
+            "name": "Laranja",
+            "appearance": "laranja redonda e baixinha, olhos grandes castanhos, cabelo castanho curto com franja",
+            "wardrobe": "vestido verde de bolinhas brancas",
+            "voice": "voz feminina jovem, aguda e dramática",
+            "color": "#ff8a1e",
+            "referencePath": "C:\\refs\\laranja.png"
+          },
+          {
+            "id": "limao",
+            "name": "Limão",
+            "appearance": "limão oval e alto, olhos verdes, cabelo preto espetado",
+            "wardrobe": "camiseta azul-marinho",
+            "voice": "voz masculina grave e calma",
+            "color": "#b8f34a",
+            "referenceAssetName": "limao-ref.png"
+          }
+        ],
+        "scenes": [
+          {
+            "id": "abertura",
+            "path": "C:\\novelinha\\cena-01.mp4",
+            "durationMs": 6000,
+            "speakerId": "laranja",
+            "characterIds": ["laranja", "limao"],
+            "dialogue": "Limão, você estava com a Melancia de novo?!",
+            "setting": "cozinha ensolarada",
+            "camera": "plano médio fixo",
+            "emotion": "ciúme"
+          },
+          {
+            "id": "defesa",
+            "assetName": "cena-02.mp4",
+            "sourceStartMs": 1000,
+            "sourceEndMs": 8000,
+            "speakerId": "limao",
+            "characterIds": ["laranja", "limao"],
+            "dialogue": "Eu só fui comprar açúcar, amor."
+          },
+          {
+            "id": "gancho",
+            "assetName": "cena-03.mp4",
+            "durationMs": 5000,
+            "speakerId": "laranja",
+            "dialogue": "Então explica esse batom na sua casca!"
+          }
+        ]
+      }
+    }
+  ]
+}
+```
+
+Campos do plano: `id` (slug do episódio; vira o namespace dos ids
+`novelinha-<id>-clip-<cena>` etc.), `title`, `episode` (opcional),
+`characters` (a bible), `scenes`, `hookText`/`endCardText` opcionais
+(textos sobre o 1º/último trecho; `hookDurationMs`/`endCardDurationMs`
+ajustam a duração, padrão 2,5 s), `startMs` opcional. O plano pode vir em
+`plan` ou nos campos da própria op. Por cena: `id`, asset por `path`
+(pré-importado como no `add_media`), `assetName` ou `assetId`; duração
+por `sourceStartMs`+`sourceEndMs` (trim da fonte) ou `durationMs` (sem
+nenhum, usa a duração do asset); `speakerId`, `characterIds` (ausente =
+só o falante), `dialogue`, e opcionais `emotion`/`action`/`camera`/
+`setting` (entram no prompt de geração). Cena sem `speakerId` é cena
+muda/de reação (sem legenda).
+
+Validação: erro (nada aplica, nem parcialmente) para trecho > 20 s,
+falante ausente/desconhecido ou fora de `characterIds`, personagem
+desconhecido, `dialogue` vazio com falante (ou diálogo sem falante),
+asset ausente/não importado, trim além da duração do asset. Warning
+(aplica e avisa no painel, prefixo `aviso`) para trecho > 10 s, bible
+incompleta, diálogo rápido demais para a duração (≈2,5 palavras/s) e
+mais de 3 personagens em cena. Asset nunca é inventado: sem o trecho na
+biblioteca, a op falha com o nome do que faltou.
+
+`replace` (padrão **`true`**): substitui toda a montagem novelinha
+anterior (clipes/textos/legendas com id prefixado `novelinha-` — prefixo
+reservado) **preservando o trabalho manual não-novelinha**, e começa
+após o fim dos clipes visuais manuais que ficarem (0 num projeto vazio).
+Reenviar o mesmo arquivo é idempotente: ids estáveis, nada duplica.
+`replace: false`: mantém as outras novelinhas e só atualiza os ids deste
+plano — um `plan.id` novo é um episódio novo, anexado após o fim visual;
+reenviar o mesmo plano também não duplica. `startMs` explícito (na op ou
+no plano) manda no início nos dois modos.
 
 ### `add_element` / `update_element`
 

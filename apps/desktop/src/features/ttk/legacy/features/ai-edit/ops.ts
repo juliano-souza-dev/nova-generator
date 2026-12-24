@@ -54,6 +54,11 @@ import type {
   PrecompInstance,
   PrecompLayer,
 } from "../motion-graphics/precomp";
+import {
+  buildNovelinhaAssembly,
+  NOVELINHA_ID_PREFIX,
+  parseNovelinhaPlan,
+} from "../../../../novelinhas/model";
 
 /**
  * Modo "Editar como IA": operações de texto que a IA escreve em
@@ -82,14 +87,24 @@ import type {
  * ver features/motion-graphics/expressions.ts; também aceita instância) e
  * color grading de clipe visual/imagem sobreposta
  * (set_color_grade/clear_color_grade — presets, ajustes e LUT .cube, ver
- * features/motion-graphics/color-grade.ts).
+ * features/motion-graphics/color-grade.ts) e montagem de novelinha
+ * (assemble_novelinha — trechos curtos de até 20s gerados fora, um
+ * falante por trecho, bible de personagens, legendas na safe area; ver
+ * features/novelinhas/model.ts).
  * Legendas
  * (isCaption) nunca são criadas/alteradas/
  * removidas diretamente por aqui — o editor realinha as legendas de um clipe
- * movido/aparado usando `clipChanges`, como faz no arrastar manual.
+ * movido/aparado usando `clipChanges`, como faz no arrastar manual. A
+ * única exceção é assemble_novelinha, que cria as legendas das falas já
+ * ligadas ao clipe (sourceClipId) e nos tempos finais: por isso ela NÃO
+ * emite clipChanges dos clipes novelinha (o editor deslocaria/apararia
+ * as legendas recém-criadas) e só põe em removedClipIds os clipes
+ * novelinha removidos que NÃO foram recriados com o mesmo id (senão o
+ * editor apagaria as legendas novas pelo sourceClipId).
  * `add_media` com `path` depende de importação assíncrona no backend: o
  * editor pré-importa os caminhos (extractAiEditImportPaths) e passa os
  * assets resultantes no contexto, então aqui tudo continua síncrono/puro.
+ * O mesmo vale para os `path` das cenas de assemble_novelinha.
  */
 
 export type AiEditClipContext = {
@@ -285,8 +300,12 @@ function findAssetByName(assets: MediaAsset[], name: string): MediaAsset | undef
 }
 
 /**
- * Caminhos de `add_media` com `path` que ainda não estão na biblioteca —
- * o editor importa esses arquivos antes de aplicar as ops.
+ * Caminhos de `add_media` com `path` (e das cenas de
+ * `assemble_novelinha`, em `plan.scenes[].path` ou `scenes[].path`) que
+ * ainda não estão na biblioteca — o editor importa esses arquivos antes
+ * de aplicar as ops. A imagem de referência da bible
+ * (referencePath/referenceAssetName) NÃO entra: ela serve para gerar o
+ * trecho fora do Nova, não para a timeline.
  */
 export function extractAiEditImportPaths(content: string, assets: MediaAsset[]): string[] {
   let parsed: unknown;
@@ -297,10 +316,21 @@ export function extractAiEditImportPaths(content: string, assets: MediaAsset[]):
   }
   if (!isRecord(parsed) || !Array.isArray(parsed.ops)) return [];
   const paths: string[] = [];
-  for (const rawOp of parsed.ops) {
-    if (!isRecord(rawOp) || rawOp.op !== "add_media") continue;
-    const path = asString(rawOp.path);
+  const collect = (path: string | undefined) => {
     if (path && !findAssetByName(assets, path) && !paths.includes(path)) paths.push(path);
+  };
+  for (const rawOp of parsed.ops) {
+    if (!isRecord(rawOp)) continue;
+    if (rawOp.op === "add_media") {
+      collect(asString(rawOp.path));
+    } else if (rawOp.op === "assemble_novelinha") {
+      const plan = isRecord(rawOp.plan) ? rawOp.plan : rawOp;
+      if (Array.isArray(plan.scenes)) {
+        for (const scene of plan.scenes) {
+          if (isRecord(scene)) collect(asString(scene.path));
+        }
+      }
+    }
   }
   return paths;
 }
@@ -1423,6 +1453,98 @@ export function applyAiEditOps(
         nextPrecompInstances = nextPrecompInstances.filter(item => item.id !== id);
         removedPrecompInstanceIds.push(id);
         if (lastTouchedPrecompInstanceId === id) lastTouchedPrecompInstanceId = null;
+        applied += 1;
+        break;
+      }
+      case "assemble_novelinha": {
+        // Plano inline em "plan" ou nos campos da própria op
+        // (title/characters/scenes/hookText/endCardText...).
+        const { plan, errors: parseErrors } = parseNovelinhaPlan(
+          isRecord(rawOp.plan) ? rawOp.plan : rawOp,
+        );
+        if (!plan) {
+          for (const message of parseErrors) {
+            errors.push(`${label} (assemble_novelinha): ${message}`);
+          }
+          break;
+        }
+        // replace (padrão true): substitui TODA a montagem novelinha
+        // anterior (ids prefixados novelinha-) preservando o trabalho
+        // manual não-novelinha — reenvio idempotente, sem duplicar.
+        // replace:false: mantém as outras novelinhas e só atualiza os
+        // ids deste plano (outro plan.id = episódio novo, anexado após
+        // o fim visual). startMs explícito (op ou plano) manda no início.
+        const replace = rawOp.replace !== false;
+        const explicitStartMs = asNumber(rawOp.startMs) ?? plan.startMs;
+        // Montagem tentativa em 0 só para conhecer ids/duração e decidir
+        // o início real sem duplicar a lógica do motor.
+        const probe = buildNovelinhaAssembly(plan, assets, { startMs: 0 });
+        if (probe.errors.length) {
+          // Erro de validação/asset: nada aplica, nem parcialmente.
+          for (const message of probe.errors) {
+            errors.push(`${label} (assemble_novelinha): ${message}`);
+          }
+          break;
+        }
+        const newClipIds = new Set(probe.clips.map(clip => clip.id));
+        const visualEnd = (clips: TimelineClip[]) => clips
+          .filter(clip => assetOf(clip)?.kind !== "audio")
+          .reduce((max, clip) => Math.max(max, clipEnd(clip)), 0);
+        let startMs: number;
+        if (explicitStartMs !== undefined) {
+          startMs = Math.max(0, Math.round(explicitStartMs));
+        } else if (replace) {
+          // Após o trabalho manual que fica (clipes não-novelinha).
+          startMs = visualEnd(nextClips.filter(
+            clip => !clip.id.startsWith(NOVELINHA_ID_PREFIX)));
+        } else {
+          const existingSame = nextClips.filter(clip => newClipIds.has(clip.id));
+          startMs = existingSame.length
+            ? Math.min(...existingSame.map(clip => clip.timelineStartMs))
+            : visualEnd(nextClips);
+        }
+        const assembly = startMs === 0
+          ? probe
+          : buildNovelinhaAssembly(plan, assets, { startMs });
+        for (const warning of assembly.warnings) {
+          errors.push(`aviso ${label} (assemble_novelinha): ${warning}`);
+        }
+        const newMotionIds = new Set(assembly.motion.map(item => item.id));
+        // Clipe novelinha removido e NÃO recriado: entra em
+        // removedClipIds p/ o editor limpar legenda órfã/seleção. Id
+        // recriado fica fora — senão o editor apagaria pelo
+        // sourceClipId as legendas novas que já estão em result.next.
+        const removedNovelinhaClipIds = nextClips
+          .filter(clip => clip.id.startsWith(NOVELINHA_ID_PREFIX)
+            && (replace || newClipIds.has(clip.id))
+            && !newClipIds.has(clip.id))
+          .map(clip => clip.id);
+        for (const id of removedNovelinhaClipIds) {
+          if (!removedClipIds.includes(id)) removedClipIds.push(id);
+        }
+        const removedClipIdSet = new Set(removedNovelinhaClipIds);
+        nextClips = [
+          ...nextClips.filter(clip => replace
+            ? !clip.id.startsWith(NOVELINHA_ID_PREFIX)
+            : !newClipIds.has(clip.id)),
+          ...assembly.clips,
+        ];
+        next = [
+          ...next.filter(item => {
+            if (newMotionIds.has(item.id)) return false;
+            if (item.sourceClipId && removedClipIdSet.has(item.sourceClipId)) return false;
+            if (replace && item.id.startsWith(NOVELINHA_ID_PREFIX)) return false;
+            // Legenda antiga de clipe recriado (replace:false): a nova
+            // já vem na montagem; a velha não pode ficar órfã/duplicada.
+            if (!replace && item.sourceClipId && newClipIds.has(item.sourceClipId)) return false;
+            return true;
+          }),
+          ...assembly.motion,
+        ];
+        // Sem clipChanges de propósito: as legendas já nascem nos tempos
+        // finais; o realinhamento do editor as deslocaria de novo.
+        lastTouchedClipId = assembly.clips[0]?.id ?? null;
+        lastTouchedId = assembly.motion[0]?.id ?? null;
         applied += 1;
         break;
       }

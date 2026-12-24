@@ -373,6 +373,11 @@ export function applyCueOps(initial: CueAiState, content: string): AiOpResult<Cu
 /* ---------------- Projetos / Mídia / Configurações (ações) ---------------- */
 export type ProjectAiState = { projects: { id: string; name: string; status: string; project_type: string;
   media_asset_id?: string | null; ttk_project_id?: string | null }[] };
+/** Projeto de vídeo (timeline): ttk_media (TikTok) e novelinha (clipes
+ * curtos gerados fora). Abre com open_project; não vira lição iHub, não
+ * tem cues de lição e não é origem de create_tiktok_project. */
+const isVideoProject = (p: { project_type: string }) =>
+  p.project_type === "ttk_media" || p.project_type === "novelinha";
 export function applyProjectOps(initial: ProjectAiState, content: string): AiOpResult<ProjectAiState> {
   return boxRun(initial, content, "projects", (box, op, actions) => {
     const s = box.state;
@@ -381,7 +386,7 @@ export function applyProjectOps(initial: ProjectAiState, content: string): AiOpR
       case "create_project": {
         const name = str(op.name)?.trim(); if (!name) return "name é obrigatório.";
         const type = str(op.projectType) ?? "ttk_media";
-        if (!["ttk_media", "original"].includes(type)) return "projectType: ttk_media | original.";
+        if (!["ttk_media", "novelinha", "original"].includes(type)) return "projectType: ttk_media | novelinha | original.";
         actions.push({ type: "create_project", name, projectType: type, open: op.open !== false }); return null;
       }
       case "rename_project": {
@@ -414,7 +419,7 @@ export function applyProjectOps(initial: ProjectAiState, content: string): AiOpR
         const p = s.projects.find(x => (wantedId && x.id === wantedId)
           || (wantedName && x.name.toLowerCase() === wantedName.toLowerCase()));
         if (!p) return "projeto não encontrado: informe projectId (ou name).";
-        if (p.project_type === "ttk_media") return "projeto ttk_media abre com open_project (editor de vídeo).";
+        if (isVideoProject(p)) return `projeto ${p.project_type} abre com open_project (editor de vídeo).`;
         actions.push({ type: "open_editor_project", id: p.id, assetId: str(op.assetId) ?? null });
         return null;
       }
@@ -506,8 +511,8 @@ export function applyProjectOps(initial: ProjectAiState, content: string): AiOpR
           || (wantedName && x.name.toLowerCase() === wantedName.toLowerCase()));
         if (!p)
           return "projeto não encontrado: informe projectId (ou name) de um projeto existente — veja a lista no estado publicado.";
-        if (p.project_type === "ttk_media")
-          return "projeto de vídeo (ttk_media) não vira lição: send_to_ihub vale para projeto de mídia e legendas.";
+        if (isVideoProject(p))
+          return `projeto de vídeo (${p.project_type}) não vira lição: send_to_ihub vale para projeto de mídia e legendas.`;
         actions.push({ type: "send_to_ihub_project", projectId: p.id, projectName: p.name,
           assetId: str(op.assetId) ?? null, defaultAssetId: p.media_asset_id ?? null,
           didactics: parsed.didactics });
@@ -524,8 +529,8 @@ export function applyProjectOps(initial: ProjectAiState, content: string): AiOpR
           || (wantedName && x.name.toLowerCase() === wantedName.toLowerCase()));
         if (!p)
           return "projeto não encontrado: informe projectId (ou name) do projeto com as cues corrigidas — veja a lista no estado publicado.";
-        if (p.project_type === "ttk_media")
-          return "projeto de vídeo (ttk_media) não tem cues de lição: update_ihub_cues vale para projeto de mídia e legendas.";
+        if (isVideoProject(p))
+          return `projeto de vídeo (${p.project_type}) não tem cues de lição: update_ihub_cues vale para projeto de mídia e legendas.`;
         actions.push({ type: "update_ihub_cues_project", projectId: p.id, projectName: p.name,
           assetId: str(op.assetId) ?? null, defaultAssetId: p.media_asset_id ?? null,
           lessonId: parsed.lessonId, didactics: parsed.didactics });
@@ -544,8 +549,8 @@ export function applyProjectOps(initial: ProjectAiState, content: string): AiOpR
           || (wantedName && x.name.toLowerCase() === wantedName.toLowerCase()));
         if (!p)
           return "projeto não encontrado: informe projectId (ou name) de um projeto existente — veja a lista no estado publicado.";
-        if (p.project_type === "ttk_media")
-          return "projeto de vídeo (ttk_media) já é o destino: create_tiktok_project vale para o projeto de mídia e legendas da lesson.";
+        if (isVideoProject(p))
+          return `projeto de vídeo (${p.project_type}) já é vídeo: create_tiktok_project vale para o projeto de mídia e legendas da lesson.`;
         const padMs = num(op.padMs);
         if (padMs !== undefined && (padMs < 0 || padMs > 2000))
           return "padMs (folga de cada corte) precisa estar entre 0 e 2000.";
@@ -571,6 +576,8 @@ export function applyProjectOps(initial: ProjectAiState, content: string): AiOpR
           const wantedName = str(op.projectName) ?? str(op.name);
           const p = s.projects.find(x => (wantedId && x.id === wantedId)
             || (wantedName && x.name.toLowerCase() === wantedName.toLowerCase()));
+          // Fonte é só o projeto TikTok dos moments: novelinha (vídeo,
+          // mas sem moments de lesson) não serve aqui.
           if (!p || p.project_type !== "ttk_media" || !p.ttk_project_id)
             return "informe ttkEditorProjectId (estado tiktok) ou projectId/name do projeto TikTok dos moments (ttk_media).";
           sourceEditorId = p.ttk_project_id;
