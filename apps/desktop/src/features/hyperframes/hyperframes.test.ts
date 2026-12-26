@@ -5,7 +5,7 @@
  * (invoke/TaskCenter são importados mas não executados neste teste.)
  */
 import assert from "node:assert/strict";
-import { ihubMomentComposition } from "./hyperframes";
+import { ihubMomentComposition, pruneStoredRenders } from "./hyperframes";
 import { isQueuedStalled, QUEUED_STALL_MS, withTimeout } from "./with-timeout";
 
 const html = ihubMomentComposition({
@@ -46,5 +46,21 @@ await assert.rejects(
 assert.equal(isQueuedStalled("queued", QUEUED_STALL_MS + 1), true);
 assert.equal(isQueuedStalled("queued", QUEUED_STALL_MS - 1), false);
 assert.equal(isQueuedStalled("running", QUEUED_STALL_MS + 60_000), false);
+
+// Poda da fila (v0.4.20): terminal perde payload, ativo mantém, teto
+// respeitado — quota do localStorage não pode mais engolir o render.
+const fila = [
+  { id: "a", status: "done", html: "<html>a</html>", assets: [1] },
+  { id: "b", status: "failed", html: "<html>b</html>", assets: [2] },
+  { id: "c", status: "queued", html: "<html>c</html>", assets: [3] },
+  { id: "d", status: "running", html: "<html>d</html>", assets: [4] },
+];
+const podada = pruneStoredRenders(fila, 3);
+assert.deepEqual(podada.map(r => r.id), ["b", "c", "d"]);
+assert.equal(podada[0].html, undefined);
+assert.equal(podada[0].assets, undefined);
+assert.equal(podada[1].html, "<html>c</html>");
+assert.equal(podada[2].html, "<html>d</html>");
+assert.deepEqual(pruneStoredRenders(fila, 2).map(r => r.id), ["c", "d"]);
 
 console.log("hyperframes template: testes passaram");

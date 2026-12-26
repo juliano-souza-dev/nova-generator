@@ -59,19 +59,52 @@ const MAX_KEPT = 30;
 
 let counter = 0;
 let running = false;
+let resumedInterrupted = false;
 
 function loadStored(): StoredRender[] {
   try {
     const raw = localStorage.getItem(KEY);
-    const list = raw ? (JSON.parse(raw) as StoredRender[]) : [];
-    return list.map(r =>
-      r.status === "running" ? { ...r, status: "queued" as const, startedAt: null } : r);
+    return raw ? (JSON.parse(raw) as StoredRender[]) : [];
   } catch { return []; }
 }
 
-function save(list: StoredRender[]) {
-  try { localStorage.setItem(KEY, JSON.stringify(list.slice(-MAX_KEPT))); } catch { /* ignore */ }
+const TERMINAL = new Set(["done", "failed", "cancelled"]);
+
+/**
+ * Poda da fila persistida (v0.4.20): render terminal não precisa mais
+ * do HTML/assets, e manter o payload de 30 renders estourava a quota
+ * do localStorage. O save falhava em silêncio, o render novo nunca era
+ * registrado, a fila não tinha o que rodar e o export ficava mudo em
+ * 0% depois de "Composição pronta" (Bora, 26/12, mesmo na v0.4.19).
+ */
+export function pruneStoredRenders<T extends { status: string; html?: string; assets?: unknown }>(
+  list: T[],
+  maxKept = MAX_KEPT,
+): T[] {
+  const stripped = list.map(r =>
+    TERMINAL.has(r.status) ? { ...r, html: undefined, assets: undefined } : r);
+  const active = stripped.filter(r => !TERMINAL.has(r.status));
+  const terminal = stripped.filter(r => TERMINAL.has(r.status));
+  const keepTerminal = Math.max(0, maxKept - active.length);
+  const keptTerminal = keepTerminal > 0 ? terminal.slice(-keepTerminal) : [];
+  const kept = new Set([...active, ...keptTerminal]);
+  return stripped.filter(r => kept.has(r));
+}
+
+function save(list: StoredRender[]): boolean {
+  const pruned = pruneStoredRenders(list);
+  try {
+    localStorage.setItem(KEY, JSON.stringify(pruned));
+  } catch {
+    // Quota cheia: tenta só com ativos + poucos terminais, sem payload.
+    try {
+      localStorage.setItem(KEY, JSON.stringify(pruneStoredRenders(list, 5)));
+    } catch {
+      return false;
+    }
+  }
   try { window.dispatchEvent(new CustomEvent(EVENT)); } catch { /* ignore */ }
+  return true;
 }
 
 export function loadHyperframesRenders(): HyperframesRender[] {
@@ -141,7 +174,14 @@ export function enqueueHyperframesRender(input: {
     assets: input.assets ?? undefined,
     destination: input.destination ?? undefined,
   };
-  save([...loadStored(), render]);
+  const persisted = save([...loadStored(), render])
+    && loadStored().some(r => r.id === render.id);
+  if (!persisted) {
+    throw new Error(
+      "não consegui registrar o render na fila do HyperFrames " +
+      "(armazenamento local cheio). Feche e reabra o Nova e tente de novo.",
+    );
+  }
   void runRenderQueue();
   const { html: _h, outputName: _o, fps: _f, assets: _a, destination: _d, ...publicRender } = render;
   return publicRender;
@@ -197,6 +237,14 @@ async function runRender(render: StoredRender): Promise<void> {
 export async function runRenderQueue(): Promise<void> {
   if (running) return;
   running = true;
+  if (!resumedInterrupted) {
+    resumedInterrupted = true;
+    const list = loadStored();
+    if (list.some(r => r.status === "running")) {
+      save(list.map(r =>
+        r.status === "running" ? { ...r, status: "queued" as const, startedAt: null } : r));
+    }
+  }
   try {
     for (;;) {
       const next = loadStored().find(r => r.status === "queued");
@@ -373,12 +421,26 @@ export async function renderHyperframesAndWait(input: Parameters<typeof enqueueH
   // em "Exportando..." para sempre, sem erro.
   const deadline = Date.now() + 95 * 60 * 1000;
   const queuedSince = Date.now();
+  let missingSince: number | null = null;
   for (;;) {
     if (Date.now() > deadline) {
       cancelHyperframesRender(render.id);
       throw new Error("render HyperFrames excedeu 95 min e foi cancelado — tente de novo ou um trecho menor");
     }
     const current = loadHyperframesRenders().find(r => r.id === render.id);
+    if (!current) {
+      // Render sumiu da fila persistida: sem este teto o export
+      // esperava os 95 min mudo em 0% (Bora, 26/12).
+      missingSince ??= Date.now();
+      if (Date.now() - missingSince > 15_000) {
+        throw new Error(
+          "o render não ficou registrado na fila do HyperFrames " +
+          "(armazenamento local cheio). Feche e reabra o Nova e tente de novo.",
+        );
+      }
+    } else {
+      missingSince = null;
+    }
     if (current && isQueuedStalled(current.status, Date.now() - queuedSince)) {
       cancelHyperframesRender(render.id);
       throw new Error(
