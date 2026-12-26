@@ -55,6 +55,10 @@ import type {
   PrecompLayer,
 } from "../motion-graphics/precomp";
 import {
+  createEditorPanelElements, EDITOR_PANEL_STYLES, withoutEditorPanelElements,
+} from "../motion-graphics/editor-panel";
+import type { EditorPanelStyleId } from "../motion-graphics/editor-panel";
+import {
   buildNovelinhaAssembly,
   NOVELINHA_ID_PREFIX,
   parseNovelinhaPlan,
@@ -816,6 +820,34 @@ export function applyAiEditOps(
         const clip = normalizeClip({ ...base, ...readClipPatch(rawOp, base) }, asset);
         nextClips = [...nextClips, clip];
         lastTouchedClipId = clip.id;
+        applied += 1;
+        break;
+      }
+      case "apply_editor_style": {
+        // Painel de estilos via Modo IA: mesmo pacote do botão Criar.
+        // Reaplicar substitui só elementos marcados do painel.
+        const styleId = asString(rawOp.style) ?? asString(rawOp.styleId);
+        if (!styleId || !EDITOR_PANEL_STYLES.some(s => s.id === styleId)) {
+          errors.push(`${label} (apply_editor_style): "style" inválido (use ${EDITOR_PANEL_STYLES.map(s => s.id).join("|")}).`);
+          break;
+        }
+        const identityRaw = isRecord(rawOp.identity) ? rawOp.identity : rawOp;
+        const totalMs = typeof rawOp.totalMs === "number" && rawOp.totalMs > 0
+          ? rawOp.totalMs
+          : Math.max(4000,
+              ...nextClips.map(clip => clipEnd(clip)),
+              ...next.map(item => item.endMs),
+              ...nextElements.map(item => item.endMs));
+        const items = createEditorPanelElements(
+          styleId as EditorPanelStyleId, totalMs, identityRaw as never,
+        );
+        removedElementIds.push(
+          ...nextElements.filter(item => item.editorPanelStyleId).map(item => item.id),
+        );
+        const backgrounds = items.filter(item => item.kind === "background");
+        const rest = items.filter(item => item.kind !== "background");
+        nextElements = [...backgrounds, ...withoutEditorPanelElements(nextElements), ...rest];
+        lastTouchedElementId = rest[0]?.id ?? items[0]?.id ?? null;
         applied += 1;
         break;
       }

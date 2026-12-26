@@ -33,6 +33,9 @@ import { createIhubLearningSequence, createIhubPreset, IHUB_PRESET_LABELS } from
 import type { IhubPresetId } from "./features/motion-graphics/framelab-presets";
 import { createFramelabStyle, FRAMELAB_STYLES } from "./features/motion-graphics/framelab-styles";
 import type { FramelabStyleId } from "./features/motion-graphics/framelab-styles";
+import EditorStylePanel from "./features/motion-graphics/EditorStylePanel";
+import { createEditorPanelElements, editorPanelCaptionStyle, withoutEditorPanelElements } from "./features/motion-graphics/editor-panel";
+import type { EditorPanelIdentity, EditorPanelStyleId } from "./features/motion-graphics/editor-panel";
 import ElementPreview from "./features/motion-graphics/ElementPreview";
 import ElementProperties from "./features/motion-graphics/ElementProperties";
 import KeyframeProperties from "./features/motion-graphics/KeyframeProperties";
@@ -1287,6 +1290,22 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
   function addFramelabStyle(id: FramelabStyleId) {
     insertIhubPresetElements(createFramelabStyle(id, totalDuration));
   }
+  // Painel de estilos: pacote marcado substitui só o pacote anterior;
+  // identidade também recolore/liga o karaokê das legendas existentes.
+  function applyEditorPanelStyle(styleId: EditorPanelStyleId, identity: EditorPanelIdentity) {
+    const items = createEditorPanelElements(styleId, totalDuration, identity);
+    const backgrounds = items.filter(item => item.kind === "background");
+    const rest = items.filter(item => item.kind !== "background");
+    setMotionElements(current => [...backgrounds, ...withoutEditorPanelElements(current), ...rest]);
+    updateGlobalCaptionStyle(editorPanelCaptionStyle(identity));
+    const focus = rest.find(item => item.kind !== "progress-bar") ?? items[0];
+    if (focus) setSelectedElementId(focus.id);
+    setSelectedId(null);
+    setSelectedMotionId(null);
+    setSelectedOverlayId(null);
+    setPreviewTick(value => value + 1);
+    stopPlayback();
+  }
   function updateElement(id: string, patch: Partial<MotionElement>) {
     setMotionElements(current => current.map(item => {
       if (item.id !== id) return item;
@@ -2296,6 +2315,15 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
         </div>
       </>}
       {activeTool === "templates" && <>
+        <EditorStylePanel
+          projectId={projectId}
+          captionCount={captions.length}
+          exporting={exporting}
+          previewOpen={!!hfPreviewHtml}
+          onApply={applyEditorPanelStyle}
+          onPreview={() => void toggleHyperframesPreview()}
+          onExport={() => void exportVideo()}
+        />
         <div className="editor-panel-head"><div><b>Presets de cena</b><small>Layouts prontos com tipografia e posicionamento definidos.</small></div><span className="preview-live">{SCENE_TEMPLATES.length} MODELOS</span></div>
         <div className="scene-template-list">{SCENE_TEMPLATES.map(template => <article className="scene-template-card" key={template.id}>
           <div className="scene-template-preview" aria-hidden="true">{template.preview}</div>

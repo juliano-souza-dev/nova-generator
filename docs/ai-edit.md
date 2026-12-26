@@ -285,6 +285,24 @@ plano — um `plan.id` novo é um episódio novo, anexado após o fim visual;
 reenviar o mesmo plano também não duplica. `startMs` explícito (na op ou
 no plano) manda no início nos dois modos.
 
+### `apply_editor_style` (painel de estilos)
+
+Mesmo pacote do painel **Modelos → Painel de estilos** (estilo →
+identidade → criar): monta fundo/títulos/@/CTA/progresso marcados
+(`editorPanelStyleId`) na duração do vídeo. Reaplicar substitui só o
+pacote anterior do painel; trabalho manual fica. A legenda karaokê é
+ligada pelo botão do painel (identidade recolore as legendas); via op,
+o pacote visual é o mesmo.
+
+```json
+{ "op": "apply_editor_style", "style": "reels-premium", "identity": { "handle": "@ihub_english", "cta": "Salva e segue pra mais", "primary": "#ffffff", "accent": "#ff8a1e", "background": "#0b1425", "speed": "normal", "karaoke": true } }
+```
+
+`style`: `reels-premium|motion-2d|tela-dividida|legenda-elementos|referencia`
+(`referencia` aceita `identity.reference` com a descrição do visual).
+`speed`: `calma|normal|rapida`. `totalMs` opcional sobrescreve a duração
+detectada da timeline.
+
 ### `add_element` / `update_element`
 
 Elementos animados são a coleção própria do editor (título animado, faixa

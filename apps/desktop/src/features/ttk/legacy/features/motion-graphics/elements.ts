@@ -41,6 +41,8 @@ export type MotionElementProgressPosition = "top" | "bottom";
 export type MotionElement = {
   id: string;
   kind: MotionElementKind;
+  /** Pacote gerado pelo painel de estilos (editor-panel.ts); reaplicar substitui só estes. */
+  editorPanelStyleId?: string;
   visible?: boolean;
   /** Title/lower-third text; `*palavra*` = highlighted keyword. */
   text: string;
@@ -452,6 +454,8 @@ export function normalizeStoredMotionElements(parsed: unknown): MotionElement[] 
     elements.push({
       id: record.id,
       kind,
+      editorPanelStyleId: typeof record.editorPanelStyleId === "string" && record.editorPanelStyleId
+        ? record.editorPanelStyleId.slice(0, 60) : undefined,
       visible: record.visible !== false,
       text: typeof record.text === "string" ? record.text.slice(0, 500) : defaults.text,
       startMs,
