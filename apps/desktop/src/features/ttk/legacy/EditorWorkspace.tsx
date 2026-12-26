@@ -1111,9 +1111,17 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
     setExportProgress(0);
     setExportMessage("");
     let unlistenProgress: (() => void) | undefined;
+    let unlistenHf: (() => void) | undefined;
     try {
       unlistenProgress = await listen<{ percent: number }>("export-progress", event => {
         setExportProgress(Math.max(0, Math.min(100, event.payload.percent)));
+      });
+      // HyperFrames não emitia export-progress: a barra ficava em 0% o
+      // render inteiro e parecia travado. Mostra a linha atual do CLI.
+      unlistenHf = await listen<{ phase: string; message: string }>("hyperframes-progress", event => {
+        if (event.payload.phase === "render" && event.payload.message) {
+          setExportMessage("Renderizando no HyperFrames: " + event.payload.message);
+        }
       });
       await desktopApi.checkFfmpeg();
       const destination = await save({
@@ -1180,6 +1188,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
       setExportMessage("Não foi possível exportar: " + String(error));
     } finally {
       unlistenProgress?.();
+      unlistenHf?.();
       setExporting(false);
     }
   }

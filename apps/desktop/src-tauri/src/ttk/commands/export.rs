@@ -1642,38 +1642,78 @@ pub async fn export_timeline(
                 ));
             }
         };
-        // stderr é drenado em paralelo para evitar bloqueio do processo caso o FFmpeg
-        // produza muitas mensagens de diagnóstico durante a renderização.
-        let stderr_pipe = child.stderr.take();
-        let stderr_reader = thread::spawn(move || {
-            let mut details = String::new();
-            if let Some(mut pipe) = stderr_pipe {
-                let _ = pipe.read_to_string(&mut details);
-            }
-            details
-        });
-        if let Some(stdout) = child.stdout.take() {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().flatten() {
-                if let Some(value) = line.strip_prefix("out_time_us=") {
-                    if let Ok(elapsed_us) = value.parse::<u64>() {
-                        let total_us = total_ms.saturating_mul(1000).max(1);
-                        let percent = ((elapsed_us as f64 / total_us as f64) * 100.0).clamp(0.0, 99.0);
-                        let _ = app.emit("export-progress", ExportProgress { percent });
+        // stderr drenado em buffer compartilhado (sem join() infinito:
+        // neto com pipe herdado travava o export mesmo após o FFmpeg sair).
+        let stderr_buffer = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        if let Some(mut pipe) = child.stderr.take() {
+            let sink = std::sync::Arc::clone(&stderr_buffer);
+            thread::spawn(move || {
+                let mut chunk = [0u8; 8192];
+                loop {
+                    match pipe.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if let Ok(mut guard) = sink.lock() {
+                                guard.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                            }
+                        }
                     }
                 }
-            }
+            });
         }
-        // O FFmpeg lê o grafo de filtros depois de iniciar. Só podemos remover
-        // o arquivo temporário quando o processo terminar, nunca logo após spawn().
-        let status_result = child.wait();
-        let _ = std::fs::remove_file(&filter_script_path);
-        for path in &icon_temp_files { let _ = std::fs::remove_file(path); }
-        for path in &text_temp_files { let _ = std::fs::remove_file(path); }
-        for path in &lut_temp_files { let _ = std::fs::remove_file(path); }
-        let status = status_result
-            .map_err(|error| format!("Não foi possível aguardar o FFmpeg: {error}"))?;
-        let stderr = stderr_reader.join().unwrap_or_else(|_| "Não foi possível ler o diagnóstico do FFmpeg.".into());
+        // Watchdog (26/12): FFmpeg pendurado = "Exportando..." para sempre.
+        // Progresso vem por -progress pipe:1; 10 min sem nenhuma linha
+        // mata a árvore e devolve erro claro em vez de esperar eternamente.
+        let (line_tx, line_rx) = std::sync::mpsc::channel::<String>();
+        if let Some(stdout) = child.stdout.take() {
+            thread::spawn(move || {
+                for line in BufReader::new(stdout).lines().flatten() {
+                    if line_tx.send(line).is_err() { break; }
+                }
+            });
+        }
+        let cleanup_temps = |filter_script_path: &std::path::Path,
+                             icon_temp_files: &[PathBuf],
+                             text_temp_files: &[PathBuf],
+                             lut_temp_files: &[PathBuf]| {
+            let _ = std::fs::remove_file(filter_script_path);
+            for path in icon_temp_files { let _ = std::fs::remove_file(path); }
+            for path in text_temp_files { let _ = std::fs::remove_file(path); }
+            for path in lut_temp_files { let _ = std::fs::remove_file(path); }
+        };
+        let mut last_activity = std::time::Instant::now();
+        let status = loop {
+            match line_rx.recv_timeout(std::time::Duration::from_millis(500)) {
+                Ok(line) => {
+                    last_activity = std::time::Instant::now();
+                    if let Some(value) = line.strip_prefix("out_time_us=") {
+                        if let Ok(elapsed_us) = value.parse::<u64>() {
+                            let total_us = total_ms.saturating_mul(1000).max(1);
+                            let percent = ((elapsed_us as f64 / total_us as f64) * 100.0).clamp(0.0, 99.0);
+                            let _ = app.emit("export-progress", ExportProgress { percent });
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {}
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {}
+                Err(error) => {
+                    cleanup_temps(&filter_script_path, &icon_temp_files, &text_temp_files, &lut_temp_files);
+                    return Err(format!("Não foi possível aguardar o FFmpeg: {error}"));
+                }
+            }
+            if last_activity.elapsed() > std::time::Duration::from_secs(10 * 60) {
+                crate::process::kill_child_tree(&mut child);
+                cleanup_temps(&filter_script_path, &icon_temp_files, &text_temp_files, &lut_temp_files);
+                return Err("A exportação travou: o FFmpeg ficou 10 min sem progresso e foi interrompido. Tente exportar de novo; se repetir, tente um trecho menor.".into());
+            }
+        };
+        cleanup_temps(&filter_script_path, &icon_temp_files, &text_temp_files, &lut_temp_files);
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let stderr = stderr_buffer.lock().map(|g| g.clone()).unwrap_or_default();
         if !status.success() {
             let stderr = stderr.as_str();
             // Preserve o contexto do erro. A última linha isolada ("Filter not

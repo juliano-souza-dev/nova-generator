@@ -351,7 +351,14 @@ window.__timelines['main']=tl;
 /** Export do editor: enfileira e espera o fim (progresso na Central). */
 export async function renderHyperframesAndWait(input: Parameters<typeof enqueueHyperframesRender>[0]): Promise<HyperframesRender> {
   const render = enqueueHyperframesRender(input);
+  // Teto de espera (26/12): sem isto, um render pendurado deixava o
+  // Exportar MP4 em "Exportando..." para sempre, sem erro.
+  const deadline = Date.now() + 95 * 60 * 1000;
   for (;;) {
+    if (Date.now() > deadline) {
+      cancelHyperframesRender(render.id);
+      throw new Error("render HyperFrames excedeu 95 min e foi cancelado — tente de novo ou um trecho menor");
+    }
     const current = loadHyperframesRenders().find(r => r.id === render.id);
     if (current && (current.status === "done" || current.status === "failed" || current.status === "cancelled")) {
       if (current.status !== "done") throw new Error(current.error || "render HyperFrames cancelado");

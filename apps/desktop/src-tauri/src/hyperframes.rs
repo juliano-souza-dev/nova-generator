@@ -15,7 +15,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
 
 pub const CLI_VERSION: &str = "0.10.63";
@@ -221,12 +221,43 @@ fn extract_zip(zip_path: &Path, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Roda um comando filho com cancelamento e linhas de log -> progresso.
+/// Extrai um percentual ("42%", "42.5 %") de uma linha de log do CLI.
+pub fn parse_percent(line: &str) -> Option<f64> {
+    let bytes = line.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b != b'%' { continue; }
+        let mut j = i;
+        while j > 0 && bytes[j - 1] == b' ' { j -= 1; }
+        let end = j;
+        while j > 0 && (bytes[j - 1].is_ascii_digit() || bytes[j - 1] == b'.' || bytes[j - 1] == b',') { j -= 1; }
+        if j < end {
+            if let Ok(v) = line[j..end].replace(',', ".").parse::<f64>() {
+                if (0.0..=100.0).contains(&v) { return Some(v); }
+            }
+        }
+    }
+    None
+}
+
+/// Roda um comando filho com cancelamento, watchdog e linhas de log.
+///
+/// Correção 26/12 (export "fica exportando e nunca termina"):
+/// - sem teto, um Chrome headless/FFmpeg pendurado segurava o export
+///   para sempre (UI em "Exportando..." sem erro nem saída);
+/// - `reader.join()` após a saída do filho travava se um neto
+///   (Chrome/FFmpeg) herdasse o pipe e continuasse vivo;
+/// - cancelar matava só o Node: Chrome/FFmpeg órfãos seguiam segurando
+///   arquivos e o próximo render também pendurava.
+/// Agora: silêncio > `stall` ou total > `total` mata a ÁRVORE e devolve
+/// erro claro; leitores gravam em buffers compartilhados e nunca são
+/// aguardados indefinidamente.
 fn run_child(
     app: &tauri::AppHandle,
     phase: &str,
     mut command: Command,
     cancel: &AtomicBool,
+    stall: std::time::Duration,
+    total: std::time::Duration,
 ) -> Result<String, String> {
     command
         .stdin(Stdio::null())
@@ -236,45 +267,83 @@ fn run_child(
     let mut child = command
         .spawn()
         .map_err(|e| format!("não consegui executar o processo: {e}"))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    // Lê stdout em thread; stderr drena pra não travar o filho.
-    let app_clone = app.clone();
-    let phase_owned = phase.to_string();
-    let reader = std::thread::spawn(move || {
-        let mut lines = Vec::new();
-        if let Some(out) = stdout {
+    let started = std::time::Instant::now();
+    let last_activity = Arc::new(Mutex::new(std::time::Instant::now()));
+    let lines_buf = Arc::new(Mutex::new(Vec::<String>::new()));
+    let err_buf = Arc::new(Mutex::new(String::new()));
+    if let Some(out) = child.stdout.take() {
+        let app_clone = app.clone();
+        let phase_owned = phase.to_string();
+        let activity = Arc::clone(&last_activity);
+        let sink = Arc::clone(&lines_buf);
+        std::thread::spawn(move || {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 let trimmed = line.trim().to_string();
-                if !trimmed.is_empty() {
-                    set_progress(&app_clone, &phase_owned, 0, 0, &trimmed);
-                    lines.push(trimmed);
+                if trimmed.is_empty() { continue; }
+                if let Ok(mut guard) = activity.lock() { *guard = std::time::Instant::now(); }
+                set_progress(&app_clone, &phase_owned, 0, 0, &trimmed);
+                // Barra do Exportar MP4: sem isto ela ficava em 0% o
+                // render inteiro (só o motor TTK emitia export-progress).
+                if phase_owned == "render" {
+                    if let Some(percent) = parse_percent(&trimmed) {
+                        let _ = app_clone.emit("export-progress", serde_json::json!({ "percent": percent }));
+                    }
+                }
+                if let Ok(mut guard) = sink.lock() { guard.push(trimmed); }
+            }
+        });
+    }
+    if let Some(err) = child.stderr.take() {
+        let activity = Arc::clone(&last_activity);
+        let sink = Arc::clone(&err_buf);
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(err);
+            let mut chunk = [0u8; 8192];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if let Ok(mut guard) = activity.lock() { *guard = std::time::Instant::now(); }
+                        if let Ok(mut guard) = sink.lock() {
+                            guard.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                        }
+                    }
                 }
             }
-        }
-        lines
-    });
-    let err_reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        if let Some(err) = stderr {
-            let _ = BufReader::new(err).read_to_string(&mut text);
-        }
-        text
-    });
+        });
+    }
     let exit = loop {
         if cancel.load(Ordering::SeqCst) {
-            let _ = child.kill();
-            let _ = child.wait();
+            crate::process::kill_child_tree(&mut child);
             return Err("cancelled".into());
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(300)),
+            Ok(None) => {}
             Err(e) => return Err(e.to_string()),
         }
+        let silent = last_activity.lock().map(|g| g.elapsed()).unwrap_or_default();
+        if silent > stall {
+            crate::process::kill_child_tree(&mut child);
+            return Err(format!(
+                "o processo travou: {} min sem nenhuma saída e foi interrompido. Tente exportar de novo; se repetir, feche o Nova, reabra e tente um trecho menor.",
+                stall.as_secs() / 60
+            ));
+        }
+        if started.elapsed() > total {
+            crate::process::kill_child_tree(&mut child);
+            return Err(format!(
+                "o processo excedeu o tempo limite de {} min e foi interrompido.",
+                total.as_secs() / 60
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
     };
-    let lines = reader.join().unwrap_or_default();
-    let err_text = err_reader.join().unwrap_or_default();
+    // Graça curta p/ drenar o pipe; nunca join() (neto com pipe herdado
+    // travaria o retorno mesmo com o filho já morto).
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let lines = lines_buf.lock().map(|g| g.clone()).unwrap_or_default();
+    let err_text = err_buf.lock().map(|g| g.clone()).unwrap_or_default();
     if !exit.success() {
         let tail: String = err_text
             .lines()
@@ -346,7 +415,7 @@ fn download_all(app: &tauri::AppHandle) -> Result<(), String> {
             .arg("--no-audit")
             .arg("--no-fund")
             .current_dir(&dir);
-        run_child(app, "cli", command, &CANCEL_DOWNLOAD)?;
+        run_child(app, "cli", command, &CANCEL_DOWNLOAD, std::time::Duration::from_secs(10*60), std::time::Duration::from_secs(60*60))?;
         if !cli_entry(app)?.is_file() {
             return Err("CLI do HyperFrames não encontrado após o npm install.".into());
         }
@@ -365,10 +434,10 @@ fn download_all(app: &tauri::AppHandle) -> Result<(), String> {
         set_progress(app, "browser", 0, 0, "Baixando o Chrome headless do render (~286 MB)…");
         let mut telemetry = node_command(app)?;
         telemetry.arg(cli_entry(app)?).args(["telemetry", "disable"]);
-        let _ = run_child(app, "browser", telemetry, &CANCEL_DOWNLOAD);
+        let _ = run_child(app, "browser", telemetry, &CANCEL_DOWNLOAD, std::time::Duration::from_secs(2*60), std::time::Duration::from_secs(5*60));
         let mut command = node_command(app)?;
         command.arg(cli_entry(app)?).args(["browser", "ensure"]);
-        run_child(app, "browser", command, &CANCEL_DOWNLOAD)?;
+        run_child(app, "browser", command, &CANCEL_DOWNLOAD, std::time::Duration::from_secs(10*60), std::time::Duration::from_secs(60*60))?;
         std::fs::write(
             browser_marker(app)?,
             format!("{{\"cli\":\"{CLI_VERSION}\",\"ready\":true}}"),
@@ -544,7 +613,7 @@ fn render_inner(app: &tauri::AppHandle, request: &RenderRequest) -> Result<Rende
         let path = std::env::var("PATH").unwrap_or_default();
         command.env("PATH", format!("{};{}", bin.display(), path));
     }
-    run_child(app, "render", command, &CANCEL_RENDER)?;
+    run_child(app, "render", command, &CANCEL_RENDER, std::time::Duration::from_secs(10*60), std::time::Duration::from_secs(90*60))?;
     if !output.is_file() {
         return Err("render terminou sem gerar o MP4 — veja o log na Central de processamento.".into());
     }
@@ -581,6 +650,14 @@ mod tests {
         assert_eq!(safe_asset_name("../../etc/passwd"), "passwd");
         assert_eq!(safe_asset_name("..\\..\\evil.exe"), "evil.exe");
         assert_eq!(safe_asset_name(""), "asset.bin");
+    }
+
+    #[test]
+    fn percent_is_parsed_from_cli_lines() {
+        assert_eq!(parse_percent("Rendering 42%"), Some(42.0));
+        assert_eq!(parse_percent("frame 100/200 (50.5 %)"), Some(50.5));
+        assert_eq!(parse_percent("sem percentual"), None);
+        assert_eq!(parse_percent("200%"), None);
     }
 
     #[test]
