@@ -54,7 +54,7 @@ import { normalizeBackground } from "./features/motion-graphics/backgrounds";
 import { hasAnyKeyframes, summarizeKeyframes } from "./features/motion-graphics/keyframes";
 import { buildExportTimelinePayload } from "./features/export/payload";
 import { buildTimelineComposition } from "../../hyperframes/timeline-composition";
-import { fetchHyperframesStatus, renderHyperframesAndWait } from "../../hyperframes/hyperframes";
+import { fetchHyperframesStatus, renderHyperframesAndWait, withTimeout } from "../../hyperframes/hyperframes";
 import { createPrecompFromLayers, createPrecompInstance, expandPrecompInstances, normalizeStoredPrecompInstances, normalizeStoredPrecomps, summarizePrecomp, summarizePrecompInstance } from "./features/motion-graphics/precomp";
 import type { PrecompDefinition, PrecompInstance } from "./features/motion-graphics/precomp";
 import { applyAiEditOps, extractAiEditImportPaths } from "./features/ai-edit/ops";
@@ -1070,18 +1070,27 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
   // HyperFrames real (23/12): a mesma composição HTML/GSAP alimenta o
   // preview (iframe) e o render — preview = export. Sem runtime
   // baixado, cai no export TTK/FFmpeg (fallback documentado).
-  async function hyperframesComposition(fitToViewport: boolean) {
+  async function hyperframesComposition(
+    fitToViewport: boolean,
+    onProgress?: (message: string) => void,
+  ) {
     const usedIds = [...new Set([...clips.map(c => c.assetId), ...imageOverlays.map(o => o.assetId)])];
     const assetSrc: Record<string, string> = {};
     const renderAssets: Array<{ sourcePath: string; name: string }> = [];
+    let resolved = 0;
     for (const assetId of usedIds) {
       const asset = assets.find(a => a.id === assetId);
       if (!asset) continue;
+      // Fase visível (26/12): antes a UI dizia "Renderizando" e ficava
+      // em 0% mudo se a resolução de mídia pendurasse aqui.
+      onProgress?.(`Preparando composição: resolvendo mídia ${resolved + 1} de ${usedIds.length} (${asset.originalName || asset.name})…`);
       const path = await desktopApi.getAssetPath(projectId, assetId);
+      resolved += 1;
       const name = `${assetId}-${asset.originalName || asset.name}`.replace(/[^a-zA-Z0-9._-]/g, "-");
       assetSrc[assetId] = fitToViewport ? convertFileSrc(path) : `assets/${name}`;
       renderAssets.push({ sourcePath: path, name });
     }
+    onProgress?.("Preparando composição: montando o HTML da timeline…");
     const expanded = expandPrecompInstances(precomps, precompInstances);
     const html = buildTimelineComposition({
       clips, assets, assetSrc,
@@ -1123,7 +1132,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
           setExportMessage("Renderizando no HyperFrames: " + event.payload.message);
         }
       });
-      await desktopApi.checkFfmpeg();
+      await withTimeout(desktopApi.checkFfmpeg(), 30_000, "A verificação do FFmpeg");
       const destination = await save({
         title: "Exportar vídeo",
         defaultPath: "video.mp4",
@@ -1135,8 +1144,14 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
       }
       const hfStatus = await fetchHyperframesStatus();
       if (hfStatus?.installed) {
-        setExportMessage("Renderizando no HyperFrames (preview = export)… progresso na Central de processamento.");
-        const { html, renderAssets } = await hyperframesComposition(false);
+        // Watchdog da fase de composição (26/12): teto total além do
+        // teto por mídia; erro nomeia a fase e libera o botão Exportar.
+        const { html, renderAssets } = await withTimeout(
+          hyperframesComposition(false, setExportMessage),
+          90_000,
+          "A preparação da composição HyperFrames",
+        );
+        setExportMessage("Composição pronta — renderizando no HyperFrames (preview = export)… progresso na Central de processamento.");
         await renderHyperframesAndWait({
           title: "Export TikTok", html, quality: "delivery", fps: 30,
           assets: renderAssets, destination,

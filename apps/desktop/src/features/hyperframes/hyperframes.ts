@@ -11,6 +11,9 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { publishTaskEvent } from "../tasks/TaskCenter";
+import { isQueuedStalled, withTimeout } from "./with-timeout";
+
+export { withTimeout } from "./with-timeout";
 
 export type HyperframesProgress = {
   phase: string;
@@ -82,7 +85,15 @@ export function subscribeHyperframesRenders(cb: (renders: HyperframesRender[]) =
 }
 
 export async function fetchHyperframesStatus(): Promise<HyperframesStatus | null> {
-  try { return await invoke<HyperframesStatus>("hyperframes_status"); } catch { return null; }
+  // Sem teto, um invoke pendurado aqui segurava o export em 0% antes
+  // mesmo da composição (26/12). Timeout -> null -> fallback TTK/FFmpeg.
+  try {
+    return await withTimeout(
+      invoke<HyperframesStatus>("hyperframes_status"),
+      15_000,
+      "A consulta de status do HyperFrames",
+    );
+  } catch { return null; }
 }
 
 function publish(render: StoredRender, type: "started" | "progress" | "completed" | "failed", message: string) {
@@ -153,16 +164,22 @@ async function runRender(render: StoredRender): Promise<void> {
     throw new Error("HyperFrames ainda não baixado (~350 MB) — baixe em Configurações → HyperFrames ou via op hyperframes_download com confirmDownload:true. Fallback: export TTK atual.");
   updateRender(render.id, { progressMessage: "renderizando frame a frame…" });
   publish(render, "progress", "Renderizando frame a frame (Chrome headless + FFmpeg)…");
-  const result = await invoke<{ output_path: string; composition_dir: string }>("hyperframes_render", {
-    request: {
-      html: render.html ?? "",
-      output_name: render.outputName ?? null,
-      quality: render.quality,
-      fps: render.fps ?? null,
-      assets: (render.assets ?? []).map(a => ({ source_path: a.sourcePath, name: a.name })),
-      destination: render.destination ?? null,
-    },
-  });
+  const result = await withTimeout(
+    invoke<{ output_path: string; composition_dir: string }>("hyperframes_render", {
+      request: {
+        html: render.html ?? "",
+        output_name: render.outputName ?? null,
+        quality: render.quality,
+        fps: render.fps ?? null,
+        assets: (render.assets ?? []).map(a => ({ source_path: a.sourcePath, name: a.name })),
+        destination: render.destination ?? null,
+      },
+    }),
+    // O watchdog do Rust mata processo silencioso em 10 min; este teto
+    // é só a rede final pra fila nunca ficar presa num invoke morto.
+    95 * 60 * 1000,
+    "O render HyperFrames",
+  );
   const current = loadStored().find(r => r.id === render.id);
   if (current?.status === "cancelled") return;
   updateRender(render.id, {
@@ -351,15 +368,25 @@ window.__timelines['main']=tl;
 /** Export do editor: enfileira e espera o fim (progresso na Central). */
 export async function renderHyperframesAndWait(input: Parameters<typeof enqueueHyperframesRender>[0]): Promise<HyperframesRender> {
   const render = enqueueHyperframesRender(input);
-  // Teto de espera (26/12): sem isto, um render pendurado deixava o
-  // Exportar MP4 em "Exportando..." para sempre, sem erro.
+  // Tetos de espera (26/12): sem isto, um render pendurado — ou preso
+  // na fila atrás de um render anterior morto — deixava o Exportar MP4
+  // em "Exportando..." para sempre, sem erro.
   const deadline = Date.now() + 95 * 60 * 1000;
+  const queuedSince = Date.now();
   for (;;) {
     if (Date.now() > deadline) {
       cancelHyperframesRender(render.id);
       throw new Error("render HyperFrames excedeu 95 min e foi cancelado — tente de novo ou um trecho menor");
     }
     const current = loadHyperframesRenders().find(r => r.id === render.id);
+    if (current && isQueuedStalled(current.status, Date.now() - queuedSince)) {
+      cancelHyperframesRender(render.id);
+      throw new Error(
+        "o render ficou na fila por mais de 90s sem começar — outro render anterior " +
+        "provavelmente está pendurado na frente. Cancele os renders antigos em " +
+        "Configurações → HyperFrames, feche e reabra o Nova e tente de novo.",
+      );
+    }
     if (current && (current.status === "done" || current.status === "failed" || current.status === "cancelled")) {
       if (current.status !== "done") throw new Error(current.error || "render HyperFrames cancelado");
       return current;

@@ -6,6 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { ihubMomentComposition } from "./hyperframes";
+import { isQueuedStalled, QUEUED_STALL_MS, withTimeout } from "./with-timeout";
 
 const html = ihubMomentComposition({
   expression: "put your past behind you",
@@ -28,5 +29,22 @@ assert.ok((html.match(/class="kw"/g) ?? []).length >= 8, "karaoke palavra a pala
 // Escape: expressão com HTML não quebra a composição.
 const evil = ihubMomentComposition({ expression: "<script>alert(1)</script>", meaningPt: "x" });
 assert.ok(!evil.includes("<script>alert(1)</script>"));
+
+// Timeout nomeado (v0.4.19): resolve rápido passa, pendurado vira erro
+// que nomeia a etapa em vez de export mudo em 0%.
+assert.equal(await withTimeout(Promise.resolve(42), 1000, "Etapa X"), 42);
+await assert.rejects(
+  withTimeout(new Promise(() => undefined), 20, "A resolução do caminho da mídia fundo.png"),
+  /A resolução do caminho da mídia fundo\.png não respondeu/,
+);
+await assert.rejects(
+  withTimeout(Promise.reject(new Error("falha original")), 1000, "Etapa Y"),
+  /falha original/,
+);
+
+// Fila travada: só "queued" além do teto conta como stall.
+assert.equal(isQueuedStalled("queued", QUEUED_STALL_MS + 1), true);
+assert.equal(isQueuedStalled("queued", QUEUED_STALL_MS - 1), false);
+assert.equal(isQueuedStalled("running", QUEUED_STALL_MS + 60_000), false);
 
 console.log("hyperframes template: testes passaram");

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { runTrackedTask } from "./task-center";
+import { withTimeout } from "../../../hyperframes/with-timeout";
 import type {
   DownloadProgress,
   MediaAsset,
@@ -107,8 +108,15 @@ export const desktopApi = {
   listProjectAssets: (projectId: string) =>
     invoke<MediaAsset[]>("list_project_assets", { projectId }),
 
+  // Teto nomeado (26/12): este invoke é o suspeito do export mudo em
+  // 0% (Bora/Situations). Se pendurar, o erro diz qual mídia travou em
+  // vez de segurar preview/export para sempre.
   getAssetPath: (projectId: string, assetId: string) =>
-    invoke<string>("get_project_asset_path", { projectId, assetId }),
+    withTimeout(
+      invoke<string>("get_project_asset_path", { projectId, assetId }),
+      20_000,
+      `A resolução do caminho da mídia ${assetId}`,
+    ),
 
   importMediaFiles: (projectId: string, paths: string[]) =>
     invoke<MediaAsset[]>("import_media_files", { projectId, paths }),
