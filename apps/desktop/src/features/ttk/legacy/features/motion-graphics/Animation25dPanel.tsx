@@ -7,6 +7,11 @@ import {
 import type { Anim25dConfig, Anim25dPresetId } from "./animation-2-5d";
 import type { MotionElement } from "./elements";
 import type { MotionGraphic } from "./model";
+import Depth25dPreview from "./Depth25dPreview";
+import { DEFAULT_DEPTH_25D, DEPTH_PATHS, normalizeDepth25dTag } from "./depth-2-5d";
+import type { Depth25dTag, DepthMapKind, DepthPath } from "./depth-2-5d";
+import type { ImageOverlay } from "../image-overlays/model";
+import type { MediaAsset } from "../../shared/types";
 
 type Props = {
   projectId: string;
@@ -16,6 +21,10 @@ type Props = {
   exporting: boolean;
   previewOpen: boolean;
   onApply: (config: Anim25dConfig, depthOverrides: Record<string, number>) => string;
+  overlays: ImageOverlay[];
+  assets: MediaAsset[];
+  mediaUrls: Record<string, string>;
+  onApplyDepth: (overlayId: string, tag: Depth25dTag | null) => string;
   onSyncOnsets: () => string;
   onRedoScene: (config: Anim25dConfig) => string;
   onPreview: () => void;
@@ -31,13 +40,38 @@ type Props = {
  */
 export default function Animation25dPanel({
   projectId, elements, motion, playheadMs, exporting, previewOpen,
-  onApply, onSyncOnsets, onRedoScene, onPreview, onExport,
+  onApply, overlays, assets, mediaUrls, onApplyDepth, onSyncOnsets, onRedoScene, onPreview, onExport,
 }: Props) {
   const storageKey = "ttk-creator:anim-2-5d:" + projectId;
   const [config, setConfig] = useState<Anim25dConfig>(() => normalizeAnim25dConfig(null));
   const [depths, setDepths] = useState<Record<string, number>>({});
   const [log, setLog] = useState<string[]>(["Modo IA ligado: pronto pra aplicar preset, câmera e sincronia."]);
   const [progress, setProgress] = useState(0);
+  const [mode, setMode] = useState<"layers" | "depth">("layers");
+  const [depthTag, setDepthTag] = useState<Depth25dTag>({ ...DEFAULT_DEPTH_25D });
+  const [depthTargetId, setDepthTargetId] = useState<string>("");
+  const [brush, setBrush] = useState("#f2f2f2");
+  const paintRef = useRef<HTMLCanvasElement>(null);
+  const painting = useRef(false);
+  const depthTarget = overlays.find(o => o.id === depthTargetId) ?? overlays[0];
+  const imageAssets = assets.filter(a => a.kind === "image");
+  const depthMapUrl = depthTag.mapKind === "asset" && depthTag.mapAssetId
+    ? mediaUrls[depthTag.mapAssetId]
+    : depthTag.mapKind === "painted" ? depthTag.paintedMap : undefined;
+  function patchDepth(patch: Partial<Depth25dTag>) {
+    setDepthTag(current => normalizeDepth25dTag({ ...current, ...patch }) ?? current);
+  }
+  function paintAt(event: React.PointerEvent<HTMLCanvasElement>) {
+    const canvas = paintRef.current; if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const ctx = canvas.getContext("2d"); if (!ctx) return;
+    ctx.fillStyle = brush;
+    ctx.beginPath();
+    ctx.arc((event.clientX - rect.left) / rect.width * canvas.width,
+      (event.clientY - rect.top) / rect.height * canvas.height, 22, 0, Math.PI * 2);
+    ctx.fill();
+    patchDepth({ mapKind: "painted", paintedMap: canvas.toDataURL("image/png") });
+  }
   const raf = useRef(0);
 
   useEffect(() => {
@@ -94,6 +128,109 @@ export default function Animation25dPanel({
           {preset.code} · {preset.label} — {preset.hint}.</small>
       </div>
 
+      <div className="caption-transcription-actions" role="radiogroup" aria-label="Modo 2.5D">
+        <button type="button" className="secondary-action" aria-checked={mode === "layers"}
+          style={mode === "layers" ? { borderColor: "#ff8a1e" } : undefined}
+          onClick={() => setMode("layers")}><Layers size={14} /> Camadas</button>
+        <button type="button" className="secondary-action" aria-checked={mode === "depth"}
+          style={mode === "depth" ? { borderColor: "#ff8a1e" } : undefined}
+          onClick={() => setMode("depth")}><Clapperboard size={14} /> Imagem única (depth)</button>
+      </div>
+
+      {mode === "depth" && (
+        <div>
+          <small>Foto única ganha profundidade pelo mapa (branco = perto, preto = longe).
+            Texto/preço ficam em camadas separadas pra não entortar. Sem modelo, sem download.</small>
+          <label style={{ display: "block", marginTop: 6 }}>Imagem alvo
+            <select value={depthTarget?.id ?? ""} onChange={e => {
+              setDepthTargetId(e.target.value);
+              const found = overlays.find(o => o.id === e.target.value);
+              if (found?.depth25d) setDepthTag(found.depth25d);
+            }} style={{ width: "100%" }}>
+              {overlays.length === 0 && <option value="">Nenhuma imagem sobreposta</option>}
+              {overlays.map(o => (
+                <option key={o.id} value={o.id}>
+                  {(assets.find(a => a.id === o.assetId)?.originalName || o.assetId).slice(0, 40)}
+                  {" · "}{(o.startMs / 1000).toFixed(1)}s{o.depth25d ? " · depth aplicado" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Depth25dPreview imageUrl={depthTarget ? mediaUrls[depthTarget.assetId] : undefined}
+            mapUrl={depthMapUrl} tag={depthTag} progress={progress} />
+          <div className="caption-transcription-actions" role="radiogroup" aria-label="Fonte do mapa de profundidade" style={{ marginTop: 8 }}>
+            {([["gradient", "Gradiente"], ["silhouette", "Silhueta (alfa)"], ["asset", "Mapa importado"], ["painted", "Pintar mapa"]] as Array<[DepthMapKind, string]>).map(([kind, label]) => (
+              <button key={kind} type="button" className="secondary-action" aria-checked={depthTag.mapKind === kind}
+                style={depthTag.mapKind === kind ? { borderColor: "#ff8a1e" } : undefined}
+                onClick={() => patchDepth({ mapKind: kind })}>{label}</button>
+            ))}
+          </div>
+          {depthTag.mapKind === "asset" && (
+            <label style={{ display: "block", marginTop: 6 }}>Mapa em escala de cinza (asset de imagem)
+              <select value={depthTag.mapAssetId ?? ""} style={{ width: "100%" }}
+                onChange={e => patchDepth({ mapAssetId: e.target.value })}>
+                <option value="">Escolha o mapa…</option>
+                {imageAssets.map(a => <option key={a.id} value={a.id}>{(a.originalName || a.name).slice(0, 48)}</option>)}
+              </select>
+            </label>
+          )}
+          {depthTag.mapKind === "painted" && (
+            <div style={{ marginTop: 6 }}>
+              <small>Pinte os planos: branco = perto (produto), cinza = meio, preto = fundo.</small>
+              <div className="caption-transcription-actions">
+                {[["#f2f2f2", "Perto"], ["#808080", "Meio"], ["#101010", "Fundo"]].map(([color, label]) => (
+                  <button key={color} type="button" className="secondary-action"
+                    style={brush === color ? { borderColor: "#ff8a1e" } : undefined}
+                    onClick={() => setBrush(color)}>{label}</button>
+                ))}
+                <button type="button" className="secondary-action" onClick={() => {
+                  const canvas = paintRef.current; const ctx = canvas?.getContext("2d");
+                  if (canvas && ctx) { ctx.fillStyle = "#404040"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                    patchDepth({ paintedMap: canvas.toDataURL("image/png") }); }
+                }}>Limpar</button>
+              </div>
+              <canvas ref={paintRef} width={216} height={384} aria-label="Pintar mapa de profundidade"
+                style={{ width: "100%", height: 220, borderRadius: 12, background: "#404040", border: "1px solid #26313a", touchAction: "none" }}
+                onPointerDown={e => { painting.current = true; paintAt(e); }}
+                onPointerMove={e => { if (painting.current) paintAt(e); }}
+                onPointerUp={() => { painting.current = false; }}
+                onPointerLeave={() => { painting.current = false; }} />
+            </div>
+          )}
+          <div className="motion-fields two">
+            <label>Intensidade: {depthTag.intensityPx.toFixed(0)}px (seguro 10–24)
+              <input type="range" min={0} max={40} step={1} value={depthTag.intensityPx}
+                onChange={e => patchDepth({ intensityPx: Number(e.target.value) })} /></label>
+            <label>Zoom de segurança: {depthTag.zoom.toFixed(2)}x
+              <input type="range" min={1} max={1.15} step={0.01} value={depthTag.zoom}
+                onChange={e => patchDepth({ zoom: Number(e.target.value) })} /></label>
+            <label>Suavização do mapa: {depthTag.smoothing.toFixed(2)}
+              <input type="range" min={0} max={1} step={0.05} value={depthTag.smoothing}
+                onChange={e => patchDepth({ smoothing: Number(e.target.value) })} /></label>
+            <label>Caminho da câmera
+              <select value={depthTag.path} style={{ width: "100%" }}
+                onChange={e => patchDepth({ path: e.target.value as DepthPath })}>
+                {DEPTH_PATHS.map(p => <option key={p.id} value={p.id}>{p.label} — {p.hint}</option>)}
+              </select></label>
+          </div>
+          <label style={{ display: "block", marginTop: 6 }}>
+            <input type="checkbox" checked={depthTag.invert}
+              onChange={e => patchDepth({ invert: e.target.checked })} /> Inverter profundidade (mapa veio preto = perto)
+          </label>
+          <div className="caption-transcription-actions" style={{ marginTop: 8 }}>
+            <button type="button" className="primary" disabled={!depthTarget}
+              onClick={() => depthTarget && pushLog(onApplyDepth(depthTarget.id, depthTag))}>
+              <WandSparkles size={14} /> Aplicar depth na imagem
+            </button>
+            <button type="button" className="secondary-action" disabled={!depthTarget?.depth25d}
+              onClick={() => depthTarget && pushLog(onApplyDepth(depthTarget.id, null))}>
+              Remover depth
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mode === "layers" && (<>
       <div aria-label="Pré-visualização 2.5D" style={{
         position: "relative", height: 190, borderRadius: 14, overflow: "hidden",
         background: "linear-gradient(180deg,#0b1425,#101b31)", border: "1px solid #26313a",
@@ -159,6 +296,7 @@ export default function Animation25dPanel({
         ))}
       </div>
 
+      </>)}
       <div>
         <b>Marcadores de sincronia (onsets da fala)</b>
         <small> {markers.length} marcador(es){markers.length ? `: ${markers.slice(0, 6).map(m => `${(m.atMs / 1000).toFixed(1)}s “${m.label}”`).join(" · ")}` : " — transcreva/alinhe legendas pra gerar"}</small>
@@ -186,9 +324,11 @@ export default function Animation25dPanel({
         </div>
       </div>
 
-      <button type="button" className="primary" onClick={() => pushLog(onApply(config, depths))}>
-        <WandSparkles size={14} /> Aplicar {preset.code} na timeline
-      </button>
+      {mode === "layers" && (
+        <button type="button" className="primary" onClick={() => pushLog(onApply(config, depths))}>
+          <WandSparkles size={14} /> Aplicar {preset.code} na timeline
+        </button>
+      )}
       <div className="caption-transcription-actions">
         <button type="button" className="secondary-action" onClick={onPreview}>
           <Eye size={14} /> {previewOpen ? "Fechar preview" : "Preview (igual ao export)"}

@@ -1,9 +1,11 @@
 import type { LayerEffect } from "../motion-graphics/effects";
 export type { LayerEffect } from "../motion-graphics/effects";
 import type { ColorGrade } from "../motion-graphics/color-grade";
+import type { Depth25dTag } from "../motion-graphics/depth-2-5d";
+export type { Depth25dTag } from "../motion-graphics/depth-2-5d";
 export type { ColorGrade } from "../motion-graphics/color-grade";
 
-export type ImageOverlay = { id:string; assetId:string; startMs:number; endMs:number; x:number; y:number; width:number; height:number; soundId?:string; soundVolume:number; visible?:boolean; locked?:boolean; entranceAnimation?: "none" | "fade" | "slide-left" | "slide-right" | "slide-up" | "slide-down"; entranceDurationMs?:number; effects?:LayerEffect[]; /** Color grading (motion-graphics/color-grade.ts). */ colorGrade?:ColorGrade; /** Pai (objeto nulo, motion-graphics/parenting.ts). */ parentId?:string };
+export type ImageOverlay = { id:string; assetId:string; startMs:number; endMs:number; x:number; y:number; width:number; height:number; soundId?:string; soundVolume:number; visible?:boolean; locked?:boolean; entranceAnimation?: "none" | "fade" | "slide-left" | "slide-right" | "slide-up" | "slide-down"; entranceDurationMs?:number; effects?:LayerEffect[]; /** Color grading (motion-graphics/color-grade.ts). */ colorGrade?:ColorGrade; /** Pai (objeto nulo, motion-graphics/parenting.ts). */ parentId?:string; /** Imagem única (depth) 2.5D manual (depth-2-5d.ts). */ depth25d?:Depth25dTag };
 
 export function imageOverlayEntranceState(item: ImageOverlay, playheadMs: number) {
   const animation = item.entranceAnimation || "none";

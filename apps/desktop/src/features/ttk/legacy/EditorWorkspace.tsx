@@ -1078,7 +1078,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
     fitToViewport: boolean,
     onProgress?: (message: string) => void,
   ) {
-    const usedIds = [...new Set([...clips.map(c => c.assetId), ...imageOverlays.map(o => o.assetId)])];
+    const usedIds = [...new Set([...clips.map(c => c.assetId), ...imageOverlays.map(o => o.assetId), ...imageOverlays.map(o => o.depth25d?.mapAssetId).filter((id): id is string => !!id)])];
     const assetSrc: Record<string, string> = {};
     const renderAssets: Array<{ sourcePath: string; name: string }> = [];
     let resolved = 0;
@@ -1342,6 +1342,14 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
     stopPlayback();
     const preset = anim25dPreset(config.preset);
     return `${preset.code} ${preset.label} aplicado em ${motionElements.filter(e => e.kind !== "null").length} camada(s) com parallax ${config.camera.parallax.toFixed(2)}.`;
+  }
+  function applyDepth25d(overlayId: string, tag: import("./features/motion-graphics/depth-2-5d").Depth25dTag | null): string {
+    setImageOverlays(current => current.map(o => o.id === overlayId ? { ...o, depth25d: tag ?? undefined } : o));
+    setPreviewTick(value => value + 1);
+    stopPlayback();
+    return tag
+      ? `Depth aplicado: mapa ${tag.mapKind}, intensidade ${tag.intensityPx.toFixed(0)}px, caminho ${tag.path}, zoom ${tag.zoom.toFixed(2)}x${tag.invert ? ", invertido" : ""}. Preview = export (mesmo shader).`
+      : "Depth removido da imagem; resto da timeline intacto.";
   }
   function syncAnimation25dOnsets(): string {
     const markers = deriveOnsetMarkers(captions, motionElements);
@@ -2388,6 +2396,10 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
           exporting={exporting}
           previewOpen={!!hfPreviewHtml}
           onApply={applyAnimation25d}
+          overlays={imageOverlays}
+          assets={assets}
+          mediaUrls={mediaUrls}
+          onApplyDepth={applyDepth25d}
           onSyncOnsets={syncAnimation25dOnsets}
           onRedoScene={redoAnimation25dScene}
           onPreview={() => void toggleHyperframesPreview()}

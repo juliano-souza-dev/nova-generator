@@ -65,6 +65,7 @@ import type { EditorPanelStyleId } from "../motion-graphics/editor-panel";
 import {
   ANIM_25D_PRESETS, applyAnim25d, deriveOnsetMarkers, syncElementsToOnsets,
 } from "../motion-graphics/animation-2-5d";
+import { normalizeDepth25dTag } from "../motion-graphics/depth-2-5d";
 import {
   buildNovelinhaAssembly,
   NOVELINHA_ID_PREFIX,
@@ -870,6 +871,36 @@ export function applyAiEditOps(
           preset, camera: isRecord(rawOp.camera) ? rawOp.camera : undefined, aiMode: true,
         }, undefined, depths);
         lastTouchedElementId = nextElements.find(e => e.anim25d)?.id ?? null;
+        applied += 1;
+        break;
+      }
+      case "apply_depth_2_5d": {
+        // Imagem única (depth) fase 1 manual: displacement por mapa de
+        // profundidade no overlay de imagem (mesmo shader preview/export).
+        const overlayId = asString(rawOp.overlayId) ?? asString(rawOp.id);
+        const assetId = asString(rawOp.assetId);
+        const targets = nextOverlays.filter(o =>
+          overlayId ? o.id === overlayId : assetId ? o.assetId === assetId : true);
+        if (!targets.length) {
+          errors.push(`${label} (apply_depth_2_5d): nenhum overlay de imagem alvo (overlayId/assetId).`);
+          break;
+        }
+        const remove = rawOp.depth === null || rawOp.remove === true;
+        const tag = remove ? undefined
+          : normalizeDepth25dTag(isRecord(rawOp.depth) ? rawOp.depth : rawOp);
+        if (!remove && !tag) {
+          errors.push(`${label} (apply_depth_2_5d): "depth" inválido.`);
+          break;
+        }
+        const startMs = typeof rawOp.startMs === "number" ? Math.max(0, rawOp.startMs) : undefined;
+        const targetIds = new Set(targets.map(o => o.id));
+        nextOverlays = nextOverlays.map(o => {
+          if (!targetIds.has(o.id)) return o;
+          const duration = Math.max(300, o.endMs - o.startMs);
+          return { ...o, depth25d: tag,
+            ...(startMs !== undefined ? { startMs, endMs: startMs + duration } : {}) };
+        });
+        lastTouchedOverlayId = targets[0].id;
         applied += 1;
         break;
       }

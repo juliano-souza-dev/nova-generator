@@ -22,6 +22,7 @@ import type { MotionElement } from "../ttk/legacy/features/motion-graphics/eleme
 import type { ImageOverlay } from "../ttk/legacy/features/image-overlays/model";
 import type { LayerKeyframes } from "../ttk/legacy/features/motion-graphics/keyframes";
 import { anim25dTransformAt } from "../ttk/legacy/features/motion-graphics/animation-2-5d";
+import { depthCanvasConfig, depthRuntimeScript } from "../ttk/legacy/features/motion-graphics/depth-2-5d";
 
 export type TimelineCompositionInput = {
   clips: TimelineClip[];
@@ -69,6 +70,7 @@ const EASE: Record<string, string> = {
 function keyframeTweens(id: string, item: { x: number; y: number; startMs: number }, keyframes?: LayerKeyframes): Tween[] {
   if (!keyframes) return [];
   const tweens: Tween[] = [];
+  const depthTweens: Array<{ id: string; start: number; dur: number }> = [];
   const prop = (name: string, css: (v: number) => Record<string, string | number>) => {
     const track = [...(keyframes[name as keyof LayerKeyframes] ?? [])].sort((a, b) => a.timeMs - b.timeMs);
     for (let i = 0; i < track.length - 1; i++) {
@@ -155,6 +157,7 @@ function accentHtml(text: string, color: string, accent: string, units: boolean)
 export function buildTimelineComposition(input: TimelineCompositionInput): string {
   const duration = Math.max(0.1, sec(input.durationMs));
   const tweens: Tween[] = [];
+  const depthTweens: Array<{ id: string; start: number; dur: number }> = [];
   const layers: string[] = [];
   let track = 0;
   const assetById = new Map(input.assets.map(a => [a.id, a]));
@@ -225,6 +228,17 @@ export function buildTimelineComposition(input: TimelineCompositionInput): strin
       const from = anim === "slide-left" || anim === "slide-up" ? -240 : 240;
       tweens.push({ target: `#${id} .anim`, from: { [axis]: from, opacity: 0 }, to: { [axis]: 0, opacity: 1 }, at: start, duration: entrance, ease: "power3.out" });
     }
+    if (overlay.depth25d) {
+      // Imagem única (depth): canvas WebGL com o mesmo shader do
+      // mini-preview do painel; tween anima {p} e redesenha (seek
+      // determinístico). Mapa: asset importado ou PNG pintado.
+      const tag = overlay.depth25d;
+      const mapSrc = tag.mapKind === "asset" && tag.mapAssetId ? input.assetSrc[tag.mapAssetId]
+        : tag.mapKind === "painted" ? tag.paintedMap : undefined;
+      depthTweens.push({ id, start, dur });
+      layers.push(`<div id="${id}" class="clip" data-start="${f3(start)}" data-duration="${f3(dur)}" data-track-index="${track++}" style="position:absolute;left:${overlay.x}%;top:${overlay.y}%;width:${overlay.width}px;height:${overlay.height}px;transform:translate(-50%,-50%);z-index:25"><canvas class="anim depth25d" width="${Math.max(2, Math.round(overlay.width))}" height="${Math.max(2, Math.round(overlay.height))}" data-depth-image="${esc(src)}"${mapSrc ? ` data-depth-map="${esc(mapSrc)}"` : ""} data-depth-config="${esc(JSON.stringify(depthCanvasConfig(tag)))}" style="width:100%;height:100%;display:block"></canvas></div>`);
+      continue;
+    }
     layers.push(`<div id="${id}" class="clip" data-start="${f3(start)}" data-duration="${f3(dur)}" data-track-index="${track++}" style="position:absolute;left:${overlay.x}%;top:${overlay.y}%;width:${overlay.width}px;height:${overlay.height}px;transform:translate(-50%,-50%);z-index:25"><img class="anim" src="${esc(src)}" style="width:100%;height:100%;object-fit:contain;display:block"/></div>`);
   }
 
@@ -285,6 +299,9 @@ TWEENS.forEach(function (t) {
   if (t.stagger) vars.stagger = t.stagger;
   tl.fromTo(t.target, t.from, vars, t.at);
 });
+${depthTweens.length ? depthRuntimeScript() + "\n" + depthTweens.map(d =>
+  `(function(){ var c = document.querySelector("#${d.id} canvas.depth25d"); var st = { p: 0 }; window.__depth25d.draw(c, 0); tl.to(st, { p: 1, duration: ${f3(d.dur)}, ease: "none", onUpdate: function(){ window.__depth25d.draw(c, st.p); } }, ${f3(d.start)}); })();`
+).join("\n") : ""}
 tl.to({}, { duration: ${f3(duration)} }, 0);
 window.__timelines["main"] = tl;
 ${fit ? `

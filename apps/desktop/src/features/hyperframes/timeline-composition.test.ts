@@ -28,6 +28,26 @@ describe("timeline -> HyperFrames", () => {
       { text: "shop", startMs: 5820, endMs: 6100 }, { text: "for", startMs: 6100, endMs: 6300 }, { text: "girls", startMs: 6300, endMs: 6800 }] }] });
     expect(html).toContain("kw-0"); expect(html).toContain("#ff8a1e");
   });
+  it("depth manual vira canvas WebGL com tween determinístico (preview = export)", () => {
+    const overlay = { id: "ov1", assetId: "img1", startMs: 1000, endMs: 5000, x: 50, y: 50,
+      width: 810, height: 1000, soundVolume: 0,
+      depth25d: { mapKind: "asset" as const, mapAssetId: "map1", intensityPx: 16,
+        path: "lateral" as const, zoom: 1.06, smoothing: 0.35, invert: false } };
+    const html = buildTimelineComposition({ ...base,
+      assetSrc: { ...base.assetSrc, img1: "assets/produto.png", map1: "assets/mapa.png" },
+      imageOverlays: [overlay] });
+    expect(html).toContain('class="anim depth25d"');
+    expect(html).toContain('data-depth-image="assets/produto.png"');
+    expect(html).toContain('data-depth-map="assets/mapa.png"');
+    expect(html).toContain("window.__depth25d");
+    expect(html).toContain("uIntensity");
+    // Sem depth, overlay continua <img> comum e sem runtime WebGL.
+    const plain = buildTimelineComposition({ ...base,
+      assetSrc: { ...base.assetSrc, img1: "assets/produto.png" },
+      imageOverlays: [{ ...overlay, depth25d: undefined }] });
+    expect(plain).toContain("<img");
+    expect(plain).not.toContain("__depth25d");
+  });
   it("Inglês em 1 minuto fecha exatos 60s", () => {
     const html = inglesEmUmMinutoComposition({ expression: "shop for", meaningPt: "comprar pra alguém", exampleEn: "I need to shop for my daughter today.", examplePt: "Hoje preciso comprar pra minha filha.", question: "Pra quem é mais difícil shop for?" });
     expect(html).toContain('data-duration="60"');

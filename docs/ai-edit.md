@@ -326,6 +326,25 @@ nunca entrega a resposta antes da narração citar (ANIM-07).
 `redo_scene_2_5d`: reaplica o preset só nos elementos que começam
 em `[startMs, endMs)` — refazer só a cena ruim, resto intacto.
 
+### `apply_depth_2_5d` (Imagem única depth, fase 1 manual)
+
+Displacement por mapa de profundidade num overlay de imagem (foto
+única de produto/cena), mesmo shader WebGL no mini-preview do painel
+e no export HyperFrames. Sem modelo/download. Convenção: branco =
+perto, preto = longe. `depth.mapKind`: `gradient` (perto embaixo),
+`silhouette` (alfa da imagem), `asset` (+ `mapAssetId`, mapa cinza
+importado), `painted` (+ `paintedMap` PNG data URL do painel).
+`intensityPx` 0..40 (seguro 10–24), `path`
+`lateral|rise|orbit|loop`, `zoom` 1..1.15, `smoothing` 0..1,
+`invert` bool. Alvo: `overlayId` ou `assetId`; sem alvo, todos os
+overlays. `startMs` opcional move o início (sincronia com onset,
+duração preservada). `"depth": null` remove.
+
+```json
+{ "op": "apply_depth_2_5d", "assetId": "<id>", "depth": { "mapKind": "gradient", "intensityPx": 16, "path": "lateral", "zoom": 1.06, "smoothing": 0.35, "invert": false } }
+{ "op": "apply_depth_2_5d", "overlayId": "<id>", "depth": null }
+```
+
 ### `add_element` / `update_element`
 
 Elementos animados são a coleção própria do editor (título animado, faixa
