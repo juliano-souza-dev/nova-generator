@@ -38,11 +38,43 @@ export type MotionElementShape = "rounded-rect" | "circle" | "line" | "arrow" | 
 export type MotionElementEntrance = "none" | "fade" | "slide-left" | "slide-up" | "pop";
 export type MotionElementProgressPosition = "top" | "bottom";
 
+/** Marca do painel Animação 2.5D (animation-2-5d.ts): profundidade + câmera. */
+export type Anim25dTag = {
+  preset: string;
+  /** -3 fundo longe .. 3 primeiro plano. */
+  depthZ: number;
+  parallax: number;
+  dolly: number;
+  panX: number;
+  panY: number;
+  orbit: number;
+};
+
+export function normalizeAnim25dTag(raw: unknown): Anim25dTag | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  const num = (v: unknown, min: number, max: number, fb: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fb;
+  };
+  return {
+    preset: typeof r.preset === "string" && r.preset ? r.preset.slice(0, 20) : "anim-07",
+    depthZ: num(r.depthZ, -3, 3, 0),
+    parallax: num(r.parallax, 0, 2, 1),
+    dolly: num(r.dolly, -1, 1, 0),
+    panX: num(r.panX, -1, 1, 0),
+    panY: num(r.panY, -1, 1, 0),
+    orbit: num(r.orbit, -1, 1, 0),
+  };
+}
+
 export type MotionElement = {
   id: string;
   kind: MotionElementKind;
   /** Pacote gerado pelo painel de estilos (editor-panel.ts); reaplicar substitui só estes. */
   editorPanelStyleId?: string;
+  /** Painel Animação 2.5D: profundidade/parallax/câmera desta camada. */
+  anim25d?: Anim25dTag;
   visible?: boolean;
   /** Title/lower-third text; `*palavra*` = highlighted keyword. */
   text: string;
@@ -408,9 +440,25 @@ export function motionElementEntranceState(
     envelopeFor,
   );
   const slide = transformVectorPx(resolved.parent, slideXPx, slideYPx);
-  const translateX = slide.x * previewScale;
-  const translateY = slide.y * previewScale;
-  const scale = Math.max(0, entranceScale * resolved.scale);
+  // Painel 2.5D: parallax/câmera ao longo da cena (mesma fórmula do
+  // export HyperFrames em animation-2-5d.ts, duplicada aqui p/ não
+  // criar ciclo de import com elements.ts).
+  let camX = 0, camY = 0, camScale = 1;
+  if (element.anim25d && element.kind !== "progress-bar") {
+    const tag = element.anim25d;
+    const span = Math.max(1, element.endMs - element.startMs);
+    const p = Math.max(0, Math.min(1, (playheadMs - element.startMs) / span));
+    const easedCam = p * p * (3 - 2 * p);
+    const depth = (Math.max(-3, Math.min(3, tag.depthZ)) + 3) / 6;
+    const amount = Math.max(0, Math.min(2, tag.parallax)) * (0.25 + 0.75 * depth);
+    const sweep = (easedCam - 0.5) * 2;
+    camX = -(tag.panX + tag.orbit * 0.8) * 90 * amount * sweep;
+    camY = -tag.panY * 70 * amount * sweep;
+    camScale = 1 + tag.dolly * 0.14 * (0.3 + 0.7 * depth) * easedCam;
+  }
+  const translateX = (slide.x + camX) * previewScale;
+  const translateY = (slide.y + camY) * previewScale;
+  const scale = Math.max(0, entranceScale * resolved.scale * camScale);
   const parts: string[] = [];
   if (translateX || translateY) parts.push(`translate(${translateX}px, ${translateY}px)`);
   if (resolved.rotation) parts.push(`rotate(${resolved.rotation}deg)`);
@@ -456,6 +504,7 @@ export function normalizeStoredMotionElements(parsed: unknown): MotionElement[] 
       kind,
       editorPanelStyleId: typeof record.editorPanelStyleId === "string" && record.editorPanelStyleId
         ? record.editorPanelStyleId.slice(0, 60) : undefined,
+      anim25d: kind === "null" ? undefined : normalizeAnim25dTag(record.anim25d),
       visible: record.visible !== false,
       text: typeof record.text === "string" ? record.text.slice(0, 500) : defaults.text,
       startMs,

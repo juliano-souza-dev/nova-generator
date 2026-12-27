@@ -303,6 +303,29 @@ o pacote visual é o mesmo.
 `speed`: `calma|normal|rapida`. `totalMs` opcional sobrescreve a duração
 detectada da timeline.
 
+### `apply_anim_2_5d` / `sync_onsets` / `redo_scene_2_5d` (painel Animação 2.5D)
+
+Mesmo painel **Modelos → Animação 2.5D** (mockup aprovado 26/12/2026):
+marca os elementos com profundidade z + câmera virtual (dolly/pan/
+órbita/parallax); preview DOM e export HyperFrames usam a mesma
+fórmula. Presets do catálogo: `anim-01` Pausa do Guia, `anim-06`
+Motion da Palavra, `anim-07` Narração Manda, `anim-08` 3D Cena a
+Cena, `anim-09` E Se Narrado. `camera` opcional sobrescreve a do
+preset (`dolly|panX|panY|orbit` -1..1, `parallax` 0..2); `depths`
+opcional mapeia id do elemento → z (-3 fundo .. 3 primeiro plano).
+
+```json
+{ "op": "apply_anim_2_5d", "preset": "anim-09", "camera": { "dolly": 0.5, "panY": -0.35, "orbit": 0.4, "parallax": 1.2 } }
+{ "op": "sync_onsets" }
+{ "op": "redo_scene_2_5d", "preset": "anim-09", "startMs": 8000, "endMs": 18000 }
+```
+
+`sync_onsets`: elemento que entra até 1,2s antes do onset da fala
+(palavras alinhadas da legenda) é empurrado pro onset exato — card
+nunca entrega a resposta antes da narração citar (ANIM-07).
+`redo_scene_2_5d`: reaplica o preset só nos elementos que começam
+em `[startMs, endMs)` — refazer só a cena ruim, resto intacto.
+
 ### `add_element` / `update_element`
 
 Elementos animados são a coleção própria do editor (título animado, faixa

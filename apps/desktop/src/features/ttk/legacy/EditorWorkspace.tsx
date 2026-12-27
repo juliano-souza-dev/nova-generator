@@ -34,6 +34,9 @@ import type { IhubPresetId } from "./features/motion-graphics/framelab-presets";
 import { createFramelabStyle, FRAMELAB_STYLES } from "./features/motion-graphics/framelab-styles";
 import type { FramelabStyleId } from "./features/motion-graphics/framelab-styles";
 import EditorStylePanel from "./features/motion-graphics/EditorStylePanel";
+import Animation25dPanel from "./features/motion-graphics/Animation25dPanel";
+import { anim25dPreset, applyAnim25d, deriveOnsetMarkers, syncElementsToOnsets } from "./features/motion-graphics/animation-2-5d";
+import type { Anim25dConfig } from "./features/motion-graphics/animation-2-5d";
 import { createEditorPanelElements, editorPanelCaptionStyle, withoutEditorPanelElements } from "./features/motion-graphics/editor-panel";
 import type { EditorPanelIdentity, EditorPanelStyleId } from "./features/motion-graphics/editor-panel";
 import ElementPreview from "./features/motion-graphics/ElementPreview";
@@ -1330,6 +1333,34 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
     setPreviewTick(value => value + 1);
     stopPlayback();
   }
+  // Painel Animação 2.5D: marca profundidade/câmera nos elementos;
+  // Modo IA sincroniza onsets e refaz só a cena do playhead.
+  function applyAnimation25d(config: Anim25dConfig, depthOverrides: Record<string, number>): string {
+    setMotionElements(current => applyAnim25d(current, config, undefined, depthOverrides));
+    setPreviewTick(value => value + 1);
+    stopPlayback();
+    const preset = anim25dPreset(config.preset);
+    return `${preset.code} ${preset.label} aplicado em ${motionElements.filter(e => e.kind !== "null").length} camada(s) com parallax ${config.camera.parallax.toFixed(2)}.`;
+  }
+  function syncAnimation25dOnsets(): string {
+    const markers = deriveOnsetMarkers(captions, motionElements);
+    const { elements, corrections } = syncElementsToOnsets(motionElements, markers);
+    if (corrections.length) {
+      setMotionElements(elements);
+      setPreviewTick(value => value + 1);
+    }
+    return corrections.length
+      ? `Sincronizei ${corrections.length} elemento(s) pro onset da fala: ${corrections.map(c => `“${c.label}” ${(c.fromMs / 1000).toFixed(1)}s → ${(c.toMs / 1000).toFixed(1)}s`).join("; ")}.`
+      : `Nada adiantado: ${markers.length} marcador(es) conferidos, elementos já entram no onset.`;
+  }
+  function redoAnimation25dScene(config: Anim25dConfig): string {
+    const sceneStart = Math.max(0, playheadMs - 5000);
+    const sceneEnd = playheadMs + 10000;
+    setMotionElements(current => applyAnim25d(current, config, { startMs: sceneStart, endMs: sceneEnd }));
+    setPreviewTick(value => value + 1);
+    stopPlayback();
+    return `Cena refeita (${(sceneStart / 1000).toFixed(1)}s–${(sceneEnd / 1000).toFixed(1)}s) com ${anim25dPreset(config.preset).code}; resto da timeline intacto.`;
+  }
   function updateElement(id: string, patch: Partial<MotionElement>) {
     setMotionElements(current => current.map(item => {
       if (item.id !== id) return item;
@@ -2345,6 +2376,19 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
           exporting={exporting}
           previewOpen={!!hfPreviewHtml}
           onApply={applyEditorPanelStyle}
+          onPreview={() => void toggleHyperframesPreview()}
+          onExport={() => void exportVideo()}
+        />
+        <Animation25dPanel
+          projectId={projectId}
+          elements={motionElements}
+          motion={captions}
+          playheadMs={playheadMs}
+          exporting={exporting}
+          previewOpen={!!hfPreviewHtml}
+          onApply={applyAnimation25d}
+          onSyncOnsets={syncAnimation25dOnsets}
+          onRedoScene={redoAnimation25dScene}
           onPreview={() => void toggleHyperframesPreview()}
           onExport={() => void exportVideo()}
         />

@@ -59,6 +59,9 @@ import {
 } from "../motion-graphics/editor-panel";
 import type { EditorPanelStyleId } from "../motion-graphics/editor-panel";
 import {
+  ANIM_25D_PRESETS, applyAnim25d, deriveOnsetMarkers, syncElementsToOnsets,
+} from "../motion-graphics/animation-2-5d";
+import {
   buildNovelinhaAssembly,
   NOVELINHA_ID_PREFIX,
   parseNovelinhaPlan,
@@ -848,6 +851,43 @@ export function applyAiEditOps(
         const rest = items.filter(item => item.kind !== "background");
         nextElements = [...backgrounds, ...withoutEditorPanelElements(nextElements), ...rest];
         lastTouchedElementId = rest[0]?.id ?? items[0]?.id ?? null;
+        applied += 1;
+        break;
+      }
+      case "apply_anim_2_5d": {
+        // Painel Animação 2.5D via Modo IA: preset ANIM + câmera.
+        const preset = asString(rawOp.preset) ?? asString(rawOp.style);
+        if (!preset || !ANIM_25D_PRESETS.some(p => p.id === preset)) {
+          errors.push(`${label} (apply_anim_2_5d): "preset" inválido (use ${ANIM_25D_PRESETS.map(p => p.id).join("|")}).`);
+          break;
+        }
+        const depths = isRecord(rawOp.depths) ? rawOp.depths as Record<string, number> : undefined;
+        nextElements = applyAnim25d(nextElements, {
+          preset, camera: isRecord(rawOp.camera) ? rawOp.camera : undefined, aiMode: true,
+        }, undefined, depths);
+        lastTouchedElementId = nextElements.find(e => e.anim25d)?.id ?? null;
+        applied += 1;
+        break;
+      }
+      case "sync_onsets": {
+        // Narração manda: elemento adiantado entra no onset da fala.
+        const markers = deriveOnsetMarkers(next, nextElements);
+        const synced = syncElementsToOnsets(nextElements, markers);
+        nextElements = synced.elements;
+        applied += 1;
+        break;
+      }
+      case "redo_scene_2_5d": {
+        const preset = asString(rawOp.preset) ?? "anim-07";
+        if (!ANIM_25D_PRESETS.some(p => p.id === preset)) {
+          errors.push(`${label} (redo_scene_2_5d): "preset" inválido (use ${ANIM_25D_PRESETS.map(p => p.id).join("|")}).`);
+          break;
+        }
+        const startMs = typeof rawOp.startMs === "number" ? Math.max(0, rawOp.startMs) : 0;
+        const endMs = typeof rawOp.endMs === "number" && rawOp.endMs > startMs ? rawOp.endMs : startMs + 10000;
+        nextElements = applyAnim25d(nextElements, {
+          preset, camera: isRecord(rawOp.camera) ? rawOp.camera : undefined, aiMode: true,
+        }, { startMs, endMs });
         applied += 1;
         break;
       }

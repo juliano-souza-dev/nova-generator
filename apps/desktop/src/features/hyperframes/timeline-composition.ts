@@ -21,6 +21,7 @@ import { captionWordsForKaraoke, motionAnimationTiming, parseAccentSegments } fr
 import type { MotionElement } from "../ttk/legacy/features/motion-graphics/elements";
 import type { ImageOverlay } from "../ttk/legacy/features/image-overlays/model";
 import type { LayerKeyframes } from "../ttk/legacy/features/motion-graphics/keyframes";
+import { anim25dTransformAt } from "../ttk/legacy/features/motion-graphics/animation-2-5d";
 
 export type TimelineCompositionInput = {
   clips: TimelineClip[];
@@ -87,6 +88,28 @@ function keyframeTweens(id: string, item: { x: number; y: number; startMs: numbe
   prop("opacity", v => ({ opacity: v }));
   return tweens;
 }
+
+
+/**
+ * Painel 2.5D no export: tween de câmera/parallax no wrapper .cam25
+ * (a entrada continua no .anim filho, sem brigar pela mesma prop).
+ * Mesma fórmula do preview DOM: preview = export.
+ */
+function cam25dTween(id: string, item: MotionElement): Tween[] {
+  if (!item.anim25d || item.kind === "progress-bar") return [];
+  const from = anim25dTransformAt(item.anim25d, 0);
+  const to = anim25dTransformAt(item.anim25d, 1);
+  return [{
+    target: `#${id} .cam25`,
+    from: { x: f3(from.xPx), y: f3(from.yPx), scale: f3(from.scale) },
+    to: { x: f3(to.xPx), y: f3(to.yPx), scale: f3(to.scale) },
+    at: sec(item.startMs), duration: Math.max(0.05, sec(item.endMs - item.startMs)),
+    ease: "sine.inOut",
+  }];
+}
+const wrapCam25d = (item: MotionElement, inner: string) =>
+  item.anim25d && item.kind !== "progress-bar"
+    ? `<div class="cam25" style="width:100%;height:100%">${inner}</div>` : inner;
 
 function presetTweens(id: string, item: MotionGraphic): Tween[] {
   const { entranceDurationMs, typewriterDurationMs } = motionAnimationTiming(item);
@@ -170,7 +193,8 @@ export function buildTimelineComposition(input: TimelineCompositionInput): strin
     if (item.kind === "background") {
       inner = `<div class="anim" style="width:100%;height:100%;background:radial-gradient(circle at 30% 20%,${esc(item.accentColor)}55,transparent 55%),radial-gradient(circle at 80% 85%,${esc(item.color)}44,transparent 50%),${esc(item.backgroundColor)}"></div>`;
       tweens.push({ target: `#${id} .anim`, from: { scale: 1.05, x: -30 }, to: { scale: 1.14, x: 30 }, at: start, duration: dur, ease: "sine.inOut" });
-      layers.push(`<div id="${id}" class="clip" data-start="${f3(start)}" data-duration="${f3(dur)}" data-track-index="${track++}" style="position:absolute;inset:0;z-index:0">${inner}</div>`);
+      tweens.push(...cam25dTween(id, item));
+      layers.push(`<div id="${id}" class="clip" data-start="${f3(start)}" data-duration="${f3(dur)}" data-track-index="${track++}" style="position:absolute;inset:0;z-index:0">${wrapCam25d(item, inner)}</div>`);
       continue;
     }
     if (item.kind === "shape") {
@@ -184,7 +208,8 @@ export function buildTimelineComposition(input: TimelineCompositionInput): strin
     if (item.entrance === "slide-up") tweens.push({ target: `#${id} .anim`, from: { y: 160, opacity: 0 }, to: { y: 0, opacity: 1 }, at: start, duration: entrance, ease: "power3.out" });
     if (item.entrance === "pop") tweens.push({ target: `#${id} .anim`, from: { scale: 0.4, opacity: 0 }, to: { scale: 1, opacity: 1 }, at: start, duration: entrance, ease: "back.out(1.9)" });
     tweens.push(...keyframeTweens(id, item, item.keyframes));
-    layers.push(`<div id="${id}" class="clip" data-start="${f3(start)}" data-duration="${f3(dur)}" data-track-index="${track++}" style="position:absolute;left:${item.x}%;top:${item.y}%;width:${item.width}px;height:${item.height}px;transform:translate(-50%,-50%);z-index:20">${inner}</div>`);
+    tweens.push(...cam25dTween(id, item));
+    layers.push(`<div id="${id}" class="clip" data-start="${f3(start)}" data-duration="${f3(dur)}" data-track-index="${track++}" style="position:absolute;left:${item.x}%;top:${item.y}%;width:${item.width}px;height:${item.height}px;transform:translate(-50%,-50%);z-index:20">${wrapCam25d(item, inner)}</div>`);
   }
 
   for (const overlay of input.imageOverlays.filter(o => o.visible !== false)) {
