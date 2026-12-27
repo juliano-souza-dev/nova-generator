@@ -303,6 +303,37 @@ fn save_generated_json(path: String, bytes: Vec<u8>) -> Result<(), String> {
         .map_err(|e| format!("Não foi possível gravar o JSON: {e}"))
 }
 
+/// Log do auto-updater em appdata/updater.log. Antes a falha de
+/// verificação era silenciosa (console.warn) e a atualização simplesmente
+/// nunca chegava sem deixar rastro (27/12/2026). Mantém o arquivo limitado:
+/// acima de 512 KB, conserva só as últimas ~200 linhas.
+#[tauri::command]
+fn nova_updater_log(app: tauri::AppHandle, line: String) -> Result<(), String> {
+    use std::io::Write;
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("appdata indisponível: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("não foi possível criar appdata: {e}"))?;
+    let path = dir.join("updater.log");
+    if let Ok(meta) = fs::metadata(&path) {
+        if meta.len() > 512 * 1024 {
+            if let Ok(content) = fs::read_to_string(&path) {
+                let tail: Vec<&str> = content.lines().rev().take(200).collect();
+                let kept: Vec<&str> = tail.into_iter().rev().collect();
+                let _ = fs::write(&path, format!("{}\n", kept.join("\n")));
+            }
+        }
+    }
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("não foi possível abrir updater.log: {e}"))?;
+    writeln!(file, "{}", line.replace(['\n', '\r'], " "))
+        .map_err(|e| format!("não foi possível gravar updater.log: {e}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -311,7 +342,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| { ttk::setup(app)?; Ok(()) })
         .invoke_handler(tauri::generate_handler![
-            list_projects, create_project, duplicate_project, delete_project, update_project_status, rename_project, set_project_media, save_external_translation_package, save_generated_json,
+            list_projects, create_project, duplicate_project, delete_project, update_project_status, rename_project, set_project_media, save_external_translation_package, save_generated_json, nova_updater_log,
             hyperframes::hyperframes_status, hyperframes::hyperframes_download, hyperframes::hyperframes_cancel_download, hyperframes::hyperframes_delete, hyperframes::hyperframes_render, hyperframes::hyperframes_cancel_render,
             local_ai::local_ai_status, local_ai::local_ai_delete,
             ihub::ihub_connection_status, ihub::ihub_save_connection, ihub::ihub_test_connection, ihub::ihub_disconnect, ihub::ihub_send_lesson, ihub::ihub_set_lesson_format, ihub::ihub_update_lesson_cues,

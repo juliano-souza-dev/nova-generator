@@ -10,6 +10,7 @@ import { ihubConnectionStatus, ihubDisconnect, ihubSaveConnection, ihubTestConne
 import { IHUB_DEFAULT_BASE_URL, validateIhubBaseUrl, validateIhubTokenFormat } from "../ihub/didactics";
 import LocalAiPanel from "../local-ai/LocalAiPanel";
 import HyperframesPanel from "../hyperframes/HyperframesPanel";
+import { CHECK_UPDATES_EVENT, UPDATER_STATUS_EVENT, type UpdaterStatus } from "../updater/updater-core";
 import "./Settings.css";
 
 type Dependency = { id: string; required: boolean; version?: string | null; installed: boolean; path?: string | null };
@@ -19,7 +20,7 @@ type Queue = { status?: string; progress?: number | null; progressMode?: "determ
 type CatalogProvider = { id: string; name: string; endpoint: string; defaultModel: string; models?: string[]; keyUrl?: string };
 type Snapshot = { root: string; dependencies: Dependency[]; providers: Provider[]; providerCatalog: { providers: CatalogProvider[] }; voices: { default_voice_id?: string | null; voices?: Voice[] }; queue: Queue };
 
-type Tab = "dependencies" | "voices" | "providers" | "ihub" | "local-ai" | "hyperframes";
+type Tab = "dependencies" | "voices" | "providers" | "ihub" | "local-ai" | "hyperframes" | "updates";
 
 export default function Settings({ onBack, initialTab }: { onBack: () => void; initialTab?: Tab }) {
   const [tab, setTab] = useState<Tab>(initialTab ?? "voices");
@@ -50,6 +51,20 @@ export default function Settings({ onBack, initialTab }: { onBack: () => void; i
   const [ihubConnected, setIhubConnected] = useState(false);
   const [ihubPing, setIhubPing] = useState<IhubPing | null>(null);
   const [ihubBusy, setIhubBusy] = useState(false);
+  const [appVersion, setAppVersion] = useState("");
+  const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus | null>(null);
+
+  useEffect(() => {
+    void import("@tauri-apps/api/app")
+      .then(({ getVersion }) => getVersion())
+      .then(setAppVersion)
+      .catch(() => setAppVersion(""));
+    const onStatus = (event: Event) => {
+      setUpdaterStatus((event as CustomEvent<UpdaterStatus>).detail);
+    };
+    window.addEventListener(UPDATER_STATUS_EVENT, onStatus);
+    return () => window.removeEventListener(UPDATER_STATUS_EVENT, onStatus);
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -373,6 +388,7 @@ export default function Settings({ onBack, initialTab }: { onBack: () => void; i
       <button className={tab === "hyperframes" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("hyperframes")}><WandSparkles size={16}/> HyperFrames</button>
       <button className={tab === "providers" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("providers")}><Cloud size={16}/> Provedores de API</button>
       <button className={tab === "ihub" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("ihub")}><GraduationCap size={16}/> Conexão iHub</button>
+      <button className={tab === "updates" ? "settings-tab active" : "settings-tab"} onClick={() => setTab("updates")}><RefreshCw size={16}/> Atualizações</button>
     </nav>
 
     <AiEditPanel title="Configurações" hint="A IA ajusta voz padrão, cria voz por descrição e salva provedor (sem chave) em JSON. Chaves e dependências ficam na UI, de propósito." ai={settingsAi}/>
@@ -381,6 +397,15 @@ export default function Settings({ onBack, initialTab }: { onBack: () => void; i
 
     {tab === "local-ai" && <LocalAiPanel />}
     {tab === "hyperframes" && <HyperframesPanel />}
+
+    {tab === "updates" && <section className="settings-panel">
+      <div className="settings-panel-head"><div><span className="eyebrow">NOVA GENERATOR</span><h2>Atualizações</h2><p>Versão instalada: <strong>{appVersion || "—"}</strong>. O Nova verifica ao abrir, a cada 20 minutos e ao focar a janela; se houver versão nova, baixa e instala sozinho (produção rodando adia a instalação). Falhas aparecem aqui e ficam registradas em appdata/updater.log.</p></div><button className="primary-button" onClick={() => window.dispatchEvent(new CustomEvent(CHECK_UPDATES_EVENT))} disabled={updaterStatus?.state === "checking" || updaterStatus?.state === "downloading" || updaterStatus?.state === "installing"}><RefreshCw size={15} className={updaterStatus?.state === "checking" ? "spin" : undefined}/>{updaterStatus?.state === "checking" ? "Verificando..." : "Verificar atualização"}</button></div>
+      {updaterStatus?.state === "up-to-date" && <div className="settings-alert success">Nova já está na versão mais recente{updaterStatus.version ? ` (${updaterStatus.version})` : ""}.</div>}
+      {updaterStatus?.state === "downloading" && <div className="settings-alert success">Atualização {updaterStatus.version} encontrada — baixando{updaterStatus.percent !== null ? ` (${updaterStatus.percent}%)` : "…"}.</div>}
+      {updaterStatus?.state === "waiting" && <div className="settings-alert success">Atualização {updaterStatus.version} baixada — instala quando a produção terminar.</div>}
+      {updaterStatus?.state === "installing" && <div className="settings-alert success">Instalando a atualização {updaterStatus.version} e reiniciando…</div>}
+      {updaterStatus?.state === "error" && <div className="settings-alert error">Não foi possível verificar a atualização: {updaterStatus.message} <button className="text-action" onClick={() => window.dispatchEvent(new CustomEvent(CHECK_UPDATES_EVENT))}>Tentar de novo</button></div>}
+    </section>}
 
     {tab === "dependencies" && <section className="settings-panel">
       <div className="settings-panel-head"><div><span className="eyebrow">RECURSOS DO SISTEMA</span><h2>Biblioteca de dependências</h2><p>Veja quanto cada modelo e recurso ocupa, delete o que não estiver usando e baixe de novo quando precisar. Projetos, vozes e áudios nunca são apagados aqui.</p></div><button className="primary-button" onClick={() => void synchronize()} disabled={busy || queueActive || busyItemId !== null}><RefreshCw size={15}/>{queueActive ? "Sincronizando..." : "Sincronizar dependências"}</button></div>
