@@ -35,6 +35,7 @@ import { createFramelabStyle, FRAMELAB_STYLES } from "./features/motion-graphics
 import type { FramelabStyleId } from "./features/motion-graphics/framelab-styles";
 import EditorStylePanel from "./features/motion-graphics/EditorStylePanel";
 import Animation25dPanel from "./features/motion-graphics/Animation25dPanel";
+import CenaLabPanel from "../../cenalab/CenaLabPanel";
 import { anim25dPreset, applyAnim25d, deriveOnsetMarkers, syncElementsToOnsets } from "./features/motion-graphics/animation-2-5d";
 import type { Anim25dConfig } from "./features/motion-graphics/animation-2-5d";
 import { createEditorPanelElements, editorPanelCaptionStyle, withoutEditorPanelElements } from "./features/motion-graphics/editor-panel";
@@ -2392,6 +2393,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
           onPreview={() => void toggleHyperframesPreview()}
           onExport={() => void exportVideo()}
         />
+        <CenaLabPanel projectId={projectId} />
         <div className="editor-panel-head"><div><b>Presets de cena</b><small>Layouts prontos com tipografia e posicionamento definidos.</small></div><span className="preview-live">{SCENE_TEMPLATES.length} MODELOS</span></div>
         <div className="scene-template-list">{SCENE_TEMPLATES.map(template => <article className="scene-template-card" key={template.id}>
           <div className="scene-template-preview" aria-hidden="true">{template.preview}</div>

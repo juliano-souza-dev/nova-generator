@@ -57,6 +57,10 @@ import type {
 import {
   createEditorPanelElements, EDITOR_PANEL_STYLES, withoutEditorPanelElements,
 } from "../motion-graphics/editor-panel";
+import {
+  applyOp as cenalabApplyOp, criarProjeto as cenalabCriarProjeto,
+  projetoDemoCenaLab, OPERACOES as CENALAB_OPERACOES,
+} from "../../../../cenalab/core";
 import type { EditorPanelStyleId } from "../motion-graphics/editor-panel";
 import {
   ANIM_25D_PRESETS, applyAnim25d, deriveOnsetMarkers, syncElementsToOnsets,
@@ -889,6 +893,49 @@ export function applyAiEditOps(
           preset, camera: isRecord(rawOp.camera) ? rawOp.camera : undefined, aiMode: true,
         }, { startMs, endMs });
         applied += 1;
+        break;
+      }
+      case "cenalab_op": {
+        // CenaLab integrado: operação nomeada do Modo IA sobre o projeto
+        // CenaLab deste projeto do Nova (mesmo estado do painel, sem F5).
+        // op: "criar_projeto" | "demo" | qualquer operação do núcleo CenaLab.
+        const cenalabOp = asString(rawOp.cenalabOp) ?? asString(rawOp.operation);
+        if (!cenalabOp) {
+          errors.push(`${label} (cenalab_op): falta "cenalabOp" (criar_projeto|demo|${CENALAB_OPERACOES.join("|")}).`);
+          break;
+        }
+        try {
+          const storageKey = "ttk-creator:cenalab:" + (asString(rawOp.projectId) ?? "default");
+          const store = (globalThis as any).localStorage as Storage | undefined;
+          let projeto: any = null;
+          try { const raw = store?.getItem(storageKey); projeto = raw ? JSON.parse(raw) : null; } catch { projeto = null; }
+          if (cenalabOp === "criar_projeto") {
+            projeto = cenalabCriarProjeto(isRecord(rawOp.params) ? rawOp.params : { nome: "Animação CenaLab" });
+          } else if (cenalabOp === "demo") {
+            projeto = projetoDemoCenaLab();
+          } else {
+            if (!projeto) projeto = cenalabCriarProjeto({ nome: "Animação CenaLab" });
+            projeto = cenalabApplyOp(projeto, {
+              op: cenalabOp,
+              params: isRecord(rawOp.params) ? rawOp.params : {},
+              ator: "jokeborg",
+            }).projeto;
+          }
+          try { store?.setItem(storageKey, JSON.stringify(projeto)); } catch { /* cache */ }
+          // Planos viram cartões na timeline: câmera/tempo visíveis no editor.
+          for (const plano of projeto.planos ?? []) {
+            const id = `cenalab-${plano.id}`;
+            const base = createMotionElement("lower-third", Math.round(plano.inicio * 1000), Math.round(plano.fim * 1000));
+            upsertElement(normalizeElement({
+              ...base, id, kind: "lower-third",
+              text: `CenaLab · Plano ${plano.ordem} · ${plano.lenteMm}mm · ${plano.movimento?.tipo || "parada"}`,
+            } as never));
+            lastTouchedElementId = id;
+          }
+          applied += 1;
+        } catch (error) {
+          errors.push(`${label} (cenalab_op): ${error instanceof Error ? error.message : String(error)}`);
+        }
         break;
       }
       case "add_element": {

@@ -1658,3 +1658,23 @@ o export TTK/FFmpeg continua como fallback (aproximação).
 Templates motion em `MOTION_TEMPLATES` (Inglês em 1 minuto 60s,
 Expressão em contextos, Tente falar, Cena de filme explicada);
 `inglesEmUmMinutoComposition` monta o formato de 60.000 ms.
+
+## CenaLab integrado (v0.4.22, 27/12/2026)
+
+CenaLab virou módulo leve dentro do Nova (Modelos → CenaLab), sem
+servidor separado: pipeline de 9 etapas, fichas, planos com câmera,
+portões (roteiro aprovado antes de voz, fichas vistas, animatic
+aprovado antes de geração/especificação) e log auditável. Estado por
+projeto do Nova; painel reflete ops do Modo IA sem F5.
+
+Op do Editar como IA: `{"op":"cenalab_op","projectId":"<id>","cenalabOp":"demo"}`
+ou `"criar_projeto"` / qualquer operação nomeada do núcleo
+(`definir_roteiro`, `aprovar_roteiro`, `definir_estilo`,
+`adicionar_ficha`, `criar_plano`, `definir_camera`,
+`adicionar_entidade`, `definir_keyframe`, `aprovar_animatic`,
+`avancar_etapa`, `registrar_job_geracao`, `registrar_take`,
+`registrar_qa_take`, `escolher_take`, `definir_timeline`,
+`definir_audio`, `registrar_export`, `autorizar_postagem`, …) com
+`params`. Planos viram cartões lower-third na timeline (tempo/câmera).
+Especificação por plano sai pelo painel (.md); MP4 do rascunho nunca
+sobe para o modelo de vídeo.
