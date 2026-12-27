@@ -68,6 +68,10 @@ import {
 import { normalizeDepth25dTag } from "../motion-graphics/depth-2-5d";
 import { normalizeRigTag } from "../motion-graphics/rig";
 import {
+  LESSON_CARD_PREFIX, lessonCards, normalizeLessonBlocks,
+  normalizeLessonChapters, validateLessonChapters,
+} from "../video-format";
+import {
   buildNovelinhaAssembly,
   NOVELINHA_ID_PREFIX,
   parseNovelinhaPlan,
@@ -857,6 +861,28 @@ export function applyAiEditOps(
         const rest = items.filter(item => item.kind !== "background");
         nextElements = [...backgrounds, ...withoutEditorPanelElements(nextElements), ...rest];
         lastTouchedElementId = rest[0]?.id ?? items[0]?.id ?? null;
+        applied += 1;
+        break;
+      }
+      case "apply_youtube_lesson": {
+        // Aula longa YouTube (16:9): capítulos + blocos cena/explicação/
+        // exemplo/shadowing/prática/CTA viram cards horizontais marcados
+        // (yt-lesson-*); reaplicar substitui só os marcados, sem tocar
+        // legendas nem textos manuais. Capítulos fora das regras do
+        // YouTube geram aviso, mas os cards entram mesmo assim.
+        const chapters = normalizeLessonChapters(rawOp.chapters);
+        const blocks = normalizeLessonBlocks(rawOp.blocks);
+        if (!chapters.length && !blocks.length) {
+          errors.push(`${label} (apply_youtube_lesson): informe "chapters" e/ou "blocks" válidos.`);
+          break;
+        }
+        for (const problem of validateLessonChapters(chapters)) {
+          errors.push(`${label} (apply_youtube_lesson) aviso de capítulo: ${problem}`);
+        }
+        next = next.filter(item => item.isCaption || !item.id.startsWith(LESSON_CARD_PREFIX));
+        for (const card of lessonCards(chapters, blocks)) {
+          upsert(newTextLayer(card.id, { ...card }));
+        }
         applied += 1;
         break;
       }

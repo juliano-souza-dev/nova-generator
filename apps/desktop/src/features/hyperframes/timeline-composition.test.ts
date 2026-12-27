@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildTimelineComposition, inglesEmUmMinutoComposition } from "./timeline-composition";
+import { VIDEO_FORMATS } from "../ttk/legacy/features/video-format";
 
 const base = {
   clips: [{ id: "c1", assetId: "v1", sourceStartMs: 39200, sourceEndMs: 55500, timelineStartMs: 0, volume: 100 }],
@@ -22,6 +23,16 @@ describe("timeline -> HyperFrames", () => {
     expect(exp).toContain("assets/gsap.min.js");
     expect(exp).not.toContain("previewDriver");
     expect(prev).toContain("previewDriver");
+  });
+  it("aula longa YouTube compõe em 1920×1080; vertical segue 1080×1920", () => {
+    const yt = buildTimelineComposition({ ...base, format: VIDEO_FORMATS["youtube-lesson"], fitToViewport: true });
+    expect(yt).toContain('data-width="1920" data-height="1080"');
+    expect(yt).toContain('data-resolution="landscape"');
+    expect(yt).toContain("width:1920px;height:1080px;object-fit:contain");
+    expect(yt).toContain("innerWidth / 1920, innerHeight / 1080");
+    const ttk = buildTimelineComposition(base);
+    expect(ttk).toContain('data-width="1080" data-height="1920"');
+    expect(ttk).toContain('data-resolution="portrait"');
   });
   it("karaoke marca cumulativo sem preset de entrada", () => {
     const html = buildTimelineComposition({ ...base, motion: [{ ...base.motion[0], isCaption: true, captionMode: "karaoke" as const, captionEnglish: "shop for girls", captionWords: [

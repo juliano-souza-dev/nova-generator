@@ -377,7 +377,7 @@ export type ProjectAiState = { projects: { id: string; name: string; status: str
  * curtos gerados fora). Abre com open_project; não vira lição iHub, não
  * tem cues de lição e não é origem de create_tiktok_project. */
 const isVideoProject = (p: { project_type: string }) =>
-  p.project_type === "ttk_media" || p.project_type === "novelinha";
+  p.project_type === "ttk_media" || p.project_type === "novelinha" || p.project_type === "youtube_lesson";
 export function applyProjectOps(initial: ProjectAiState, content: string): AiOpResult<ProjectAiState> {
   return boxRun(initial, content, "projects", (box, op, actions) => {
     const s = box.state;
@@ -386,7 +386,7 @@ export function applyProjectOps(initial: ProjectAiState, content: string): AiOpR
       case "create_project": {
         const name = str(op.name)?.trim(); if (!name) return "name é obrigatório.";
         const type = str(op.projectType) ?? "ttk_media";
-        if (!["ttk_media", "novelinha", "original"].includes(type)) return "projectType: ttk_media | novelinha | original.";
+        if (!["ttk_media", "novelinha", "youtube_lesson", "original"].includes(type)) return "projectType: ttk_media | novelinha | youtube_lesson | original.";
         actions.push({ type: "create_project", name, projectType: type, open: op.open !== false }); return null;
       }
       case "rename_project": {

@@ -40,11 +40,12 @@ struct Project {
 
 fn default_project_type() -> String { "original".into() }
 
-/// Projetos de vídeo (timeline TTK): "ttk_media" (TikTok) e "novelinha"
-/// (clipes curtos gerados fora, montagem/legendas/animações no Nova).
-/// Ambos nascem com ttk_project_id e nunca são projeto de mídia única.
+/// Projetos de vídeo (timeline TTK): "ttk_media" (TikTok vertical),
+/// "novelinha" (clipes curtos gerados fora) e "youtube_lesson" (aula
+/// longa 16:9 no mesmo editor, canvas 1920x1080). Todos nascem com
+/// ttk_project_id e nunca são projeto de mídia única.
 fn is_video_project_type(project_type: &str) -> bool {
-    matches!(project_type, "ttk_media" | "novelinha")
+    matches!(project_type, "ttk_media" | "novelinha" | "youtube_lesson")
 }
 
 fn projects_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -148,7 +149,7 @@ fn create_project(app: tauri::AppHandle, name: String, project_type: String) -> 
     let name = name.trim();
     if name.is_empty() { return Err("Informe um nome para o projeto.".into()); }
     if name.chars().count() > 80 { return Err("O nome deve ter no máximo 80 caracteres.".into()); }
-    if !["ttk_media", "novelinha", "original"].contains(&project_type.as_str()) { return Err("Tipo de projeto inválido.".into()); }
+    if !["ttk_media", "novelinha", "youtube_lesson", "original"].contains(&project_type.as_str()) { return Err("Tipo de projeto inválido.".into()); }
     let ttk_project_id = if is_video_project_type(&project_type) {
         Some(app.state::<state::AppState>().projects.create(name)?.id)
     } else { None };

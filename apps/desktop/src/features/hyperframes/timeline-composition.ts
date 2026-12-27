@@ -24,6 +24,7 @@ import type { LayerKeyframes } from "../ttk/legacy/features/motion-graphics/keyf
 import { anim25dTransformAt } from "../ttk/legacy/features/motion-graphics/animation-2-5d";
 import { depthCanvasConfig, depthRuntimeScript } from "../ttk/legacy/features/motion-graphics/depth-2-5d";
 import { rigCanvasConfig, rigRuntimeScript } from "../ttk/legacy/features/motion-graphics/rig";
+import { VIDEO_FORMATS, type VideoFormat } from "../ttk/legacy/features/video-format";
 
 export type TimelineCompositionInput = {
   clips: TimelineClip[];
@@ -34,6 +35,8 @@ export type TimelineCompositionInput = {
   imageOverlays: ImageOverlay[];
   motionElements: MotionElement[];
   durationMs: number;
+  /** Canvas do formato (vertical 1080×1920 padrão; aula longa 1920×1080). */
+  format?: VideoFormat;
   /** Export: "assets/gsap.min.js" (local). Preview: CDN ou mesmo caminho. */
   gsapSrc?: string;
   /** Preview no editor: escala p/ caber e dirige playhead/mídia sozinho. */
@@ -68,7 +71,7 @@ const EASE: Record<string, string> = {
   easeInOut: "power2.inOut", easeOutExpo: "expo.out", easeOutBack: "back.out(1.7)",
 };
 
-function keyframeTweens(id: string, item: { x: number; y: number; startMs: number }, keyframes?: LayerKeyframes): Tween[] {
+function keyframeTweens(id: string, item: { x: number; y: number; startMs: number }, keyframes?: LayerKeyframes, format: VideoFormat = VIDEO_FORMATS.vertical): Tween[] {
   if (!keyframes) return [];
   const tweens: Tween[] = [];
   const depthTweens: Array<{ id: string; start: number; dur: number }> = [];
@@ -84,8 +87,8 @@ function keyframeTweens(id: string, item: { x: number; y: number; startMs: numbe
       });
     }
   };
-  prop("x", v => ({ x: (v - item.x) / 100 * 1080 }));
-  prop("y", v => ({ y: (v - item.y) / 100 * 1920 }));
+  prop("x", v => ({ x: (v - item.x) / 100 * format.width }));
+  prop("y", v => ({ y: (v - item.y) / 100 * format.height }));
   prop("scale", v => ({ scale: v }));
   prop("rotation", v => ({ rotation: v }));
   prop("opacity", v => ({ opacity: v }));
@@ -156,6 +159,8 @@ function accentHtml(text: string, color: string, accent: string, units: boolean)
 }
 
 export function buildTimelineComposition(input: TimelineCompositionInput): string {
+  const format = input.format ?? VIDEO_FORMATS.vertical;
+  const W = format.width, H = format.height;
   const duration = Math.max(0.1, sec(input.durationMs));
   const tweens: Tween[] = [];
   const depthTweens: Array<{ id: string; start: number; dur: number }> = [];
@@ -176,11 +181,11 @@ export function buildTimelineComposition(input: TimelineCompositionInput): strin
     const id = `clip-${safeId(clip.id)}`;
     const volume = clip.muted ? 0 : Math.max(0, Math.min(3.98, (clip.volume ?? 100) / 100));
     if (asset.kind === "video") {
-      layers.push(`<video id="${id}" class="clip" src="${esc(src)}" data-start="${f3(start)}" data-duration="${f3(dur)}" data-media-start="${f3(sec(clip.sourceStartMs))}" data-track-index="${track++}" ${volume > 0 ? `data-has-audio="true" data-volume="${f3(volume)}"` : "muted"} playsinline style="position:absolute;left:0;top:0;width:1080px;height:1920px;object-fit:contain;background:#000;z-index:1"></video>`);
+      layers.push(`<video id="${id}" class="clip" src="${esc(src)}" data-start="${f3(start)}" data-duration="${f3(dur)}" data-media-start="${f3(sec(clip.sourceStartMs))}" data-track-index="${track++}" ${volume > 0 ? `data-has-audio="true" data-volume="${f3(volume)}"` : "muted"} playsinline style="position:absolute;left:0;top:0;width:${W}px;height:${H}px;object-fit:contain;background:#000;z-index:1"></video>`);
     } else if (asset.kind === "audio") {
       layers.push(`<audio id="${id}" class="clip" src="${esc(src)}" data-start="${f3(start)}" data-duration="${f3(dur)}" data-media-start="${f3(sec(clip.sourceStartMs))}" data-volume="${f3(volume)}" data-track-index="${track++}"></audio>`);
     } else {
-      layers.push(`<img id="${id}" class="clip" src="${esc(src)}" data-start="${f3(start)}" data-duration="${f3(dur)}" data-track-index="${track++}" style="position:absolute;left:0;top:0;width:1080px;height:1920px;object-fit:contain;z-index:1"/>`);
+      layers.push(`<img id="${id}" class="clip" src="${esc(src)}" data-start="${f3(start)}" data-duration="${f3(dur)}" data-track-index="${track++}" style="position:absolute;left:0;top:0;width:${W}px;height:${H}px;object-fit:contain;z-index:1"/>`);
     }
   }
 
@@ -192,7 +197,7 @@ export function buildTimelineComposition(input: TimelineCompositionInput): strin
     if (item.kind === "progress-bar") {
       inner = `<div class="anim" style="width:100%;height:100%;background:${esc(item.backgroundColor)}"><div id="${id}-fill" style="height:100%;width:0;background:${esc(item.color)}"></div></div>`;
       tweens.push({ target: `#${id}-fill`, from: { width: "0%" }, to: { width: "100%" }, at: 0, duration: duration, ease: "none" });
-      layers.push(`<div id="${id}" class="clip" data-start="0" data-duration="${f3(duration)}" data-track-index="${track++}" style="position:absolute;left:32px;width:810px;${item.progressPosition === "top" ? "top:200px" : "bottom:326px"};height:${Math.max(6, item.height)}px;z-index:40">${inner}</div>`);
+      layers.push(`<div id="${id}" class="clip" data-start="0" data-duration="${f3(duration)}" data-track-index="${track++}" style="position:absolute;left:${Math.round(W * 0.03)}px;width:${Math.round(W * 0.75)}px;${item.progressPosition === "top" ? `top:${Math.round(H * 0.104)}px` : `bottom:${Math.round(H * 0.17)}px`};height:${Math.max(6, item.height)}px;z-index:40">${inner}</div>`);
       continue;
     }
     if (item.kind === "background") {
@@ -212,7 +217,7 @@ export function buildTimelineComposition(input: TimelineCompositionInput): strin
     if (item.entrance === "slide-left") tweens.push({ target: `#${id} .anim`, from: { x: -260, opacity: 0 }, to: { x: 0, opacity: 1 }, at: start, duration: entrance, ease: "power3.out" });
     if (item.entrance === "slide-up") tweens.push({ target: `#${id} .anim`, from: { y: 160, opacity: 0 }, to: { y: 0, opacity: 1 }, at: start, duration: entrance, ease: "power3.out" });
     if (item.entrance === "pop") tweens.push({ target: `#${id} .anim`, from: { scale: 0.4, opacity: 0 }, to: { scale: 1, opacity: 1 }, at: start, duration: entrance, ease: "back.out(1.9)" });
-    tweens.push(...keyframeTweens(id, item, item.keyframes));
+    tweens.push(...keyframeTweens(id, item, item.keyframes, format));
     tweens.push(...cam25dTween(id, item));
     layers.push(`<div id="${id}" class="clip" data-start="${f3(start)}" data-duration="${f3(dur)}" data-track-index="${track++}" style="position:absolute;left:${item.x}%;top:${item.y}%;width:${item.width}px;height:${item.height}px;transform:translate(-50%,-50%);z-index:20">${wrapCam25d(item, inner)}</div>`);
   }
@@ -273,9 +278,11 @@ export function buildTimelineComposition(input: TimelineCompositionInput): strin
         .replace(/\n/g, "<br/>");
     }
     tweens.push(...presetTweens(id, item));
-    tweens.push(...keyframeTweens(id, item, item.isCaption ? undefined : item.keyframes));
+    tweens.push(...keyframeTweens(id, item, item.isCaption ? undefined : item.keyframes, format));
     if (item.exitFade) tweens.push({ target: `#${id} .anim`, from: { opacity: 1 }, to: { opacity: 0 }, at: Math.max(start, start + dur - 0.25), duration: 0.25, ease: "power1.in" });
-    const width = item.isCaption ? Math.min(810, (item.captionWidth ?? 75) / 100 * 1080) : 810;
+    const width = item.isCaption
+      ? Math.min(format.cardMaxWidthPx, (item.captionWidth ?? format.caption.widthPct) / 100 * W)
+      : format.cardMaxWidthPx;
     const box = item.isCaption
       ? `background:${rgba(item.captionBackgroundColor || "#0b1425", item.captionBackgroundOpacity ?? 0.94)};padding:${item.captionPaddingEm ?? 0.32}em .55em;border-radius:24px;`
       : "text-shadow:0 3px 18px rgba(0,0,0,.85),0 1px 3px rgba(0,0,0,.9);";
@@ -284,19 +291,19 @@ export function buildTimelineComposition(input: TimelineCompositionInput): strin
 
   const fit = input.fitToViewport;
   return `<!doctype html>
-<html lang="pt-BR" data-resolution="portrait">
+<html lang="pt-BR" data-resolution="${W >= H ? "landscape" : "portrait"}">
 <head>
 <meta charset="UTF-8"/>
-<meta name="viewport" content="width=1080, height=1920"/>
+<meta name="viewport" content="width=${W}, height=${H}"/>
 <script src="${esc(input.gsapSrc ?? "assets/gsap.min.js")}"></script>
 <style>
 *{margin:0;padding:0;box-sizing:border-box}
-html,body{width:1080px;height:1920px;overflow:hidden;background:#000;font-family:Arial,Helvetica,sans-serif}
-#root{width:1080px;height:1920px;position:relative;overflow:hidden;transform-origin:top left}
+html,body{width:${W}px;height:${H}px;overflow:hidden;background:#000;font-family:Arial,Helvetica,sans-serif}
+#root{width:${W}px;height:${H}px;position:relative;overflow:hidden;transform-origin:top left}
 </style>
 </head>
 <body>
-<div id="root" data-composition-id="main" data-start="0" data-duration="${f3(duration)}" data-width="1080" data-height="1920">
+<div id="root" data-composition-id="main" data-start="0" data-duration="${f3(duration)}" data-width="${W}" data-height="${H}">
 ${layers.join("\n")}
 </div>
 <script>
@@ -319,7 +326,7 @@ window.__timelines["main"] = tl;
 ${fit ? `
 (function previewDriver() {
   var root = document.getElementById("root");
-  function fit() { var s = Math.min(innerWidth / 1080, innerHeight / 1920); root.style.transform = "scale(" + s + ")"; }
+  function fit() { var s = Math.min(innerWidth / ${W}, innerHeight / ${H}); root.style.transform = "scale(" + s + ")"; }
   addEventListener("resize", fit); fit();
   var clips = Array.prototype.slice.call(document.querySelectorAll(".clip"));
   var fixed = parseFloat(new URLSearchParams(location.search).get("t") || "NaN");

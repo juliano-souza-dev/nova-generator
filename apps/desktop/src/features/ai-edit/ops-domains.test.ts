@@ -565,7 +565,7 @@ assert.equal(nov.applied, 2); assert.equal(nov.errors.length, 6);
 assert.deepEqual(nov.actions[0], { type: "create_project",
   name: "Novelinha — Ep. 2", projectType: "novelinha", open: true });
 assert.deepEqual(nov.actions[1], { type: "open_project", id: "nov-1" });
-assert.ok(nov.errors[0].includes("ttk_media | novelinha | original"));
+assert.ok(nov.errors[0].includes("ttk_media | novelinha | youtube_lesson | original"));
 assert.ok(nov.errors[1].includes("novelinha abre com open_project"));
 assert.ok(nov.errors[2].includes("novelinha") && nov.errors[2].includes("send_to_ihub"));
 assert.ok(nov.errors[3].includes("novelinha") && nov.errors[3].includes("update_ihub_cues"));

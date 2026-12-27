@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { desktopApi, isDesktopRuntime } from "./services/desktop-api";
 import EditorWorkspace, { supportedLucideIconNames } from "./EditorWorkspace";
+import { VIDEO_FORMATS, type VideoFormat } from "./features/video-format";
 import type { MediaAsset, Project } from "./shared/types";
 import { useTranscription } from "./features/transcription/useTranscription";
 import { useYoutubeImport } from "./features/youtube/useYoutubeImport";
@@ -13,7 +14,7 @@ import { Clapperboard, LayoutGrid, Film, GraduationCap, Plus, Search, FolderOpen
 const formatDuration = (n?:number|null) => !n ? "Duração não informada" : Math.floor(n/60000)+":"+String(Math.floor(n/1000)%60).padStart(2,"0");
 const formatTimecode = (n:number) => Math.floor(n/60000)+":"+String(Math.floor(n/1000)%60).padStart(2,"0")+"."+String(Math.floor(n%1000)).padStart(3,"0");
 
-export default function App({ embeddedProjectId, onBack }: { embeddedProjectId: string; onBack?: () => void }) {
+export default function App({ embeddedProjectId, format = VIDEO_FORMATS.vertical, onBack }: { embeddedProjectId: string; format?: VideoFormat; onBack?: () => void }) {
   const [projects,setProjects] = useState<Project[]>([]);
   const [name,setName] = useState("");
   const [search,setSearch] = useState("");
@@ -32,7 +33,7 @@ export default function App({ embeddedProjectId, onBack }: { embeddedProjectId: 
     progress, setProgress, youtubeCache, setYoutubeCache, trimStartMs, setTrimStartMs,
     trimEndMs, setTrimEndMs, trimBusy, trimVideoRef, outputRatio, setOutputRatio, frameMode, setFrameMode, frameColor, setFrameColor,
     inspectYoutube, downloadYoutube, confirmYoutubeTrim
-  } = useYoutubeImport({ project: activeProject, setAssets, setBusy, setError, setNotice, setMediaModal });
+  } = useYoutubeImport({ project: activeProject, setAssets, setBusy, setError, setNotice, setMediaModal, defaultRatio: format.id === "youtube-lesson" ? "16:9" : "9:16" });
   const sceneSpecProjectInput = useRef<HTMLInputElement|null>(null);
   const {
     transcriptionAssetId, setTranscriptionAssetId,
@@ -201,7 +202,7 @@ export default function App({ embeddedProjectId, onBack }: { embeddedProjectId: 
         </> : activeProject ? <>
         {error&&!mediaModal&&<div className="error editor-error">{error}</div>}
         {notice&&<div className="notice"><CheckCircle2 size={15}/>{notice}</div>}
-        <EditorWorkspace projectId={activeProject.id} assets={assets} onAddMedia={()=>{setMediaTab("local");setMediaModal(true);}} onAssetsImported={imported=>setAssets(current=>[...imported,...current.filter(asset=>!imported.some(item=>item.id===asset.id))])} onStartTranscription={openTranscriptionForClip} transcription={{transcriptionAssetId,setTranscriptionAssetId,transcriptionContext,setTranscriptionContext,transcriptionMessage,setTranscriptionMessage,transcriptionLanguage,setTranscriptionLanguage,transcriptionModel,setTranscriptionModel,transcriptionBusy,transcriptionProgress,setTranscriptionProgress,transcribeSelectedMedia,transcriptionResult,transcriptionTranslations,alignmentBusy,externalPackageBusy,externalSourceHash,transcriptionInserted,openTranscriptionForClip,loadExistingTranscript,alignTranscriptionWords,downloadExternalPackage,importExternalTranslation,insertTranscription,updateTranscriptionCue}}/>
+        <EditorWorkspace projectId={activeProject.id} format={format} assets={assets} onAddMedia={()=>{setMediaTab("local");setMediaModal(true);}} onAssetsImported={imported=>setAssets(current=>[...imported,...current.filter(asset=>!imported.some(item=>item.id===asset.id))])} onStartTranscription={openTranscriptionForClip} transcription={{transcriptionAssetId,setTranscriptionAssetId,transcriptionContext,setTranscriptionContext,transcriptionMessage,setTranscriptionMessage,transcriptionLanguage,setTranscriptionLanguage,transcriptionModel,setTranscriptionModel,transcriptionBusy,transcriptionProgress,setTranscriptionProgress,transcribeSelectedMedia,transcriptionResult,transcriptionTranslations,alignmentBusy,externalPackageBusy,externalSourceHash,transcriptionInserted,openTranscriptionForClip,loadExistingTranscript,alignTranscriptionWords,downloadExternalPackage,importExternalTranslation,insertTranscription,updateTranscriptionCue}}/>
         </> : <div className="empty"><b>{opening ? "Abrindo projeto..." : "Não foi possível abrir este projeto"}</b>{!opening && <><p>{error || "O projeto pode ter sido removido ou estar corrompido."}</p><button className="primary" onClick={onBack}><ArrowLeft size={15}/> Voltar aos projetos</button></>}</div>}
         <footer>FRAME LAB · FEITO PARA IDEIAS EM MOVIMENTO <span>EARLY ACCESS · 0.2.0</span></footer>
       </div>
@@ -226,7 +227,7 @@ export default function App({ embeddedProjectId, onBack }: { embeddedProjectId: 
           <div><label className="eyebrow muted">PREPARAÇÃO DO VÍDEO</label><h2 id="youtube-trim-title">Ajuste o trecho e o formato</h2><p>{youtubeCache.title}</p></div>
           <button className="close" type="button" disabled={trimBusy} onClick={()=>setYoutubeCache(null)}><X size={18}/></button>
         </header>
-        <div className={"youtube-format-preview " + (frameMode==="blur"?"blur-background":"")} style={{aspectRatio:"9 / 16",backgroundColor:frameMode==="color"?frameColor:"#000000"}}>
+        <div className={"youtube-format-preview " + (frameMode==="blur"?"blur-background":"")} style={{aspectRatio:`${format.width} / ${format.height}`,backgroundColor:frameMode==="color"?frameColor:"#000000"}}>
           {frameMode==="blur"&&<video className="youtube-format-preview-background" src={convertFileSrc(youtubeCache.filePath)} muted playsInline preload="metadata" aria-hidden="true"/>}
           <video ref={trimVideoRef} className="youtube-trim-preview" src={convertFileSrc(youtubeCache.filePath)} controls preload="metadata"
             onPlay={event=>{const bg=event.currentTarget.parentElement?.querySelector(".youtube-format-preview-background") as HTMLVideoElement|null;if(bg){bg.currentTime=event.currentTarget.currentTime;void bg.play().catch(()=>{});}}}
@@ -237,7 +238,7 @@ export default function App({ embeddedProjectId, onBack }: { embeddedProjectId: 
         </div>
         <section className="youtube-format-panel">
           <div><label className="eyebrow muted">FORMATO DE SAÍDA</label><h3>Prepare para a plataforma</h3><p>Escolha o formato antes de abrir o editor. A cena original será preservada, sem cortes.</p></div>
-          <div className="youtube-format-options"><button type="button" className="selected" aria-pressed="true">9:16 · Vertical</button></div>
+          <div className="youtube-format-options"><button type="button" className="selected" aria-pressed="true">{format.id === "youtube-lesson" ? "16:9 · Aula longa" : "9:16 · Vertical"}</button></div>
           {outputRatio!=="original"&&<div className="youtube-frame-options">
             <label>Como preencher o espaço
               <select value={frameMode} onChange={event=>setFrameMode(event.target.value as "blur"|"contain"|"color")}>
@@ -248,7 +249,7 @@ export default function App({ embeddedProjectId, onBack }: { embeddedProjectId: 
             </label>
             {frameMode==="color"&&<label className="youtube-color-picker">Cor <input type="color" value={frameColor} onChange={event=>setFrameColor(event.target.value)}/></label>}
           </div>}
-          <small className="youtube-format-hint">O editor do TTK trabalha em 9:16 (1080 × 1920). Outros formatos exigem a adaptação do canvas e da exportação completa, por isso não são oferecidos aqui para evitar cortes inesperados.</small>
+          <small className="youtube-format-hint">{format.id === "youtube-lesson" ? "Projeto de aula longa: o editor trabalha em 16:9 (1920 × 1080), com o mesmo canvas no preview e na exportação." : "Projeto vertical: o editor trabalha em 9:16 (1080 × 1920), com o mesmo canvas no preview e na exportação."}</small>
         </section>
         <div className="youtube-trim-time"><span>INÍCIO <b>{formatTimecode(trimStartMs)}</b></span><span>FIM <b>{formatTimecode(trimEndMs)}</b></span><span>DURAÇÃO <b>{formatTimecode(Math.max(0,trimEndMs-trimStartMs))}</b></span></div>
         <div className="youtube-trim-range">

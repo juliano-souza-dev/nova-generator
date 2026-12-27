@@ -11,9 +11,11 @@ type Options = {
   setError: Dispatch<SetStateAction<string>>;
   setNotice: Dispatch<SetStateAction<string>>;
   setMediaModal: Dispatch<SetStateAction<boolean>>;
+  /** Formato do projeto: aula longa prepara o trecho em 16:9. */
+  defaultRatio?: "9:16" | "16:9";
 };
 
-export function useYoutubeImport({ project, setAssets, setBusy, setError, setNotice, setMediaModal }: Options) {
+export function useYoutubeImport({ project, setAssets, setBusy, setError, setNotice, setMediaModal, defaultRatio = "9:16" }: Options) {
   const [youtubeUrl, setYoutubeUrl] = useState("");
   const [youtubeInfo, setYoutubeInfo] = useState<YoutubeInspection | null>(null);
   const [quality, setQuality] = useState(0); // 0 = melhor resolução (padrão)
@@ -22,7 +24,7 @@ export function useYoutubeImport({ project, setAssets, setBusy, setError, setNot
   const [trimStartMs, setTrimStartMs] = useState(0);
   const [trimEndMs, setTrimEndMs] = useState(0);
   const [trimBusy, setTrimBusy] = useState(false);
-  const [outputRatio, setOutputRatio] = useState<"9:16" | "16:9" | "1:1" | "original">("9:16");
+  const [outputRatio, setOutputRatio] = useState<"9:16" | "16:9" | "1:1" | "original">(defaultRatio);
   const [frameMode, setFrameMode] = useState<"blur" | "contain" | "color">("blur");
   const [frameColor, setFrameColor] = useState("#000000");
   const trimVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -72,9 +74,9 @@ export function useYoutubeImport({ project, setAssets, setBusy, setError, setNot
     setTrimBusy(true);
     setError("");
     try {
-      const asset = await runTrackedTask("trim", "Preparando vídeo em 9:16", () => desktopApi.trimYoutubeCache(project.id, youtubeCache.videoId, trimStartMs, trimEndMs, outputRatio, frameMode, frameColor));
+      const asset = await runTrackedTask("trim", `Preparando vídeo em ${outputRatio}`, () => desktopApi.trimYoutubeCache(project.id, youtubeCache.videoId, trimStartMs, trimEndMs, outputRatio, frameMode, frameColor));
       setAssets(current => [asset, ...current]);
-      setNotice("Trecho preparado em 9:16 e importado para a biblioteca. A imagem original foi preservada, com preenchimento de fundo. O download original permanece no cache temporário por até 7 dias.");
+      setNotice(`Trecho preparado em ${outputRatio} e importado para a biblioteca. A imagem original foi preservada, com preenchimento de fundo. O download original permanece no cache temporário por até 7 dias.`);
       setYoutubeCache(null);
       setYoutubeUrl("");
       setYoutubeInfo(null);

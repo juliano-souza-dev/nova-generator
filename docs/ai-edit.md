@@ -376,6 +376,42 @@ na ação `falar`; sem amps, padrão determinístico de visemas).
 { "op": "apply_rig", "overlayId": "<id>", "rig": null }
 ```
 
+### `apply_youtube_lesson` (aula longa YouTube 16:9)
+
+Projeto do tipo `youtube_lesson` (criar na tela inicial ou via
+`create_project` com `"projectType": "youtube_lesson"`) abre o MESMO
+editor do TTK Media com canvas **1920×1080**: preview, safe area,
+legenda padrão, trim de YouTube em 16:9 e export HyperFrames no mesmo
+formato (preview = export). O motor TTK/FFmpeg continua só vertical —
+na aula longa sem HyperFrames baixado, o export para e avisa em vez de
+entregar 9:16 errado.
+
+A op monta os cards horizontais da aula (marcados `yt-lesson-*`;
+reaplicar substitui só os marcados, sem tocar legendas/textos manuais):
+título de capítulo no topo (3,5s), explicação/exemplo na parte baixa,
+shadowing com "REPETE COMIGO", prática "SUA VEZ" e CTA no centro.
+Capítulos fora das regras do YouTube (primeiro em 00:00, 3+, 10s entre
+eles) geram aviso no status, mas os cards entram.
+
+`chapters[]`: `startMs` ou `startSec`, `title`. `blocks[]`: `kind`
+(`explanation|example|shadowing|practice|cta`), `startMs`/`startSec`,
+`endMs`/`endSec`, `text` (`*palavra*` = destaque). O estado publicado
+(`ai-edit-state.json`) traz `format` e, na aula longa,
+`lessonChapters` + `lessonChaptersText` pronto pra descrição.
+
+```json
+{ "op": "apply_youtube_lesson",
+  "chapters": [
+    { "startMs": 0, "title": "Intro" },
+    { "startSec": 42, "title": "A cena" },
+    { "startSec": 95, "title": "Vocabulário e registro" } ],
+  "blocks": [
+    { "kind": "explanation", "startSec": 100, "endSec": 115, "text": "*much obliged* = thank you formal" },
+    { "kind": "example", "startSec": 116, "endSec": 124, "text": "Much obliged for your help." },
+    { "kind": "shadowing", "startSec": 125, "endSec": 133, "text": "much obliged" },
+    { "kind": "cta", "startSec": 600, "endSec": 615, "text": "Pratique esta cena no iHub English" } ] }
+```
+
 ### `add_element` / `update_element`
 
 Elementos animados são a coleção própria do editor (título animado, faixa
@@ -1079,7 +1115,7 @@ Autosave imediato
 Exemplo: [`examples/ai-edit-cues.json`](examples/ai-edit-cues.json).
 
 ### `projects` — Home de projetos
-Ops: `create_project` (name/projectType ttk_media|original/open),
+Ops: `create_project` (name/projectType ttk_media|novelinha|youtube_lesson|original/open),
 `rename_project` (id ou name + newName), `set_project_status`,
 `open_project`, `delete_project` (exige `confirm:true`).
 **Controle 100% interno (22/12/2026)** — sem clique manual/foreground:

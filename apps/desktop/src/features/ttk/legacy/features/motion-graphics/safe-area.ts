@@ -108,7 +108,7 @@ export function fitFontSizeToSafeBox(
   widthPx = SAFE_TEXT_WIDTH_PX, heightPx = 300, maxLines = 3,
 ): number {
   let size = Math.max(18, Math.min(180, fontSize));
-  const width = Math.max(120, Math.min(SAFE_TEXT_WIDTH_PX, widthPx));
+  const width = Math.max(120, widthPx); // teto é do chamador (formato)
   while (size > 28) {
     const lines = wrappedLineCount(text, size, width);
     if (lines <= maxLines && lines * size * 1.18 <= Math.max(60, heightPx)) break;
