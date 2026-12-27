@@ -77,7 +77,14 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     fs::create_dir_all(&projects_directory)?;
     let media_directory = match crate::runtime::resolve_media_nova_directory(app.handle()) {
         Ok(directory) => Some(directory),
-        Err(error) => { tracing::error!("Não foi possível resolver media pelo Nova Generator integrado do Nova: {error}"); None }
+        Err(error) => {
+            // Fallback: o mesmo diretório que o download gerenciado usa
+            // (nova_runtime root/media). Sem isso, config não sincronizada
+            // deixava o cache do TikTok sem raiz e o recorte falhava mesmo
+            // com o vídeo já baixado.
+            tracing::error!("Não foi possível resolver media pelo Nova Generator integrado do Nova: {error}");
+            crate::nova_runtime::manager::root().ok().map(|root| root.join("media"))
+        }
     };
     let youtube_cache = YoutubeCache::new(media_directory);
     let sound_library_directory = app_data_directory.join("sound-library");

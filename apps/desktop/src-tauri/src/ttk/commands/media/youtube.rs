@@ -1,16 +1,29 @@
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, State};
 use crate::{
-    domain::models::{DownloadProgress, MediaAsset, YoutubeInspection},
-    infrastructure::youtube_downloader::YoutubeDownloader,
+    domain::models::{MediaAsset, YoutubeInspection, YoutubeQuality},
     state::AppState,
 };
 use super::super::export::resolve_ffmpeg_executable;
 
+/// Inspect/download do projeto TikTok usam o MESMO caminho gerenciado do
+/// projeto de cena (media.rs): yt-dlp e FFmpeg provisionados pelo Nova,
+/// com --ffmpeg-location. O caminho antigo procurava yt-dlp/ffmpeg no
+/// PATH do Windows (yt-dlp, py -m yt_dlp) e falhava no PC do Juliano,
+/// obrigando baixar pela cena completa e reimportar o arquivo no TikTok.
 #[tauri::command]
-pub async fn inspect_youtube(url: String) -> Result<YoutubeInspection, String> {
-    tauri::async_runtime::spawn_blocking(move || YoutubeDownloader::inspect(&url))
-        .await
-        .map_err(|error| format!("A consulta do YouTube foi interrompida: {error}"))?
+pub async fn inspect_youtube(app: AppHandle, url: String) -> Result<YoutubeInspection, String> {
+    let info = crate::media::nova_inspect_youtube(app, url).await?;
+    Ok(YoutubeInspection {
+        video_id: info.video_id,
+        url: info.url,
+        title: info.title,
+        channel: info.channel,
+        duration_ms: info.duration_ms,
+        thumbnail: info.thumbnail,
+        qualities: info.qualities.into_iter()
+            .map(|height| YoutubeQuality { height, label: format!("{height}p") })
+            .collect(),
+    })
 }
 
 #[tauri::command]
@@ -21,44 +34,39 @@ pub async fn download_youtube(
     url: String,
     max_height: Option<u32>,
 ) -> Result<MediaAsset, String> {
-    let storage = state.media_storage.clone();
-    let media = state.media.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let progress_app = app.clone();
-        let progress_project = project_id.clone();
-        let (asset, downloaded_file) = YoutubeDownloader::download(
-            &url,
-            &project_id,
-            max_height,
-            &storage,
-            move |progress: DownloadProgress| {
-                let _ = progress_app.emit("youtube-download-progress", progress);
-            },
-        )?;
-        media.register_download(&project_id, &asset, &downloaded_file)?;
-        let _ = app.emit("youtube-download-progress", DownloadProgress {
-            project_id: progress_project,
-            percent: Some(100.0),
-            speed: None,
-            eta: None,
-            status: "completed".into(),
-        });
-        Ok(asset)
-    })
-    .await
-    .map_err(|error| format!("A tarefa de download foi interrompida: {error}"))?
+    let entry = crate::media::nova_prepare_youtube_cache(
+        app.clone(), project_id.clone(), url, max_height,
+    ).await?;
+    let duration_ms = entry.duration_ms
+        .ok_or("O YouTube não informou a duração do vídeo.")?;
+    let asset = trim_youtube_cache(
+        app, state, project_id.clone(), entry.video_id, 0, duration_ms,
+        "original".into(), "blur".into(), "#000000".into(),
+    ).await?;
+    Ok(asset)
 }
 
 
 #[tauri::command]
 pub async fn prepare_youtube_cache(
-    state: State<'_, AppState>,
+    app: AppHandle,
     url: String,
     max_height: Option<u32>,
 ) -> Result<crate::infrastructure::youtube_cache::YoutubeCacheEntry, String> {
-    let cache = state.youtube_cache.clone();
-    tauri::async_runtime::spawn_blocking(move || cache.prepare(&url, max_height.unwrap_or(0)))
-        .await.map_err(|e| format!("A preparação do vídeo foi interrompida: {e}"))?
+    // Mesmo cache compartilhado (<videoId>.mp4/.json) que o recorte lê,
+    // baixado pelo caminho gerenciado — direto no projeto TikTok.
+    let entry = crate::media::nova_prepare_youtube_cache(
+        app, String::new(), url, max_height,
+    ).await?;
+    Ok(crate::infrastructure::youtube_cache::YoutubeCacheEntry {
+        video_id: entry.video_id,
+        title: entry.title,
+        duration_ms: entry.duration_ms,
+        file_path: entry.file_path,
+        last_attempt_at: entry.updated_at,
+        expires_at: entry.expires_at,
+        max_height: entry.max_height,
+    })
 }
 
 #[tauri::command]
