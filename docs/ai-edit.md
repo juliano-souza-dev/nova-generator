@@ -1764,3 +1764,20 @@ ou `"criar_projeto"` / qualquer operação nomeada do núcleo
 `params`. Planos viram cartões lower-third na timeline (tempo/câmera).
 Especificação por plano sai pelo painel (.md); MP4 do rascunho nunca
 sobe para o modelo de vídeo.
+
+## Área de Animação (v0.4.28, 27/12/2026)
+
+Nova área **Animação** na tela inicial e em **Modelos** no editor:
+ANIM-01..ANIM-19, ANIM-08B e técnicas depth/LoRA/Caju Anima Engine,
+cada modo com imagem de prévia, especificação individual
+(`docs/animacoes/<id>.md`) e motor ligado. Aplicar configura preset
+2.5D/câmera nas camadas, sincroniza elementos ao onset da fala e,
+quando a spec pede, cria rig Rafa por troca de assets e/ou depth na
+primeira imagem overlay. CenaLab continua na mesma aba para modos de
+cena. Não inventa roteiro/voz/assets finais nem publica.
+
+Op do Editar como IA:
+`{"op":"apply_animation_mode","mode":"anim-01","projectId":"<id>"}`
+(modos: anim-01..anim-19, anim-08b, tecnica-depth, tecnica-lora,
+tecnica-caju; `rig:false`/`depth:false` desligam os automáticos,
+`camera`/`rig`/`depth` refinam).

@@ -5,6 +5,8 @@ import TaskCenter from "./features/tasks/TaskCenter";
 import AutoUpdater from "./features/updater/AutoUpdater";
 import Settings from "./features/settings/Settings";
 import AudioStudio from "./features/audio/AudioStudio";
+import AnimationArea from "./features/animation/AnimationArea";
+import { animationStorageKey, type AnimationMode } from "./features/animation/catalog";
 import AiEditPanel, { useAiEdit } from "./features/ai-edit/AiEditPanel";
 import { applyProjectOps } from "./features/ai-edit/ops-domains";
 import { subscribeAiActivity } from "./features/ai-edit/reactive";
@@ -19,7 +21,7 @@ import type { IhubSendState } from "./features/ihub/didactics";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowLeft, ArrowRight, Check, Clock3, Copy, FolderKanban, Layers3,
-  Plus, Search, Sparkles, Trash2, X, LayoutGrid, AudioLines, Settings2
+  Plus, Search, Sparkles, Trash2, X, LayoutGrid, AudioLines, Settings2, Clapperboard
 } from "lucide-react";
 
 type ProjectStatus = "in_progress" | "completed";
@@ -33,7 +35,7 @@ type Project = {
   ttk_project_id?: string | null;
   media_asset_id?: string | null;
 };
-type View = "home" | "project" | "settings" | "audio";
+type View = "home" | "project" | "settings" | "audio" | "animation";
 
 function dateLabel(value: string) {
   const date = new Date(value);
@@ -172,6 +174,19 @@ function AppContent() {
     setActiveProject(project); setView("project");
   }
 
+  function applyAnimationToProject(mode: AnimationMode, project: Project) {
+    const key = project.ttk_project_id ?? project.id;
+    try { localStorage.setItem(animationStorageKey(key), mode.id); } catch { /* cache */ }
+    openProject(project);
+  }
+  async function createAnimationProject(mode: AnimationMode) {
+    if (busy) return; setBusy(true); setError("");
+    try {
+      const project = await invoke<Project>("create_project", { name: `${mode.code} — ${mode.name}`, projectType: "ttk_media" });
+      await refreshProjects();
+      applyAnimationToProject(mode, project);
+    } catch (e) { setError(String(e)); } finally { setBusy(false); }
+  }
   const projectsAi = useAiEdit({
     context: "projects",
     state: { version: "1.0", context: "projects", view, production, background: true,
@@ -339,6 +354,16 @@ function AppContent() {
   });
 
 
+  if (view === "animation") {
+    const videoProjects = projects.filter(p => p.ttk_project_id && (p.project_type === "ttk_media" || p.project_type === "novelinha" || p.project_type === "youtube_lesson"));
+    return <div className="home-shell"><TaskCenter />
+      <header className="home-topbar"><div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div>
+      <div className="home-top-actions"><button className="secondary-button" onClick={() => setView("home")}><ArrowLeft size={15}/> Projetos</button><button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={17}/> Novo projeto</button></div></header>
+      <main className="home-content">{error && <div className="error-banner"><span>{error}</span><button onClick={() => setError("")}><X size={15}/></button></div>}
+      <AnimationArea projects={videoProjects.map(p => ({ id: p.id, name: p.name, ttkProjectId: p.ttk_project_id }))}
+        onApplyToProject={(mode, option) => { const project = videoProjects.find(p => p.id === option.id); if (project) applyAnimationToProject(mode, project); }}
+        onCreateProject={mode => void createAnimationProject(mode)} /></main></div>;
+  }
   if (view === "settings") {
     return <div className="home-shell"><TaskCenter />{audioVisited && <div style={{ display: "none" }} aria-hidden="true"><AudioStudio onBack={() => setView("home")} /></div>}<header className="home-topbar"><div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div></header><Settings onBack={() => setView("home")} initialTab={settingsTab} /></div>;
   }
@@ -388,7 +413,7 @@ function AppContent() {
     {audioVisited && <div style={{ display: "none" }} aria-hidden="true"><AudioStudio onBack={() => setView("home")} /></div>}
     <header className="home-topbar">
       <div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div>
-      <div className="home-top-actions"><span className="local-status"><i/> Ambiente local</span><button className="secondary-button" onClick={() => { setAudioVisited(true); setView("audio"); }}><AudioLines size={15}/> Audio Studio</button><button className="secondary-button" onClick={() => { setSettingsTab("voices"); setView("settings"); }}><Settings2 size={15}/> Configurações</button><TaskCenter inline /><button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={17}/> Novo projeto</button></div>
+      <div className="home-top-actions"><span className="local-status"><i/> Ambiente local</span><button className="secondary-button" onClick={() => setView("animation")}><Clapperboard size={15}/> Animação</button><button className="secondary-button" onClick={() => { setAudioVisited(true); setView("audio"); }}><AudioLines size={15}/> Audio Studio</button><button className="secondary-button" onClick={() => { setSettingsTab("voices"); setView("settings"); }}><Settings2 size={15}/> Configurações</button><TaskCenter inline /><button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={17}/> Novo projeto</button></div>
     </header>
     <main className="home-content">
       <section className="overview-head">

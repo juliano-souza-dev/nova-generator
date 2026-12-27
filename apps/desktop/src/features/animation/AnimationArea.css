@@ -1,0 +1,34 @@
+.animation-area{color:#f2eef8;padding:28px;max-width:1440px;margin:0 auto}
+.animation-area.embedded{padding:14px 0;max-width:none}
+.animation-head{display:flex;justify-content:space-between;gap:20px;align-items:flex-start}
+.animation-head h2{font-size:32px;margin:6px 0}.animation-area.embedded .animation-head h2{font-size:20px}
+.animation-head p{color:#aaa3b8;line-height:1.55;max-width:760px}
+.animation-eyebrow,.animation-count{color:#c9b8ff;font-size:11px;font-weight:800;letter-spacing:.14em;display:inline-flex;gap:6px;align-items:center}
+.animation-count{border:1px solid #443b5c;border-radius:999px;padding:7px 11px;white-space:nowrap}
+.animation-project{display:flex;gap:10px;align-items:center;margin:18px 0;color:#c9c2d6;font-size:13px}
+.animation-project select{background:#1b1823;color:#fff;border:1px solid #443b5c;border-radius:9px;padding:9px;min-width:280px}
+.animation-tools{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;margin:18px 0}
+.animation-tools label{display:flex;gap:8px;align-items:center;background:#1b1823;border:1px solid #383146;border-radius:10px;padding:9px 12px}
+.animation-tools input{background:none;border:0;color:#fff;outline:0;min-width:230px}
+.animation-tools>div{display:flex;flex-wrap:wrap;gap:7px}
+.animation-tools button,.animation-actions button{background:#211d2b;color:#e8e2f2;border:1px solid #403a49;border-radius:9px;padding:8px 11px;cursor:pointer}
+.animation-tools button.active,.animation-actions button.primary,.animation-apply-big{background:var(--accent,#a98bed);color:#17131f;border-color:transparent;font-weight:800}
+.animation-message{background:#1e2b24;border:1px solid #35634a;color:#b9f0cf;border-radius:10px;padding:11px 13px;margin-bottom:14px;line-height:1.45}
+.animation-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}
+.animation-area.embedded .animation-grid{grid-template-columns:1fr}
+.animation-card{background:#17151d;border:1px solid #332e40;border-top:3px solid var(--accent);border-radius:16px;overflow:hidden;display:flex;flex-direction:column}
+.animation-card.applied{outline:2px solid var(--accent)}
+.animation-preview{position:relative;border:0;padding:0;background:#000;cursor:pointer}
+.animation-preview img{width:100%;aspect-ratio:8/5;object-fit:cover;display:block}
+.animation-preview span{position:absolute;left:10px;bottom:10px;background:#000a;color:#fff;border-radius:999px;padding:5px 9px;font-size:11px;font-weight:800;display:flex;gap:5px;align-items:center}
+.animation-card-copy{padding:15px;flex:1}.animation-card-copy small{color:var(--accent);font-weight:800;text-transform:uppercase;letter-spacing:.08em}
+.animation-card-copy h3{margin:6px 0}.animation-card-copy p{color:#aaa3b8;line-height:1.5;font-size:13px}
+.animation-engine{display:flex;flex-wrap:wrap;gap:6px}.animation-engine span{font-size:10px;border:1px solid #443b5c;border-radius:999px;padding:4px 7px;color:#d8d0ea}
+.animation-actions{display:flex;gap:8px;padding:0 15px 15px}.animation-actions .primary{flex:1;display:flex;justify-content:center;gap:6px;align-items:center}
+.animation-detail-backdrop{position:fixed;inset:0;background:#000b;z-index:80;display:grid;place-items:center;padding:20px;overflow:auto}
+.animation-detail{position:relative;background:#17151d;border:1px solid #443b5c;border-top:4px solid var(--accent);border-radius:20px;max-width:760px;width:100%;padding:24px;line-height:1.55}
+.animation-detail>img{width:100%;aspect-ratio:8/5;object-fit:cover;border-radius:14px}
+.animation-detail h3{margin:20px 0 5px;color:var(--accent)}.animation-detail p,.animation-detail li{color:#c9c2d6}
+.animation-close{position:absolute;right:14px;top:14px;background:#000a;color:#fff;border:0;border-radius:50%;width:36px;height:36px;cursor:pointer}
+.animation-apply-big{width:100%;border:0;border-radius:11px;padding:13px;cursor:pointer;display:flex;justify-content:center;gap:8px;align-items:center;margin-top:22px}
+@media(max-width:700px){.animation-area{padding:18px}.animation-head{display:block}.animation-count{margin-top:12px}.animation-tools input{min-width:160px}}

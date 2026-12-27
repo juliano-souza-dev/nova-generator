@@ -67,6 +67,8 @@ import {
 } from "../motion-graphics/animation-2-5d";
 import { normalizeDepth25dTag } from "../motion-graphics/depth-2-5d";
 import { normalizeRigTag } from "../motion-graphics/rig";
+import { animationModeById, ANIMATION_MODES } from "../../../../animation/catalog";
+import { DEFAULT_DEPTH_25D } from "../motion-graphics/depth-2-5d";
 import {
   LESSON_CARD_PREFIX, lessonCards, normalizeLessonBlocks,
   normalizeLessonChapters, validateLessonChapters,
@@ -883,6 +885,35 @@ export function applyAiEditOps(
         for (const card of lessonCards(chapters, blocks)) {
           upsert(newTextLayer(card.id, { ...card }));
         }
+        applied += 1;
+        break;
+      }
+      case "apply_animation_mode": {
+        // Área de Animação: um modo ANIM/técnica configura preset 2.5D,
+        // sincronia de onsets e rig/depth quando a spec do modo pede.
+        const mode = animationModeById(asString(rawOp.mode) ?? asString(rawOp.preset));
+        if (!mode) {
+          errors.push(`${label} (apply_animation_mode): "mode" inválido (use ${ANIMATION_MODES.map(m => m.id).join("|")}).`);
+          break;
+        }
+        const preset = ANIM_25D_PRESETS.find(p => p.id === mode.engine.preset)!;
+        nextElements = applyAnim25d(nextElements, { preset: mode.engine.preset, camera: isRecord(rawOp.camera) ? rawOp.camera : preset.camera, aiMode: true });
+        nextElements = syncElementsToOnsets(nextElements, deriveOnsetMarkers(next, nextElements)).elements;
+        if (mode.engine.rigAction && rawOp.rig !== false) {
+          const tag = normalizeRigTag(isRecord(rawOp.rig) ? rawOp.rig : { character: "rafa", blink: true, cues: [{ startMs: 0, endMs: 6000, action: mode.engine.rigAction, eyes: "centro", brows: "neutra" }] });
+          const startMs = typeof rawOp.startMs === "number" ? Math.max(0, rawOp.startMs) : 0;
+          const id = `rig-animacao-${mode.id}-${startMs}`;
+          if (tag) {
+            nextOverlays = [...nextOverlays.filter(o => o.id !== id), { id, assetId: "", startMs, endMs: startMs + 6000, x: 50, y: 58, width: 520, height: 980, soundVolume: 80, rig: tag }];
+            lastTouchedOverlayId = id;
+          }
+        }
+        if (mode.engine.depth && rawOp.depth !== false) {
+          const target = nextOverlays.find(o => o.assetId);
+          if (target) nextOverlays = nextOverlays.map(o => o.id === target.id ? { ...o, depth25d: normalizeDepth25dTag(isRecord(rawOp.depth) ? rawOp.depth : DEFAULT_DEPTH_25D) } : o);
+        }
+        try { (globalThis as any).localStorage?.setItem(`nova:animation-mode:${asString(rawOp.projectId) ?? "default"}`, mode.id); } catch { /* cache */ }
+        lastTouchedElementId = nextElements.find(e => e.anim25d)?.id ?? lastTouchedElementId;
         applied += 1;
         break;
       }

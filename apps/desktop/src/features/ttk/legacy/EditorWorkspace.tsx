@@ -37,6 +37,10 @@ import EditorStylePanel from "./features/motion-graphics/EditorStylePanel";
 import Animation25dPanel from "./features/motion-graphics/Animation25dPanel";
 import RigPreview from "./features/motion-graphics/RigPreview";
 import CenaLabPanel from "../../cenalab/CenaLabPanel";
+import AnimationArea from "../../animation/AnimationArea";
+import { animationModeById, animationStorageKey, type AnimationMode } from "../../animation/catalog";
+import { DEFAULT_DEPTH_25D } from "./features/motion-graphics/depth-2-5d";
+import { normalizeRigTag } from "./features/motion-graphics/rig";
 import { anim25dPreset, applyAnim25d, deriveOnsetMarkers, syncElementsToOnsets } from "./features/motion-graphics/animation-2-5d";
 import type { Anim25dConfig } from "./features/motion-graphics/animation-2-5d";
 import { createEditorPanelElements, editorPanelCaptionStyle, withoutEditorPanelElements } from "./features/motion-graphics/editor-panel";
@@ -299,6 +303,7 @@ export default function EditorWorkspace({ projectId, format = VIDEO_FORMATS.vert
 
   const [selectedMotionId, setSelectedMotionId] = useState<string | null>(null);
   const [activeTool, setActiveTool] = useState<"media" | "audio" | "text" | "captions" | "effects" | "templates" | "ai">("media");
+  const [appliedAnimationModeId, setAppliedAnimationModeId] = useState<string | null>(() => { try { return localStorage.getItem(animationStorageKey(projectId)); } catch { return null; } });
   const [sceneSpecMessage, setSceneSpecMessage] = useState("");
   // Modo "Editar como IA": LIGADO POR PADRÃO ao abrir (preferência
   // persistida por contexto); watcher do ai-edit.json + status no painel.
@@ -1354,6 +1359,32 @@ export default function EditorWorkspace({ projectId, format = VIDEO_FORMATS.vert
     const preset = anim25dPreset(config.preset);
     return `${preset.code} ${preset.label} aplicado em ${motionElements.filter(e => e.kind !== "null").length} camada(s) com parallax ${config.camera.parallax.toFixed(2)}.`;
   }
+  function applyAnimationMode(mode: AnimationMode): string {
+    const preset = anim25dPreset(mode.engine.preset);
+    const synced = syncElementsToOnsets(applyAnim25d(motionElements, { preset: mode.engine.preset, camera: preset.camera, aiMode: true }), deriveOnsetMarkers(captions, motionElements));
+    setMotionElements(synced.elements);
+    const notes: string[] = [`${mode.code} ${mode.name} aplicado`, `preset ${mode.engine.preset}`, `${synced.corrections.length} elemento(s) sincronizado(s) ao onset`];
+    if (mode.engine.rigAction) {
+      const tag = normalizeRigTag({ character: "rafa", blink: true, cues: [{ startMs: 0, endMs: 6000, action: mode.engine.rigAction, eyes: "centro", brows: "neutra" }] });
+      if (tag) { applyRig(tag); notes.push(`rig Rafa “${mode.engine.rigAction}” no playhead`); }
+    }
+    if (mode.engine.depth) {
+      const target = imageOverlays.find(o => o.assetId);
+      if (target) { setImageOverlays(current => current.map(o => o.id === target.id ? { ...o, depth25d: { ...DEFAULT_DEPTH_25D } } : o)); notes.push("depth aplicado à primeira imagem"); }
+      else notes.push("depth pronto: importe uma imagem e aplique de novo");
+    }
+    if (mode.engine.cenalab) notes.push("CenaLab abaixo nesta aba");
+    try { localStorage.setItem(animationStorageKey(projectId), mode.id); } catch { /* cache */ }
+    setAppliedAnimationModeId(mode.id); setPreviewTick(value => value + 1); stopPlayback();
+    return notes.join(" · ") + ".";
+  }
+  // Modo escolhido na Área de Animação abre já aplicado neste projeto.
+  useEffect(() => {
+    if (!timelineLoaded || !appliedAnimationModeId) return;
+    const mode = animationModeById(appliedAnimationModeId);
+    if (mode && !motionElements.some(e => e.anim25d?.preset === mode.engine.preset)) applyAnimationMode(mode);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timelineLoaded]);
   function applyDepth25d(overlayId: string, tag: import("./features/motion-graphics/depth-2-5d").Depth25dTag | null): string {
     setImageOverlays(current => current.map(o => o.id === overlayId ? { ...o, depth25d: tag ?? undefined } : o));
     setPreviewTick(value => value + 1);
@@ -2448,6 +2479,7 @@ export default function EditorWorkspace({ projectId, format = VIDEO_FORMATS.vert
           onPreview={() => void toggleHyperframesPreview()}
           onExport={() => void exportVideo()}
         />
+        <AnimationArea embedded appliedModeId={appliedAnimationModeId} onApplyMode={applyAnimationMode} />
         <CenaLabPanel projectId={projectId} />
         <div className="editor-panel-head"><div><b>Presets de cena</b><small>Layouts prontos com tipografia e posicionamento definidos.</small></div><span className="preview-live">{SCENE_TEMPLATES.length} MODELOS</span></div>
         <div className="scene-template-list">{SCENE_TEMPLATES.map(template => <article className="scene-template-card" key={template.id}>
