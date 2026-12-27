@@ -7,6 +7,7 @@ import { normalizeStoredMotionElements } from "../motion-graphics/elements";
 import { normalizeKeyframes } from "../motion-graphics/keyframes";
 import { normalizeEffects } from "../motion-graphics/effects";
 import { normalizeDepth25dTag } from "../motion-graphics/depth-2-5d";
+import { normalizeRigTag } from "../motion-graphics/rig";
 import { normalizeColorGrade } from "../motion-graphics/color-grade";
 import { normalizeExpressions } from "../motion-graphics/expressions";
 import { normalizeParentLinks } from "../motion-graphics/parenting";
@@ -153,6 +154,7 @@ export function normalizeStoredOverlays(parsed: unknown): ImageOverlay[] {
       effects: normalizeEffects(item.effects),
       colorGrade: normalizeColorGrade(item.colorGrade),
       depth25d: normalizeDepth25dTag(item.depth25d),
+      rig: normalizeRigTag(item.rig),
       parentId: typeof item.parentId === "string" && item.parentId ? item.parentId : undefined,
     }));
 }

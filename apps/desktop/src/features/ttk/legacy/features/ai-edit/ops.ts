@@ -66,6 +66,7 @@ import {
   ANIM_25D_PRESETS, applyAnim25d, deriveOnsetMarkers, syncElementsToOnsets,
 } from "../motion-graphics/animation-2-5d";
 import { normalizeDepth25dTag } from "../motion-graphics/depth-2-5d";
+import { normalizeRigTag } from "../motion-graphics/rig";
 import {
   buildNovelinhaAssembly,
   NOVELINHA_ID_PREFIX,
@@ -900,6 +901,56 @@ export function applyAiEditOps(
           return { ...o, depth25d: tag,
             ...(startMs !== undefined ? { startMs, endMs: startMs + duration } : {}) };
         });
+        lastTouchedOverlayId = targets[0].id;
+        applied += 1;
+        break;
+      }
+      case "apply_rig": {
+        // Rig de personagem por programação: troca de assets em tempo
+        // de render (olhos/boca/braços/pernas), preview = export.
+        // Sem overlayId/assetId: cria overlay novo do personagem
+        // (assetId "" — arte gerada por código, sem arquivo).
+        const overlayId = asString(rawOp.overlayId) ?? asString(rawOp.id);
+        const assetId = asString(rawOp.assetId);
+        const remove = rawOp.rig === null || rawOp.remove === true;
+        const tag = remove ? undefined
+          : normalizeRigTag(isRecord(rawOp.rig) ? rawOp.rig : rawOp);
+        if (!remove && !tag) {
+          errors.push(`${label} (apply_rig): "rig" inválido.`);
+          break;
+        }
+        const num = (v: unknown, fb: number) =>
+          typeof v === "number" && Number.isFinite(v) ? v : fb;
+        const startMs = Math.max(0, num(rawOp.startMs, 0));
+        const cueEnd = tag ? Math.max(...tag.cues.map(c => c.endMs)) : 4000;
+        const endMs = Math.max(startMs + 300, num(rawOp.endMs, startMs + cueEnd));
+        let targets = nextOverlays.filter(o =>
+          overlayId ? o.id === overlayId : assetId ? o.assetId === assetId : false);
+        if (!targets.length && !remove && tag) {
+          const created = {
+            id: overlayId ?? `rig-${tag.character}-${startMs}`,
+            assetId: assetId ?? "", startMs, endMs,
+            x: num(rawOp.x, 50), y: num(rawOp.y, 58),
+            width: num(rawOp.width, 520), height: num(rawOp.height, 980),
+            soundVolume: 80, rig: tag,
+          };
+          nextOverlays = [...nextOverlays, created];
+          targets = [created];
+        }
+        if (!targets.length) {
+          errors.push(`${label} (apply_rig): nenhum overlay alvo pra remover (overlayId/assetId).`);
+          break;
+        }
+        const targetIds = new Set(targets.map(o => o.id));
+        nextOverlays = nextOverlays.map(o => targetIds.has(o.id)
+          ? { ...o, rig: tag,
+              ...(typeof rawOp.startMs === "number" ? { startMs } : {}),
+              ...(typeof rawOp.endMs === "number" ? { endMs } : {}),
+              ...(typeof rawOp.x === "number" ? { x: rawOp.x } : {}),
+              ...(typeof rawOp.y === "number" ? { y: rawOp.y } : {}),
+              ...(typeof rawOp.width === "number" ? { width: rawOp.width } : {}),
+              ...(typeof rawOp.height === "number" ? { height: rawOp.height } : {}) }
+          : o);
         lastTouchedOverlayId = targets[0].id;
         applied += 1;
         break;

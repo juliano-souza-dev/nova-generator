@@ -345,6 +345,37 @@ duração preservada). `"depth": null` remove.
 { "op": "apply_depth_2_5d", "overlayId": "<id>", "depth": null }
 ```
 
+### `apply_rig` (personagem por programação, troca de assets)
+
+Rig Rafa/Sam gerado por código (biblioteca de assets SVG 520×980:
+cabeça, olhos, sobrancelhas, bocas/visemas, braços por pose, pernas
+por pose/ciclo de caminhada de 8 quadros, torso; Sam + bloco/caneta).
+Animar = trocar o asset em tempo de render; preview DOM, painel e
+export HyperFrames usam a mesma `rigPoseAt(tag, relMs)`. Sem alvo
+(`overlayId`/`assetId`), cria overlay novo do personagem
+(`assetId: ""`, sem arquivo). `startMs`/`endMs`/`x`/`y`/`width`/
+`height` posicionam. `"rig": null` remove.
+
+`rig.character`: `rafa|sam`. `rig.blink`: piscada automática.
+`rig.cues[]` (tempos relativos ao overlay): `startMs`, `endMs`,
+`action` (`idle|andar|falar|acenar|escrever|pular|comemorar`),
+`eyes` (`centro|direita|esquerda|cima|baixo|piscada|arregalado|feliz|preocupado`),
+`brows` (`neutra|levantada|preocupada|feliz|triste`),
+`mouth` (`fechada|sorriso|sorrisao|aberta_pequena|aberta_grande|o|e|preocupada|reta`),
+`armEsq`/`armDir` (`baixo|bolso|aceno_a|aceno_b|aponta|joinha|cocar|encolhe|comemora|segura|escreve_a|escreve_b|balanco_a|balanco_b|pensando`;
+`joinha` = mão "beleza" com polegar lateral grosso),
+`legs` (`parado|passo_e|passo_d|anda_1..anda_8|pulo|cruza`),
+`speakAmps` (amplitudes 0..1 por ~90ms p/ lip-sync medido do áudio
+na ação `falar`; sem amps, padrão determinístico de visemas).
+
+```json
+{ "op": "apply_rig", "startMs": 0, "x": 32, "y": 60, "rig": { "character": "rafa", "blink": true, "cues": [
+  { "startMs": 0, "endMs": 1800, "action": "andar", "eyes": "direita" },
+  { "startMs": 1800, "endMs": 5200, "action": "falar", "brows": "preocupada", "armDir": "cocar" },
+  { "startMs": 5200, "endMs": 6400, "armDir": "joinha", "mouth": "sorrisao", "eyes": "feliz" } ] } }
+{ "op": "apply_rig", "overlayId": "<id>", "rig": null }
+```
+
 ### `add_element` / `update_element`
 
 Elementos animados são a coleção própria do editor (título animado, faixa

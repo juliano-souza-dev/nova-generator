@@ -48,6 +48,20 @@ describe("timeline -> HyperFrames", () => {
     expect(plain).toContain("<img");
     expect(plain).not.toContain("__depth25d");
   });
+  it("rig vira canvas de troca de assets sem precisar de arquivo (preview = export)", () => {
+    const overlay = { id: "rig1", assetId: "", startMs: 0, endMs: 5000, x: 50, y: 58,
+      width: 520, height: 980, soundVolume: 0,
+      rig: { character: "rafa" as const, blink: true, cues: [
+        { startMs: 0, endMs: 2000, action: "andar" as const },
+        { startMs: 2000, endMs: 5000, action: "falar" as const, armDir: "joinha" }] } };
+    const html = buildTimelineComposition({ ...base, imageOverlays: [overlay] });
+    expect(html).toContain('class="anim rig"');
+    expect(html).toContain("window.__rig");
+    expect(html).toContain("data-rig-config=");
+    expect(html).toContain("data:image/svg+xml");
+    const plain = buildTimelineComposition(base);
+    expect(plain).not.toContain("__rig");
+  });
   it("Inglês em 1 minuto fecha exatos 60s", () => {
     const html = inglesEmUmMinutoComposition({ expression: "shop for", meaningPt: "comprar pra alguém", exampleEn: "I need to shop for my daughter today.", examplePt: "Hoje preciso comprar pra minha filha.", question: "Pra quem é mais difícil shop for?" });
     expect(html).toContain('data-duration="60"');

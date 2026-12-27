@@ -8,6 +8,9 @@ import type { Anim25dConfig, Anim25dPresetId } from "./animation-2-5d";
 import type { MotionElement } from "./elements";
 import type { MotionGraphic } from "./model";
 import Depth25dPreview from "./Depth25dPreview";
+import RigPreview from "./RigPreview";
+import { DEFAULT_RIG, RIG_ACTIONS, normalizeRigTag } from "./rig";
+import type { RigAction, RigCharacter, RigTag } from "./rig";
 import { DEFAULT_DEPTH_25D, DEPTH_PATHS, normalizeDepth25dTag } from "./depth-2-5d";
 import type { Depth25dTag, DepthMapKind, DepthPath } from "./depth-2-5d";
 import type { ImageOverlay } from "../image-overlays/model";
@@ -25,6 +28,7 @@ type Props = {
   assets: MediaAsset[];
   mediaUrls: Record<string, string>;
   onApplyDepth: (overlayId: string, tag: Depth25dTag | null) => string;
+  onApplyRig: (tag: RigTag | null, overlayId?: string) => string;
   onSyncOnsets: () => string;
   onRedoScene: (config: Anim25dConfig) => string;
   onPreview: () => void;
@@ -40,14 +44,23 @@ type Props = {
  */
 export default function Animation25dPanel({
   projectId, elements, motion, playheadMs, exporting, previewOpen,
-  onApply, overlays, assets, mediaUrls, onApplyDepth, onSyncOnsets, onRedoScene, onPreview, onExport,
+  onApply, overlays, assets, mediaUrls, onApplyDepth, onApplyRig, onSyncOnsets, onRedoScene, onPreview, onExport,
 }: Props) {
   const storageKey = "ttk-creator:anim-2-5d:" + projectId;
   const [config, setConfig] = useState<Anim25dConfig>(() => normalizeAnim25dConfig(null));
   const [depths, setDepths] = useState<Record<string, number>>({});
   const [log, setLog] = useState<string[]>(["Modo IA ligado: pronto pra aplicar preset, câmera e sincronia."]);
   const [progress, setProgress] = useState(0);
-  const [mode, setMode] = useState<"layers" | "depth">("layers");
+  const [mode, setMode] = useState<"layers" | "depth" | "rig">("layers");
+  const [rigTag, setRigTag] = useState<RigTag>(() => normalizeRigTag(DEFAULT_RIG) ?? DEFAULT_RIG);
+  const [rigTargetId, setRigTargetId] = useState<string>("");
+  const rigTarget = overlays.find(o => o.id === rigTargetId);
+  function patchRigCue(patch: Partial<RigTag["cues"][number]>) {
+    setRigTag(current => normalizeRigTag({
+      ...current,
+      cues: [{ ...current.cues[0], ...patch, startMs: 0, endMs: Math.max(1000, current.cues[0]?.endMs ?? 4000) }],
+    }) ?? current);
+  }
   const [depthTag, setDepthTag] = useState<Depth25dTag>({ ...DEFAULT_DEPTH_25D });
   const [depthTargetId, setDepthTargetId] = useState<string>("");
   const [brush, setBrush] = useState("#f2f2f2");
@@ -135,7 +148,81 @@ export default function Animation25dPanel({
         <button type="button" className="secondary-action" aria-checked={mode === "depth"}
           style={mode === "depth" ? { borderColor: "#ff8a1e" } : undefined}
           onClick={() => setMode("depth")}><Clapperboard size={14} /> Imagem única (depth)</button>
+        <button type="button" className="secondary-action" aria-checked={mode === "rig"}
+          style={mode === "rig" ? { borderColor: "#ff8a1e" } : undefined}
+          onClick={() => setMode("rig")}><Bot size={14} /> Personagem (rig)</button>
       </div>
+
+      {mode === "rig" && (
+        <div>
+          <small>Animação por programação: o personagem troca os assets (olhos, boca,
+            braços, pernas) em tempo de render. Preview = export, sem arquivo externo.
+            Modo IA monta as cues completas com a op apply_rig.</small>
+          <div style={{ height: 240, marginTop: 8, borderRadius: 12, overflow: "hidden",
+            background: "linear-gradient(180deg,#16283d,#0b1425)", border: "1px solid #26313a" }}>
+            <RigPreview tag={rigTag} relMs={progress * 4000} />
+          </div>
+          <div className="motion-fields two" style={{ marginTop: 8 }}>
+            <label>Personagem
+              <select value={rigTag.character} style={{ width: "100%" }}
+                onChange={e => setRigTag(current => normalizeRigTag({ ...current, character: e.target.value as RigCharacter }) ?? current)}>
+                <option value="rafa">Rafa</option>
+                <option value="sam">Sam</option>
+              </select></label>
+            <label>Ação
+              <select value={rigTag.cues[0]?.action ?? "idle"} style={{ width: "100%" }}
+                onChange={e => patchRigCue({ action: e.target.value as RigAction })}>
+                {RIG_ACTIONS.map(a => <option key={a.id} value={a.id}>{a.label} — {a.hint}</option>)}
+              </select></label>
+            <label>Mão direita (pose)
+              <select value={rigTag.cues[0]?.armDir ?? ""} style={{ width: "100%" }}
+                onChange={e => patchRigCue({ armDir: e.target.value || undefined })}>
+                <option value="">Automática da ação</option>
+                <option value="joinha">Beleza (joinha)</option>
+                <option value="aponta">Apontar</option>
+                <option value="cocar">Coçar a cabeça</option>
+                <option value="pensando">Pensando</option>
+                <option value="baixo">Baixo</option>
+              </select></label>
+            <label>Expressão
+              <select value={rigTag.cues[0]?.eyes ?? "centro"} style={{ width: "100%" }}
+                onChange={e => patchRigCue({ eyes: e.target.value })}>
+                <option value="centro">Neutra</option>
+                <option value="feliz">Feliz</option>
+                <option value="arregalado">Arregalado</option>
+                <option value="preocupado">Preocupado</option>
+                <option value="direita">Olhando pra direita</option>
+                <option value="esquerda">Olhando pra esquerda</option>
+              </select></label>
+          </div>
+          <label style={{ display: "block", marginTop: 6 }}>Aplicar em
+            <select value={rigTargetId} style={{ width: "100%" }}
+              onChange={e => {
+                setRigTargetId(e.target.value);
+                const found = overlays.find(o => o.id === e.target.value);
+                if (found?.rig) setRigTag(found.rig);
+              }}>
+              <option value="">Novo personagem na timeline (no playhead)</option>
+              {overlays.map(o => (
+                <option key={o.id} value={o.id}>
+                  {(o.rig ? "Rig " + o.rig.character : assets.find(a => a.id === o.assetId)?.originalName || o.assetId || "imagem").slice(0, 40)}
+                  {" · "}{(o.startMs / 1000).toFixed(1)}s{o.rig ? " · rig aplicado" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="caption-transcription-actions" style={{ marginTop: 8 }}>
+            <button type="button" className="primary"
+              onClick={() => pushLog(onApplyRig(rigTag, rigTarget?.id))}>
+              <WandSparkles size={14} /> {rigTarget ? "Aplicar rig na camada" : "Adicionar personagem rig"}
+            </button>
+            <button type="button" className="secondary-action" disabled={!rigTarget?.rig}
+              onClick={() => rigTarget && pushLog(onApplyRig(null, rigTarget.id))}>
+              Remover rig
+            </button>
+          </div>
+        </div>
+      )}
 
       {mode === "depth" && (
         <div>

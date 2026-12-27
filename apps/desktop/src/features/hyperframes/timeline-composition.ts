@@ -23,6 +23,7 @@ import type { ImageOverlay } from "../ttk/legacy/features/image-overlays/model";
 import type { LayerKeyframes } from "../ttk/legacy/features/motion-graphics/keyframes";
 import { anim25dTransformAt } from "../ttk/legacy/features/motion-graphics/animation-2-5d";
 import { depthCanvasConfig, depthRuntimeScript } from "../ttk/legacy/features/motion-graphics/depth-2-5d";
+import { rigCanvasConfig, rigRuntimeScript } from "../ttk/legacy/features/motion-graphics/rig";
 
 export type TimelineCompositionInput = {
   clips: TimelineClip[];
@@ -158,6 +159,7 @@ export function buildTimelineComposition(input: TimelineCompositionInput): strin
   const duration = Math.max(0.1, sec(input.durationMs));
   const tweens: Tween[] = [];
   const depthTweens: Array<{ id: string; start: number; dur: number }> = [];
+  const rigTweens: Array<{ id: string; start: number; dur: number }> = [];
   const layers: string[] = [];
   let track = 0;
   const assetById = new Map(input.assets.map(a => [a.id, a]));
@@ -217,7 +219,7 @@ export function buildTimelineComposition(input: TimelineCompositionInput): strin
 
   for (const overlay of input.imageOverlays.filter(o => o.visible !== false)) {
     const src = input.assetSrc[overlay.assetId];
-    if (!src) continue;
+    if (!src && !overlay.rig) continue;
     const id = `ov-${safeId(overlay.id)}`;
     const start = sec(overlay.startMs), dur = Math.max(0.01, sec(overlay.endMs - overlay.startMs));
     const entrance = Math.max(0.05, sec(overlay.entranceDurationMs ?? 600));
@@ -227,6 +229,13 @@ export function buildTimelineComposition(input: TimelineCompositionInput): strin
       const axis = anim === "slide-left" || anim === "slide-right" ? "x" : "y";
       const from = anim === "slide-left" || anim === "slide-up" ? -240 : 240;
       tweens.push({ target: `#${id} .anim`, from: { [axis]: from, opacity: 0 }, to: { [axis]: 0, opacity: 1 }, at: start, duration: entrance, ease: "power3.out" });
+    }
+    if (overlay.rig) {
+      // Rig de personagem: canvas que TROCA os assets (SVG por código)
+      // conforme rigPoseAt amostrado — mesmo desenho do preview DOM.
+      rigTweens.push({ id, start, dur });
+      layers.push(`<div id="${id}" class="clip" data-start="${f3(start)}" data-duration="${f3(dur)}" data-track-index="${track++}" style="position:absolute;left:${overlay.x}%;top:${overlay.y}%;width:${overlay.width}px;height:${overlay.height}px;transform:translate(-50%,-50%);z-index:25"><canvas class="anim rig" width="${Math.max(2, Math.round(overlay.width))}" height="${Math.max(2, Math.round(overlay.height))}" data-rig-config="${esc(JSON.stringify(rigCanvasConfig(overlay.rig, Math.round(dur * 1000))))}" style="width:100%;height:100%;display:block"></canvas></div>`);
+      continue;
     }
     if (overlay.depth25d) {
       // Imagem única (depth): canvas WebGL com o mesmo shader do
@@ -301,6 +310,9 @@ TWEENS.forEach(function (t) {
 });
 ${depthTweens.length ? depthRuntimeScript() + "\n" + depthTweens.map(d =>
   `(function(){ var c = document.querySelector("#${d.id} canvas.depth25d"); var st = { p: 0 }; window.__depth25d.draw(c, 0); tl.to(st, { p: 1, duration: ${f3(d.dur)}, ease: "none", onUpdate: function(){ window.__depth25d.draw(c, st.p); } }, ${f3(d.start)}); })();`
+).join("\n") : ""}
+${rigTweens.length ? rigRuntimeScript() + "\n" + rigTweens.map(d =>
+  `(function(){ var c = document.querySelector("#${d.id} canvas.rig"); var st = { ms: 0 }; window.__rig.draw(c, 0); tl.to(st, { ms: ${Math.round(d.dur * 1000)}, duration: ${f3(d.dur)}, ease: "none", onUpdate: function(){ window.__rig.draw(c, st.ms); } }, ${f3(d.start)}); })();`
 ).join("\n") : ""}
 tl.to({}, { duration: ${f3(duration)} }, 0);
 window.__timelines["main"] = tl;

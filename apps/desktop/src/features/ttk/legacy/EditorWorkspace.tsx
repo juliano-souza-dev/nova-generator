@@ -35,6 +35,7 @@ import { createFramelabStyle, FRAMELAB_STYLES } from "./features/motion-graphics
 import type { FramelabStyleId } from "./features/motion-graphics/framelab-styles";
 import EditorStylePanel from "./features/motion-graphics/EditorStylePanel";
 import Animation25dPanel from "./features/motion-graphics/Animation25dPanel";
+import RigPreview from "./features/motion-graphics/RigPreview";
 import CenaLabPanel from "../../cenalab/CenaLabPanel";
 import { anim25dPreset, applyAnim25d, deriveOnsetMarkers, syncElementsToOnsets } from "./features/motion-graphics/animation-2-5d";
 import type { Anim25dConfig } from "./features/motion-graphics/animation-2-5d";
@@ -1351,6 +1352,28 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
       ? `Depth aplicado: mapa ${tag.mapKind}, intensidade ${tag.intensityPx.toFixed(0)}px, caminho ${tag.path}, zoom ${tag.zoom.toFixed(2)}x${tag.invert ? ", invertido" : ""}. Preview = export (mesmo shader).`
       : "Depth removido da imagem; resto da timeline intacto.";
   }
+  function applyRig(tag: import("./features/motion-graphics/rig").RigTag | null, overlayId?: string): string {
+    setPreviewTick(value => value + 1);
+    stopPlayback();
+    if (!tag) {
+      if (overlayId) setImageOverlays(current => current.map(o => o.id === overlayId ? { ...o, rig: undefined } : o));
+      return "Rig removido da camada; resto da timeline intacto.";
+    }
+    if (overlayId) {
+      setImageOverlays(current => current.map(o => o.id === overlayId ? { ...o, rig: tag } : o));
+      setSelectedOverlayId(overlayId);
+      return `Rig ${tag.character} aplicado na camada (${tag.cues.length} cue(s), troca de assets). Preview = export.`;
+    }
+    const startMs = Math.round(playheadMs);
+    const cueEnd = Math.max(...tag.cues.map(c => c.endMs));
+    const id = `rig-${tag.character}-${startMs}`;
+    setImageOverlays(current => [...current.filter(o => o.id !== id), {
+      id, assetId: "", startMs, endMs: startMs + cueEnd,
+      x: 50, y: 58, width: 520, height: 980, soundVolume: 80, rig: tag,
+    }]);
+    setSelectedOverlayId(id);
+    return `Personagem rig ${tag.character} adicionado em ${(startMs / 1000).toFixed(1)}s (${tag.cues.length} cue(s)). Arraste pra posicionar; Modo IA refina com apply_rig.`;
+  }
   function syncAnimation25dOnsets(): string {
     const markers = deriveOnsetMarkers(captions, motionElements);
     const { elements, corrections } = syncElementsToOnsets(motionElements, markers);
@@ -1825,7 +1848,10 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
         precompInstances: precompInstances.map(summarizePrecompInstance),
         overlays: imageOverlays.map(item => ({
           id: item.id,
+          assetId: item.assetId,
           assetName: assets.find(asset => asset.id === item.assetId)?.name ?? null,
+          rig: item.rig ?? null,
+          depth25d: item.depth25d ?? null,
           startMs: Math.round(item.startMs), endMs: Math.round(item.endMs),
           x: item.x, y: item.y, width: Math.round(item.width), height: Math.round(item.height),
           visible: item.visible !== false,
@@ -2400,6 +2426,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
           assets={assets}
           mediaUrls={mediaUrls}
           onApplyDepth={applyDepth25d}
+          onApplyRig={applyRig}
           onSyncOnsets={syncAnimation25dOnsets}
           onRedoScene={redoAnimation25dScene}
           onPreview={() => void toggleHyperframesPreview()}
@@ -2474,7 +2501,7 @@ export default function EditorWorkspace({ projectId, assets, onAddMedia, onAsset
         {transitionWhiteOpacity > 0 && <div className="transition-preview-white" style={{opacity:transitionWhiteOpacity}}/>}
         {previewClipGradeCss.tintBackground && <div className="color-grade-tint" style={{background:previewClipGradeCss.tintBackground,opacity:previewClipGradeCss.tintOpacity}}/>}
         {previewClipGradeCss.vignetteBackground && <div className="color-grade-vignette" style={{background:previewClipGradeCss.vignetteBackground}}/>}
-        {activeOverlays.map(item=>{const url=mediaUrls[item.assetId];if(!url)return null;const entrance=imageOverlayEntranceState(item,playheadMs);const fx=effectsToCss(item.effects,previewScale);const gradeCss=colorGradeToCss(item.colorGrade);const overlayFilter=[gradeCss.filter,fx.filter].filter(Boolean).join(" ")||undefined;const resolved=resolveTransform(item,nullParents,playheadMs,envelopeForOwner);const entranceSlide=entrance.transform.replace("translate(-50%,-50%)","").trim();return <div key={item.id} className={"image-overlay-preview"+(selectedOverlayId===item.id?" selected":"")} style={{left:resolved.x+"%",top:resolved.y+"%",width:item.width*previewScale,height:item.height*previewScale,transform:`translate(-50%,-50%) rotate(${resolved.rotation}deg) scale(${resolved.scale}) ${entranceSlide}`,opacity:entrance.opacity*resolved.opacity}} onPointerDown={event=>{const instanceId=expandedPrecomps.instanceIdByLayerId[item.id];if(instanceId){event.preventDefault();event.stopPropagation();setSelectedPrecompInstanceId(instanceId);setActiveTool("text");return;}overlayPointerDown(event,item,(event.target as HTMLElement).closest(".image-overlay-handle")?"resize":"move");}} onPointerMove={overlayPointerMove} onPointerUp={overlayPointerUp} onPointerCancel={overlayPointerUp} onClick={event=>{event.stopPropagation();const instanceId=expandedPrecomps.instanceIdByLayerId[item.id];if(instanceId){setSelectedPrecompInstanceId(instanceId);setActiveTool("text");return;}setSelectedOverlayId(item.id);setSelectedMotionId(null);setSelectedId(null);}}><img src={url} alt="Imagem sobreposta" draggable={false} style={{filter:overlayFilter,clipPath:fx.clipPath,maskImage:fx.maskImage,WebkitMaskImage:fx.WebkitMaskImage,maskComposite:fx.maskComposite,WebkitMaskComposite:fx.WebkitMaskComposite}}/>{gradeCss.tintBackground&&<div className="color-grade-tint" style={{background:gradeCss.tintBackground,opacity:gradeCss.tintOpacity}}/>}{gradeCss.vignetteBackground&&<div className="color-grade-vignette" style={{background:gradeCss.vignetteBackground}}/>}{selectedOverlayId===item.id&&<span className="image-overlay-handle"/>}</div>;})}
+        {activeOverlays.map(item=>{const url=mediaUrls[item.assetId];if(!url&&!item.rig)return null;const entrance=imageOverlayEntranceState(item,playheadMs);const fx=effectsToCss(item.effects,previewScale);const gradeCss=colorGradeToCss(item.colorGrade);const overlayFilter=[gradeCss.filter,fx.filter].filter(Boolean).join(" ")||undefined;const resolved=resolveTransform(item,nullParents,playheadMs,envelopeForOwner);const entranceSlide=entrance.transform.replace("translate(-50%,-50%)","").trim();return <div key={item.id} className={"image-overlay-preview"+(selectedOverlayId===item.id?" selected":"")} style={{left:resolved.x+"%",top:resolved.y+"%",width:item.width*previewScale,height:item.height*previewScale,transform:`translate(-50%,-50%) rotate(${resolved.rotation}deg) scale(${resolved.scale}) ${entranceSlide}`,opacity:entrance.opacity*resolved.opacity}} onPointerDown={event=>{const instanceId=expandedPrecomps.instanceIdByLayerId[item.id];if(instanceId){event.preventDefault();event.stopPropagation();setSelectedPrecompInstanceId(instanceId);setActiveTool("text");return;}overlayPointerDown(event,item,(event.target as HTMLElement).closest(".image-overlay-handle")?"resize":"move");}} onPointerMove={overlayPointerMove} onPointerUp={overlayPointerUp} onPointerCancel={overlayPointerUp} onClick={event=>{event.stopPropagation();const instanceId=expandedPrecomps.instanceIdByLayerId[item.id];if(instanceId){setSelectedPrecompInstanceId(instanceId);setActiveTool("text");return;}setSelectedOverlayId(item.id);setSelectedMotionId(null);setSelectedId(null);}}>{item.rig?<RigPreview tag={item.rig} relMs={playheadMs-item.startMs}/>:<img src={url} alt="Imagem sobreposta" draggable={false} style={{filter:overlayFilter,clipPath:fx.clipPath,maskImage:fx.maskImage,WebkitMaskImage:fx.WebkitMaskImage,maskComposite:fx.maskComposite,WebkitMaskComposite:fx.WebkitMaskComposite}}/>}{gradeCss.tintBackground&&<div className="color-grade-tint" style={{background:gradeCss.tintBackground,opacity:gradeCss.tintOpacity}}/>}{gradeCss.vignetteBackground&&<div className="color-grade-vignette" style={{background:gradeCss.vignetteBackground}}/>}{selectedOverlayId===item.id&&<span className="image-overlay-handle"/>}</div>;})}
         {previewMotion.map(item => {
           const fx = item.isCaption ? {} : effectsToCss(item.effects, previewScale, { allowStroke: true });
           const animationTimeMs = selectedMotion?.id === item.id && !playing && !hasAnyKeyframes(item.keyframes) && !item.expressions?.some(expression => expression.enabled) ? item.endMs : playheadMs;

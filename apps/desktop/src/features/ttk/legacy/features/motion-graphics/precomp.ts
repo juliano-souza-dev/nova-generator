@@ -51,6 +51,7 @@ import { normalizeKeyframes } from "./keyframes";
 import type { LayerKeyframes } from "./keyframes";
 import { normalizeEffects } from "./effects";
 import { normalizeColorGrade } from "./color-grade";
+import { normalizeRigTag } from "./rig";
 import { normalizeExpressions, summarizeExpressions } from "./expressions";
 import type { LayerExpression } from "./expressions";
 export type { LayerExpression } from "./expressions";
@@ -188,6 +189,7 @@ function normalizeImageLayer(raw: unknown): ImageOverlay | null {
       : "none",
     effects: normalizeEffects(item.effects),
     colorGrade: normalizeColorGrade(item.colorGrade),
+    rig: normalizeRigTag(item.rig),
     parentId: typeof item.parentId === "string" && item.parentId ? item.parentId : undefined,
   };
 }
