@@ -61,10 +61,22 @@ let counter = 0;
 let running = false;
 let resumedInterrupted = false;
 
+/**
+ * Payload do render (HTML/assets) vive só em memória (v0.4.30).
+ * Antes ia inteiro pro localStorage e uma composição grande estourava
+ * a quota do WebView (~5–10 MB, independente do disco: 62 GB livres
+ * não adiantavam) — enqueue lançava "armazenamento local cheio" e o
+ * export morria antes de começar (Combinando, 27/12). O localStorage
+ * guarda só metadados leves da fila.
+ */
+type RenderPayload = Pick<StoredRender, "html" | "outputName" | "fps" | "assets" | "destination">;
+const payloads = new Map<string, RenderPayload>();
+
 function loadStored(): StoredRender[] {
   try {
     const raw = localStorage.getItem(KEY);
-    return raw ? (JSON.parse(raw) as StoredRender[]) : [];
+    const list = raw ? (JSON.parse(raw) as StoredRender[]) : [];
+    return list.map(r => ({ ...r, ...payloads.get(r.id) }));
   } catch { return []; }
 }
 
@@ -77,12 +89,13 @@ const TERMINAL = new Set(["done", "failed", "cancelled"]);
  * registrado, a fila não tinha o que rodar e o export ficava mudo em
  * 0% depois de "Composição pronta" (Bora, 26/12, mesmo na v0.4.19).
  */
-export function pruneStoredRenders<T extends { status: string; html?: string; assets?: unknown }>(
+export function pruneStoredRenders<T extends { status: string; html?: string; assets?: unknown; outputName?: string; fps?: number; destination?: string }>(
   list: T[],
   maxKept = MAX_KEPT,
 ): T[] {
+  // Payload nunca persiste (v0.4.30): nem ativo nem terminal.
   const stripped = list.map(r =>
-    TERMINAL.has(r.status) ? { ...r, html: undefined, assets: undefined } : r);
+    ({ ...r, html: undefined, assets: undefined, outputName: undefined, fps: undefined, destination: undefined }));
   const active = stripped.filter(r => !TERMINAL.has(r.status));
   const terminal = stripped.filter(r => TERMINAL.has(r.status));
   const keepTerminal = Math.max(0, maxKept - active.length);
@@ -174,12 +187,17 @@ export function enqueueHyperframesRender(input: {
     assets: input.assets ?? undefined,
     destination: input.destination ?? undefined,
   };
+  payloads.set(render.id, {
+    html: render.html, outputName: render.outputName, fps: render.fps,
+    assets: render.assets, destination: render.destination,
+  });
   const persisted = save([...loadStored(), render])
     && loadStored().some(r => r.id === render.id);
   if (!persisted) {
+    payloads.delete(render.id);
     throw new Error(
-      "não consegui registrar o render na fila do HyperFrames " +
-      "(armazenamento local cheio). Feche e reabra o Nova e tente de novo.",
+      "não consegui registrar o render na fila do HyperFrames. " +
+      "Feche e reabra o Nova e tente de novo.",
     );
   }
   void runRenderQueue();
@@ -193,12 +211,15 @@ export function cancelHyperframesRender(id: string): boolean {
   if (!render || (render.status !== "queued" && render.status !== "running")) return false;
   render.status = "cancelled";
   render.finishedAt = new Date().toISOString();
+  payloads.delete(id);
   save(list);
   void invoke("hyperframes_cancel_render").catch(() => undefined);
   return true;
 }
 
 async function runRender(render: StoredRender): Promise<void> {
+  if (!render.html)
+    throw new Error("render retomado sem a composição em memória (o Nova foi fechado com ele na fila) — exporte de novo.");
   const status = await fetchHyperframesStatus();
   if (!status?.installed)
     throw new Error("HyperFrames ainda não baixado (~350 MB) — baixe em Configurações → HyperFrames ou via op hyperframes_download com confirmDownload:true. Fallback: export TTK atual.");
@@ -259,6 +280,8 @@ export async function runRenderQueue(): Promise<void> {
           updateRender(next.id, { status: "failed", finishedAt: new Date().toISOString(), error: String(e), progressMessage: "falhou" });
           publish(next, "failed", `Falhou: ${String(e)} — fallback: export TTK atual.`);
         }
+      } finally {
+        payloads.delete(next.id);
       }
     }
   } finally {
@@ -435,7 +458,7 @@ export async function renderHyperframesAndWait(input: Parameters<typeof enqueueH
       if (Date.now() - missingSince > 15_000) {
         throw new Error(
           "o render não ficou registrado na fila do HyperFrames " +
-          "(armazenamento local cheio). Feche e reabra o Nova e tente de novo.",
+          "Feche e reabra o Nova e tente de novo.",
         );
       }
     } else {
