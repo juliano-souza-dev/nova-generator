@@ -1204,10 +1204,14 @@ indicador discreto do TaskCenter (que não navega sozinho).
 - **Com `steps` explícitos**: respeita exatamente o pedido, na ordem
   canônica `transcribe → align → divide → translate → didactics → export →
   send_ihub`. Produção clássica sem `send_ihub` não envia nada.
-- **Fila**: já havendo produção ativa (rodando/esperando agente/pausada), a
-  nova entra na fila persistida (`productionQueue` no estado `projects`) e
-  começa sozinha quando a atual termina/falha. `lastProduction` guarda o
-  resumo da última concluída.
+- **Multitarefas** (Juliano, 27/12/2026): até **5 criações produzem ao
+  mesmo tempo** em segundo plano; só uma é visualizada por vez e trocar
+  de tela/projeto não para as demais. A 6ª entra na fila persistida
+  (`productionQueue`) e começa quando uma vaga libera. Tarefas leves
+  rodam em paralelo; **fila serial só para o pesado**: exportação,
+  transcrição, alinhamento word-by-word e render HyperFrames (1 por vez,
+  para não travar o PC). Central de processamento mostra cada produção
+  com progresso e pausar/encerrar individual.
 - **Conflito com a tela dele**: se o editor DESTE projeto estiver aberto
   (escolha do Juliano), etapas que mutam cues (transcrever/alinhar) pausam
   com `status: "paused"` e mensagem clara, retomando ao fechar o editor;
@@ -1768,7 +1772,7 @@ sobe para o modelo de vídeo.
 ## Área de Animação (v0.4.28, 27/12/2026)
 
 Nova área **Animação** na tela inicial e em **Modelos** no editor:
-ANIM-01..ANIM-19, ANIM-08B e técnicas depth/LoRA/Caju Anima Engine,
+ANIM-01..ANIM-20, ANIM-08B e técnicas depth/LoRA/Caju Anima Engine,
 cada modo com imagem de prévia, especificação individual
 (`docs/animacoes/<id>.md`) e motor ligado. Aplicar configura preset
 2.5D/câmera nas camadas, sincroniza elementos ao onset da fala e,
@@ -1778,6 +1782,6 @@ cena. Não inventa roteiro/voz/assets finais nem publica.
 
 Op do Editar como IA:
 `{"op":"apply_animation_mode","mode":"anim-01","projectId":"<id>"}`
-(modos: anim-01..anim-19, anim-08b, tecnica-depth, tecnica-lora,
+(modos: anim-01..anim-20, anim-08b, tecnica-depth, tecnica-lora,
 tecnica-caju; `rig:false`/`depth:false` desligam os automáticos,
 `camera`/`rig`/`depth` refinam).

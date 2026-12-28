@@ -20,6 +20,7 @@
 - [ANIM-17 Duelo Versus Blockbuster](anim-17.md)
 - [ANIM-18 Esquete da Virada](anim-18.md)
 - [ANIM-19 Mundo Editável](anim-19.md)
+- [ANIM-20 História da Regra Absurda](anim-20.md)
 - [TÉCNICA Depth Map 2.5D](tecnica-depth.md)
 - [TÉCNICA LoRA de Estilo](tecnica-lora.md)
 - [TÉCNICA Caju Anima Engine](tecnica-caju.md)

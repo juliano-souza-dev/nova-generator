@@ -2,13 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { formatBytes } from "../../format";
-import { cancelParkedProduction, cancelProduction, isProductionActive, loadParkedProductions, loadProduction, pauseProduction, resumeParkedProduction, subscribeParkedProductions, subscribeProduction, type AiProduction } from "../ai-edit/production";
+import { multitask } from "./multitask";
+import { cancelParkedProduction, cancelProduction, isProductionActive, loadParkedProductions, loadProductions, MAX_ACTIVE_PRODUCTIONS, pauseProduction, resumeParkedProduction, subscribeParkedProductions, subscribeProductions, type AiProduction } from "../ai-edit/production";
 import { Activity, CheckCircle2, ChevronDown, CircleAlert, Clock3, LoaderCircle, Terminal, X, XCircle } from "lucide-react";
 
 type TaskKind = "hyperframes" | "local-ai" | "download" | "import" | "trim" | "transcription" | "translation" | "export" | "installation" | "materials" | "dependencies" | "voice";
-type TaskStatus = "running" | "completed" | "failed" | "cancelled";
-type TaskEvent = { type:"started"|"progress"|"completed"|"failed"; id:string; kind:TaskKind; title:string; message:string; timestamp:number; progress?:number|null; log?:string };
-type TaskRecord = { id:string; kind:TaskKind; title:string; status:TaskStatus; progress:number|null; message:string; logs:string[]; updatedAt:number; activityState?:string; activitySource?:string; inactiveSeconds?:number; processAlive?:boolean };
+type TaskStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+type TaskEvent = { type:"started"|"queued"|"progress"|"completed"|"failed"|"cancelled"; schedulerId?:string; id:string; kind:TaskKind; title:string; message:string; timestamp:number; progress?:number|null; log?:string };
+type TaskRecord = { schedulerId?:string; id:string; kind:TaskKind; title:string; status:TaskStatus; progress:number|null; message:string; logs:string[]; updatedAt:number; activityState?:string; activitySource?:string; inactiveSeconds?:number; processAlive?:boolean };
 type ProgressPayload = { projectId:string; status?:string; stage?:string; percent?:number; message:string };
 type ResourceProgressPayload = { resourceId:string; status?:"running"|"completed"|"failed"; percent?:number; message:string };
 type DependencyQueuePayload = { taskKind?:string; taskTitle?:string; status?:string; progress?:number|null; current?:string; completed?:number; total?:number; downloadedBytes?:number; speedBytesPerSecond?:number; error?:string|null; failedDependencies?:string[]; results?:Array<{id?:string;status?:string;message?:string;path?:string}>; logs?:Array<{channel?:string;message?:string}>; activityState?:string; activitySource?:string; inactiveSeconds?:number; processAlive?:boolean };
@@ -20,38 +21,49 @@ const labels:Record<TaskKind,string> = {hyperframes:"HyperFrames","local-ai":"IA
 export function publishTaskEvent(event:TaskEvent) {
   window.dispatchEvent(new CustomEvent<TaskEvent>(EVENT,{detail:event}));
 }
+/** Multitarefas: leves em paralelo; pesadas (exportação, transcrição,
+ *  alinhamento word-by-word, HyperFrames) em fila serial 1 por vez. */
 export async function runTrackedTask<T>(kind:TaskKind,title:string,action:(report:(message:string,progress?:number|null,log?:string)=>void)=>Promise<T>):Promise<T> {
   const id=crypto.randomUUID();
   const report=(message:string,progress:number|null=null,log?:string)=>publishTaskEvent({type:"progress",id,kind,title,message,progress,log,timestamp:Date.now()});
-  publishTaskEvent({type:"started",id,kind,title,message:"Preparando tarefa...",timestamp:Date.now()});
-  try { const result=await action(report); publishTaskEvent({type:"completed",id,kind,title,message:"Tarefa concluída com sucesso.",timestamp:Date.now()}); return result; }
-  catch(error) { publishTaskEvent({type:"failed",id,kind,title,message:error instanceof Error?error.message:String(error),timestamp:Date.now()}); throw error; }
+  const lightSave = kind==="export" && /^(salvar|save)/i.test(title);
+  const handle = multitask.submit({ kind, title, lane: lightSave ? "light" : undefined,
+    onQueued: info => publishTaskEvent({type:"queued",id,schedulerId:info.id,kind,title,
+      message:`Na fila do processamento pesado (${info.queuePosition}ª) — as outras criações seguem.`,timestamp:Date.now()}),
+    onStart: info => publishTaskEvent({type:"started",id,schedulerId:info.id,kind,title,message:"Preparando tarefa...",timestamp:Date.now()}),
+  }, () => action(report));
+  try { const result=await handle.promise; publishTaskEvent({type:"completed",id,kind,title,message:"Tarefa concluída com sucesso.",timestamp:Date.now()}); return result; }
+  catch(error) { const cancelled = (error as {code?:string})?.code==="TASK_CANCELLED";
+    publishTaskEvent({type:cancelled?"cancelled":"failed",id,kind,title,message:cancelled?"Cancelada na fila.":error instanceof Error?error.message:String(error),timestamp:Date.now()}); throw error; }
 }
+export const cancelQueuedTask = (schedulerId: string) => multitask.cancel(schedulerId);
 
 export default function TaskCenter({ inline = false }: { inline?: boolean } = {}) {
  const [tasks,setTasks]=useState<TaskRecord[]>([]);
  const [open,setOpen]=useState(false);
  const [cancelBusy,setCancelBusy]=useState(false);
- const [production,setProduction]=useState<AiProduction|null>(()=>loadProduction());
- useEffect(()=>subscribeProduction(setProduction),[]);
+ const [productions,setProductions]=useState<AiProduction[]>(()=>loadProductions());
+ useEffect(()=>subscribeProductions(setProductions),[]);
+ const activeProductionsList=productions.filter(isProductionActive);
+ const production=activeProductionsList[0]??null;
  const [parked,setParked]=useState<AiProduction[]>(()=>loadParkedProductions());
  useEffect(()=>subscribeParkedProductions(setParked),[]);
- const suspendedList=[...(production?.status==="suspended"?[production]:[]),...parked];
+ const suspendedList=[...productions.filter(p=>p.status==="suspended"),...parked.filter(p=>!productions.some(x=>x.id===p.id))];
  const [clockNow,setClockNow]=useState(Date.now());
  const activeEventKinds=useRef(new Set<TaskKind>());
- const activeCount=useMemo(()=>tasks.filter(t=>t.status==="running").length,[tasks]);
+ const activeCount=useMemo(()=>tasks.filter(t=>t.status==="running"||t.status==="queued").length,[tasks])+activeProductionsList.length;
  // Relógio de 1s só quando o painel está aberto e há tarefa ativa (antes
  // re-renderizava o TaskCenter inteiro a cada segundo, mesmo fechado/ocioso).
  useEffect(()=>{if(!open||activeCount===0)return;setClockNow(Date.now());const timer=window.setInterval(()=>setClockNow(Date.now()),1000);return()=>window.clearInterval(timer);},[open,activeCount]);
  useEffect(()=>{
   const handle=(raw:Event)=>{const event=(raw as CustomEvent<TaskEvent>).detail;if(!event)return;
    setTasks(current=>{
-    if(event.type==="started"){const started:TaskRecord={id:event.id,kind:event.kind,title:event.title,status:"running",progress:null,message:event.message,logs:[clock()+"  "+event.message],updatedAt:event.timestamp};return [started,...current].slice(0,15);}
+    if(event.type==="started"||event.type==="queued"){const rec:TaskRecord={id:event.id,schedulerId:event.schedulerId,kind:event.kind,title:event.title,status:event.type==="queued"?"queued":"running",progress:null,message:event.message,logs:[clock()+"  "+event.message],updatedAt:event.timestamp};return [rec,...current.filter(t=>t.id!==event.id)].slice(0,15);}
     if(event.type==="progress"){const prev=current.find(task=>task.id===event.id);const nextProgress=event.progress==null?prev?.progress:Math.max(0,Math.min(100,event.progress));if(prev&&!event.log&&prev.message===event.message&&prev.progress===nextProgress)return current;return current.map(task=>task.id!==event.id?task:{...task,progress:nextProgress??task.progress,message:event.message,updatedAt:event.timestamp,logs:event.log?[...task.logs,clock()+"  "+event.log].slice(-80):task.logs});}
-    const status:TaskStatus=event.type==="completed"?"completed":"failed";
+    const status:TaskStatus=event.type==="completed"?"completed":event.type==="cancelled"?"cancelled":"failed";
     return current.map(task=>task.id!==event.id?task:{...task,status,progress:status==="completed"?100:task.progress,message:event.message,updatedAt:event.timestamp,logs:[...task.logs,clock()+"  "+event.message].slice(-80)});
    });
-   if(event.type==="started"){activeEventKinds.current.add(event.kind);setOpen(true);}
+   if(event.type==="started"||event.type==="queued"){activeEventKinds.current.add(event.kind);setOpen(true);}
    else if(event.type!=="progress")activeEventKinds.current.delete(event.kind);
   };
   window.addEventListener(EVENT,handle);return()=>window.removeEventListener(EVENT,handle);
@@ -160,24 +172,25 @@ export default function TaskCenter({ inline = false }: { inline?: boolean } = {}
    setTasks(current=>current.map(task=>task.id!=="nova-dependencies"?task:{...task,message:"Não foi possível cancelar: "+String(error),logs:[...task.logs,clock()+"  Falha ao solicitar cancelamento: "+String(error)].slice(-80),updatedAt:Date.now()}));
   }finally{setCancelBusy(false);}
  };
- const clear=()=>setTasks(current=>current.filter(t=>t.status==="running"));
+ const clear=()=>setTasks(current=>current.filter(t=>t.status==="running"||t.status==="queued"));
  return <div className={"nova-task-center" + (inline ? " is-inline" : "")}>
   <button className={"nova-task-trigger"+(activeCount?" is-active":"")} onClick={()=>setOpen(v=>!v)} aria-expanded={open}>
    {activeCount?<LoaderCircle className="nova-spin" size={16}/>:<Activity size={16}/>}<span>Processamentos</span>{activeCount>0&&<b>{activeCount}</b>}
   </button>
   {open&&<section className="nova-task-panel" role="dialog" aria-label="Central de processamento">
    <header className="nova-task-header"><div><span className="nova-task-kicker">NOVA GENERATOR</span><h3>Central de processamento</h3><small>{activeCount?activeCount+" tarefa(s) em andamento":"Acompanhe suas tarefas recentes"}</small></div><button className="nova-task-close" onClick={()=>setOpen(false)} title="Fechar"><X size={17}/></button></header>
-   <div className="nova-task-list">{isProductionActive(production)&&<article className="nova-task-card task-running"><div className="nova-task-card-head"><span className="nova-task-icon"><LoaderCircle className="nova-spin" size={15}/></span><div><b>Produção{production?.projectName?": "+production.projectName:""}</b><small>{production?.status==="waiting_agent"?"Esperando o agente":production?.status==="paused"?"Pausada":"Em andamento"} · {production?.stage}</small></div>{production?.percent!=null&&<strong>{Math.round(production.percent)}%</strong>}</div><p className="nova-task-message">{production?.message}</p><button className="nova-task-cancel" onClick={()=>pauseProduction()}>Pausar (alternar de projeto)</button><button className="nova-task-cancel" onClick={()=>cancelProduction()}>Encerrar produção</button></article>}{suspendedList.map(p=><article className="nova-task-card" key={p.id}><div className="nova-task-card-head"><span className="nova-task-icon"><Clock3 size={15}/></span><div><b>Produção pausada{p.projectName?": "+p.projectName:""}</b><small>Estado preservado · {p.stage}</small></div></div><p className="nova-task-message">{p.message}</p><button className="nova-task-cancel" onClick={()=>resumeParkedProduction(p.id)}>Retomar{isProductionActive(production)?" (pausa a atual)":""}</button><button className="nova-task-cancel" onClick={()=>{if(production?.id===p.id)cancelProduction();else cancelParkedProduction(p.id);}}>Encerrar</button></article>)}{tasks.length===0&&!isProductionActive(production)&&suspendedList.length===0?<div className="nova-task-empty"><Clock3 size={24}/><b>Nenhuma tarefa recente</b><span>Downloads, transcrições, traduções, Materiais e exportações aparecerão aqui.</span></div>:
+   <div className="nova-task-list">{activeProductionsList.map(prod=><article className="nova-task-card task-running" key={prod.id}><div className="nova-task-card-head"><span className="nova-task-icon"><LoaderCircle className="nova-spin" size={15}/></span><div><b>Produção{prod.projectName?": "+prod.projectName:""}</b><small>{prod.status==="waiting_agent"?"Esperando o agente":prod.status==="paused"?"Pausada":"Em andamento"} · {prod.stage} · {activeProductionsList.length}/{MAX_ACTIVE_PRODUCTIONS} simultâneas</small></div>{prod.percent!=null&&<strong>{Math.round(prod.percent)}%</strong>}</div><div className="nova-task-track"><i className={prod.percent==null?"indeterminate":""} style={{width:(prod.percent??28)+"%"}}/></div><p className="nova-task-message">{prod.message}</p><button className="nova-task-cancel" onClick={()=>pauseProduction(prod.id)}>Pausar esta</button><button className="nova-task-cancel" onClick={()=>cancelProduction(false,prod.id)}>Encerrar esta</button></article>)}{suspendedList.map(p=><article className="nova-task-card" key={p.id}><div className="nova-task-card-head"><span className="nova-task-icon"><Clock3 size={15}/></span><div><b>Produção pausada{p.projectName?": "+p.projectName:""}</b><small>Estado preservado · {p.stage}</small></div></div><p className="nova-task-message">{p.message}</p><button className="nova-task-cancel" onClick={()=>resumeParkedProduction(p.id)}>Retomar</button><button className="nova-task-cancel" onClick={()=>{if(productions.some(x=>x.id===p.id))cancelProduction(false,p.id);else cancelParkedProduction(p.id);}}>Encerrar</button></article>)}{tasks.length===0&&activeProductionsList.length===0&&suspendedList.length===0?<div className="nova-task-empty"><Clock3 size={24}/><b>Nenhuma tarefa recente</b><span>Downloads, transcrições, traduções, Materiais e exportações aparecerão aqui.</span></div>:
     tasks.map(task=><article className={"nova-task-card task-"+task.status} key={task.id}>
-     <div className="nova-task-card-head"><span className="nova-task-icon">{task.status==="running"?<LoaderCircle className="nova-spin" size={15}/>:task.status==="completed"?<CheckCircle2 size={15}/>:task.status==="cancelled"?<XCircle size={15}/>:<CircleAlert size={15}/>}</span><div><b>{task.title}</b><small>{labels[task.kind]} · {task.status==="running"?"Em andamento":task.status==="completed"?"Concluída":task.status==="cancelled"?"Cancelada":"Falhou"}</small></div>{task.progress!=null&&<strong>{Math.round(task.progress)}%</strong>}</div>
+     <div className="nova-task-card-head"><span className="nova-task-icon">{task.status==="running"?<LoaderCircle className="nova-spin" size={15}/>:task.status==="completed"?<CheckCircle2 size={15}/>:task.status==="cancelled"?<XCircle size={15}/>:<CircleAlert size={15}/>}</span><div><b>{task.title}</b><small>{labels[task.kind]} · {task.status==="queued"?"Na fila (pesado)":task.status==="running"?"Em andamento":task.status==="completed"?"Concluída":task.status==="cancelled"?"Cancelada":"Falhou"}</small></div>{task.progress!=null&&<strong>{Math.round(task.progress)}%</strong>}</div>
      <div className="nova-task-track"><i className={task.progress==null&&task.status==="running"?"indeterminate":""} style={{width:task.progress==null?(task.status==="completed"?"100%":"28%"):task.progress+"%"}}/></div>
      <p className="nova-task-message">{task.message}</p>
      {task.status==="running"&&(()=>{const inactive=task.id==="nova-dependencies"&&typeof task.inactiveSeconds==="number"?task.inactiveSeconds:Math.max(0,Math.floor((clockNow-task.updatedAt)/1000));const state=task.id==="nova-dependencies"?(task.activityState??"unknown"):inactive>=120?"possible_stall":inactive>=20?"waiting":"active";return <div className={"nova-task-activity activity-"+state}><span className="nova-task-activity-dot"/><span>{state==="possible_stall"?"Possível travamento · sem atualização observável":state==="waiting"?"Aguardando atualização do processo":state==="cancelling"?"Cancelamento em andamento":state==="active"?"Atividade recente":task.processAlive===false?"Processo não está ativo":"Monitorando atividade"}</span>{task.activitySource&&<small>{task.activitySource}</small>}<small>{inactive}s sem atualização</small>{task.processAlive===true&&<small>Aplicativo ativo</small>}</div>;})()}
+     {task.status==="queued"&&task.schedulerId&&<button className="nova-task-cancel" onClick={()=>cancelQueuedTask(task.schedulerId!)}>Cancelar da fila</button>}
      {task.id==="nova-dependencies"&&task.status==="running"&&<button className="nova-task-cancel" onClick={()=>void cancelDependencyTask()} disabled={cancelBusy||task.activityState==="cancelling"}>{cancelBusy||task.activityState==="cancelling"?"Cancelando...":"Cancelar processamento"}</button>}
      <details className="nova-task-logs" open={task.status!=="completed"}><summary><Terminal size={13}/> Detalhes e diagnóstico <span>{task.logs.length}</span><ChevronDown className="nova-task-chevron" size={13}/></summary><div>{task.logs.map((line,i)=><p key={task.id+"-"+i}>{line}</p>)}</div></details>
     </article>)}
    </div>
-   <footer className="nova-task-footer"><button onClick={clear} disabled={tasks.every(t=>t.status==="running")}>Limpar concluídas</button><span>As tarefas continuam enquanto você trabalha.</span></footer>
+   <footer className="nova-task-footer"><button onClick={clear} disabled={tasks.every(t=>t.status==="running"||t.status==="queued")}>Limpar concluídas</button><span>As tarefas continuam enquanto você trabalha.</span></footer>
   </section>}
  </div>;
 }

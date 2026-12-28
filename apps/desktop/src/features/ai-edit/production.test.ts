@@ -7,7 +7,8 @@
  */
 import assert from "node:assert/strict";
 import {
-  isProductionActive, loadParkedProductions, loadProduction, newProduction,
+  activeProductions, isProductionActive, loadParkedProductions, loadProduction,
+  loadProductions, MAX_ACTIVE_PRODUCTIONS, newProduction,
   parkProduction, parseProductionFields, pauseProduction, resumeParkedProduction,
   saveProduction, updateProduction,
 } from "./production";
@@ -47,25 +48,23 @@ const friends = { ...newProduction(fields("Friends")), id: "prod-friends",
 saveProduction(friends);
 assert.equal(loadParkedProductions().length, 1);
 
-// Retomar Linkin com Friends ativa: alterna, nunca simultâneo
+// Multitarefas: retomar Linkin com Friends ativa NÃO pausa ninguém (<5)
 const resumed = resumeParkedProduction("Linkin");
 assert.equal(resumed?.id, "prod-linkin");
-assert.equal(resumed?.status, "waiting_agent"); // pedido preservado
-assert.equal(resumed?.agentRequestId, "req-1");
-const parked = loadParkedProductions();
-assert.equal(parked.length, 1);
-assert.equal(parked[0].id, "prod-friends");
-assert.equal(parked[0].status, "suspended");
-assert.equal(parked[0].suspendedFrom, "running");
-
-// Retomar Friends de volta; id inexistente não mexe em nada
-assert.equal(resumeParkedProduction("prod-friends")?.status, "running");
-assert.equal(loadParkedProductions()[0]?.id, "prod-linkin");
+assert.equal(resumed?.status, "waiting_agent");
+assert.equal(activeProductions().length, 2);
+assert.equal(loadParkedProductions().length, 0);
+assert.equal(loadProductions().filter(p=>p.status==="running").length, 1);
+// 5 simultâneas: enche as vagas e confirma o teto
+for (let i=3;i<=MAX_ACTIVE_PRODUCTIONS;i++)
+  saveProduction({...newProduction(fields("P"+i)),id:"prod-p"+i,status:"running"});
+assert.equal(activeProductions().length, MAX_ACTIVE_PRODUCTIONS);
 assert.equal(resumeParkedProduction("sumiu"), null);
-assert.equal(loadProduction()?.id, "prod-friends");
 
 // Pausar sem ativa = null; retomar pausada do slot restaura status
 saveProduction({ ...friends, status: "completed" });
-assert.equal(pauseProduction(), null);
+assert.equal(pauseProduction("prod-friends"), null); // concluída não pausa
+assert.equal(pauseProduction("prod-p3")?.status, "suspended"); // pausa só ela
+assert.equal(activeProductions().length, MAX_ACTIVE_PRODUCTIONS - 2);
 
 console.log("production pause/resume: todos os testes passaram");

@@ -64,43 +64,67 @@ export type AiProduction = {
 };
 
 const KEY = "nova-ai-production";
+const LIST_KEY = "nova-ai-productions";
 const EVENT = "nova:ai-production";
-
-export function loadProduction(): AiProduction | null {
+/** Multitarefas (Juliano, 27/12/2026): até 5 criações produzindo ao
+ *  mesmo tempo em segundo plano; só uma é visualizada por vez. Fila
+ *  serial só para o pesado (exportação/transcrição/word-by-word, no
+ *  scheduler de tarefas); o restante roda em paralelo. */
+export const MAX_ACTIVE_PRODUCTIONS = 5;
+const normalize = (parsed: AiProduction): AiProduction => ({ ...parsed,
+  agentRequestId: parsed.agentRequestId ?? null, didactics: parsed.didactics ?? null,
+  ihub: parsed.ihub ?? null, tiktok: parsed.tiktok ?? null });
+export function loadProductions(): AiProduction[] {
   try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as AiProduction;
-    return { ...parsed, agentRequestId: parsed.agentRequestId ?? null,
-      didactics: parsed.didactics ?? null, ihub: parsed.ihub ?? null,
-      tiktok: parsed.tiktok ?? null };
-  } catch { return null; }
+    const raw = localStorage.getItem(LIST_KEY);
+    if (raw) { const l = JSON.parse(raw); if (Array.isArray(l)) return l.map(normalize); }
+    const legacy = localStorage.getItem(KEY);
+    return legacy ? [normalize(JSON.parse(legacy))] : [];
+  } catch { return []; }
 }
-
+export function saveProductions(list: AiProduction[]): AiProduction[] {
+  // Mantém ativas/pausadas + terminais recentes (histórico curto).
+  const keep = [...list.filter(x => !["completed","failed","cancelled"].includes(x.status)),
+    ...list.filter(x => ["completed","failed","cancelled"].includes(x.status)).slice(-5)];
+  try { localStorage.setItem(LIST_KEY, JSON.stringify(keep)); } catch { /* memória */ }
+  if (typeof window !== "undefined")
+    window.dispatchEvent(new CustomEvent(EVENT, { detail: loadProductionFrom(keep) }));
+  return keep;
+}
+const loadProductionFrom = (list: AiProduction[]) =>
+  list.find(x => x.status === "running" || x.status === "waiting_agent" || x.status === "paused")
+  ?? list.find(x => x.status === "suspended") ?? list[list.length - 1] ?? null;
+export const activeProductions = (list = loadProductions()) =>
+  list.filter(x => x.status === "running" || x.status === "waiting_agent" || x.status === "paused");
+export const loadProductionById = (id: string) => loadProductions().find(x => x.id === id) ?? null;
+export const loadProductionForProject = (projectId: string) =>
+  loadProductions().find(x => x.projectId === projectId) ?? null;
+/** Compat: produção "principal" (primeira ativa) p/ telas de uma só. */
+export function loadProduction(): AiProduction | null { return loadProductionFrom(loadProductions()); }
 export function saveProduction(p: AiProduction | null): AiProduction | null {
-  try {
-    if (p) localStorage.setItem(KEY, JSON.stringify(p));
-    else localStorage.removeItem(KEY);
-  } catch { /* localStorage indisponível: segue só em memória */ }
-  window.dispatchEvent(new CustomEvent(EVENT, { detail: p }));
-  return p;
+  if (!p) { saveProductions([]); return null; }
+  const list = loadProductions(); const i = list.findIndex(x => x.id === p.id);
+  if (i >= 0) list[i] = p; else list.push(p);
+  saveProductions(list); return p;
 }
-
-export function updateProduction(patch: Partial<AiProduction>): AiProduction | null {
-  const current = loadProduction();
-  if (!current) return null;
-  // Produção encerrada pelo Juliano não ressuscita por um passo assíncrono
-  // que ainda estava em voo quando ele clicou em encerrar.
+export function updateProductionById(id: string, patch: Partial<AiProduction>): AiProduction | null {
+  const current = loadProductionById(id); if (!current) return null;
   if (current.status === "cancelled" && patch.status !== "cancelled") return current;
-  // Pausada pelo Juliano também não ressuscita por passo em voo: só
-  // retomar (status restaurado via saveProduction) ou encerrar mudam.
   if (current.status === "suspended" && patch.status !== "suspended" && patch.status !== "cancelled")
     return current;
   return saveProduction({ ...current, ...patch, updatedAt: new Date().toISOString() });
 }
-
+export function updateProduction(patch: Partial<AiProduction>): AiProduction | null {
+  const current = loadProduction(); if (!current) return null;
+  return updateProductionById(current.id, patch);
+}
 export function subscribeProduction(fn: (p: AiProduction | null) => void): () => void {
   const handler = (e: Event) => fn((e as CustomEvent<AiProduction | null>).detail);
+  window.addEventListener(EVENT, handler);
+  return () => window.removeEventListener(EVENT, handler);
+}
+export function subscribeProductions(fn: (l: AiProduction[]) => void): () => void {
+  const handler = () => fn(loadProductions());
   window.addEventListener(EVENT, handler);
   return () => window.removeEventListener(EVENT, handler);
 }
@@ -361,8 +385,8 @@ const suspendedCopy = (prod: AiProduction): AiProduction => ({
   updatedAt: new Date().toISOString(),
 });
 /** Pausa a produção ativa sem deletar nada; libera a fila. */
-export function pauseProduction(): AiProduction | null {
-  const current = loadProduction();
+export function pauseProduction(id?: string): AiProduction | null {
+  const current = id ? loadProductionById(id) : loadProduction();
   if (!current || !isProductionActive(current)) return null;
   return saveProduction(suspendedCopy(current));
 }
@@ -385,7 +409,11 @@ export function resumeParkedProduction(idOrName?: string | null): AiProduction |
   const target = [...parked].reverse().find(wanted);
   if (!target) return null;
   saveParkedProductions(parked.filter(p => p.id !== target.id));
-  if (current && isProductionActive(current)) parkProduction(suspendedCopy(current));
+  // Multitarefas: com vaga (<5 ativas) retoma sem pausar ninguém;
+  // lotado, alterna pausando a principal (comportamento anterior).
+  if (current && isProductionActive(current)
+    && activeProductions().length >= MAX_ACTIVE_PRODUCTIONS)
+    parkProduction(suspendedCopy(current));
   return saveProduction(restoredCopy(target));
 }
 /** Encerra uma produção guardada/pausada sem tocar na ativa. */
@@ -400,9 +428,12 @@ export function cancelParkedProduction(id: string): boolean {
  *  Estado terminal: não bloqueia atualização nem fila; passos em voo não
  *  ressuscitam (guarda em updateProduction). clearQueue também esvazia a
  *  fila — usado ao encerrar para instalar atualização. */
-export function cancelProduction(clearQueue = false): AiProduction | null {
-  const current = loadProduction();
-  if (clearQueue) saveProductionQueue([]);
+export function cancelProduction(clearQueue = false, id?: string): AiProduction | null {
+  const current = id ? loadProductionById(id) : loadProduction();
+  if (clearQueue) { saveProductionQueue([]);
+    for (const p of activeProductions()) saveProduction({ ...p, status: "cancelled",
+      agentRequestId: null, percent: null, message: "Produção encerrada por você.",
+      updatedAt: new Date().toISOString() }); }
   if (!current || (!isProductionActive(current) && current.status !== "suspended")) return current;
   return saveProduction({ ...current, status: "cancelled", agentRequestId: null,
     percent: null, error: null, message: "Produção encerrada por você.",

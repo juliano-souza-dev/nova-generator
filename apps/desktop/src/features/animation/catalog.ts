@@ -25,6 +25,7 @@ import preview19 from "./previews/anim-19.svg";
 import preview20 from "./previews/tecnica-depth.svg";
 import preview21 from "./previews/tecnica-lora.svg";
 import preview22 from "./previews/tecnica-caju.svg";
+import preview23 from "./previews/anim-20.svg";
 
 export type AnimationPresetId = "anim-01" | "anim-06" | "anim-07" | "anim-08" | "anim-09";
 export interface AnimationMode {
@@ -578,6 +579,34 @@ export const ANIMATION_MODES: AnimationMode[] = [
     },
     "accent": "#e0e1dd",
     "preview": preview19
+  },
+  {
+    "id": "anim-20",
+    "code": "ANIM-20",
+    "name": "História da Regra Absurda",
+    "category": "História",
+    "description": "Uma regra absurda declarada no início move a história: teste, exploração, escalada e brecha no fecho.",
+    "use": "Canal dark, storytime e série com regra nova por episódio.",
+    "structure": [
+      "Regra absurda",
+      "primeiro teste",
+      "exploração",
+      "escalada",
+      "falsa saída",
+      "twist que relê a regra"
+    ],
+    "sync": "Placa da regra e cada consequência no onset da frase que as dispara.",
+    "visual": "Placa da regra como objeto-herói recorrente, paleta aperta na escalada.",
+    "qa": "Uma regra só do início ao fim; twist plantado; história original.",
+    "engine": {
+      "preset": "anim-09",
+      "rigAction": "falar",
+      "depth": false,
+      "cenalab": true,
+      "syncOnsets": true
+    },
+    "accent": "#fb5607",
+    "preview": preview23
   },
   {
     "id": "tecnica-depth",

@@ -29,11 +29,11 @@ import { emitAiActivity } from "./reactive";
 import { emit } from "@tauri-apps/api/event";
 import { applyCueOps, type AiCue } from "./ops-domains";
 import {
-  dequeueProduction, enqueueProduction, isAgentStep, isProductionActive,
-  loadProduction, loadProductionQueue, newProduction, parkProduction, pauseProduction,
-  productionStepsAfter, resumeParkedProduction,
+  activeProductions, dequeueProduction, enqueueProduction, isAgentStep,
+  loadProduction, loadProductionById, loadProductions, loadProductionQueue,
+  MAX_ACTIVE_PRODUCTIONS, newProduction, pauseProduction, productionStepsAfter, resumeParkedProduction,
   productionWaitingAgentPatch, saveProduction, subscribeProduction,
-  subscribeProductionQueue, updateProduction,
+  subscribeProductionQueue, updateProductionById,
   type AiProduction, type ProductionStep, type QueuedProduction,
 } from "./production";
 import {
@@ -83,11 +83,11 @@ function saveLastProductionSummary(prod: AiProduction) {
 }
 
 /* ---------------- Entrada pública: iniciar ou enfileirar ---------------- */
-/** Inicia já ou enfileira (uma ativa por vez). Nunca navega/abre tela. */
+/** Inicia já (até 5 simultâneas) ou enfileira. Nunca navega/abre tela. */
 export function startOrQueueProduction(
   fields: QueuedProduction["fields"], projectId: string | null, projectName: string | null,
 ): { queued: boolean; position: number } {
-  if (isProductionActive(loadProduction())) {
+  if (activeProductions().length >= MAX_ACTIVE_PRODUCTIONS) {
     enqueueProduction(fields, projectId, projectName);
     return { queued: true, position: loadProductionQueue().length };
   }
@@ -98,8 +98,6 @@ export function startOrQueueProduction(
 function beginProduction(
   fields: QueuedProduction["fields"], projectId: string | null, projectName: string | null,
 ) {
-  const current = loadProduction();
-  if (current?.status === "suspended") parkProduction(current);
   const prod = newProduction(fields as never);
   saveProduction({ ...prod, projectId, projectName,
     stage: projectId ? "download" : "inspect",
@@ -109,12 +107,12 @@ function beginProduction(
 
 /* ---------------- Serviço ---------------- */
 let started = false;
-let runningKey: string | null = null;
+const runningKeys = new Set<string>();
 let evaluating = false;
 let evaluatePending = false;
 let evaluateTimer: number | undefined;
-let lastPublishKey = "";
-let watcherKey: string | null = null;
+const watcherKeys = new Set<string>();
+const lastPublishKeys = new Map<string,string>();
 let lastOpsErrors: string[] = [];
 
 export function startBackgroundProduction() {
@@ -130,12 +128,12 @@ export function startBackgroundProduction() {
   for (const eventName of ["media-task-progress", "transcription-progress", "alignment-progress"]) {
     void listen<{ projectId?: string; assetId?: string; percent?: number;
       message?: string; completed?: number; total?: number }>(eventName, event => {
-      const prod = loadProduction();
-      if (!prod || prod.status !== "running") return;
-      if (event.payload.projectId && event.payload.projectId !== prod.projectId) return;
+      const prod = activeProductions().find(x => x.status === "running"
+        && (!event.payload.projectId || x.projectId === event.payload.projectId));
+      if (!prod) return;
       const percent = typeof event.payload.percent === "number" ? event.payload.percent
         : event.payload.total ? Math.round((event.payload.completed ?? 0) / event.payload.total * 100) : null;
-      updateProduction({ percent, ...(event.payload.message ? { message: event.payload.message } : {}) });
+      updateProductionById(prod.id, { percent, ...(event.payload.message ? { message: event.payload.message } : {}) });
     });
   }
   scheduleEvaluate();
@@ -148,53 +146,55 @@ function scheduleEvaluate() {
 }
 
 async function evaluate() {
-  if (evaluating) return; // evaluatePending faz reavaliar ao terminar
-  evaluating = true;
-  evaluatePending = false;
+  if (evaluating) { evaluatePending = true; return; }
+  evaluating = true; evaluatePending = false;
   try {
-    const prod = loadProduction();
-    if (!prod || prod.status === "completed" || prod.status === "failed" || prod.status === "cancelled"
-      || prod.status === "suspended") {
-      // Pausada pelo Juliano: estado preservado, fila anda sem ela.
-      if (prod && prod.status !== "suspended") saveLastProductionSummary(prod);
-      const next = dequeueProduction();
-      if (next) beginProduction(next.fields, next.projectId, next.projectName);
-      return;
+    // Preenche vagas (até 5) com a fila; terminais viram resumo.
+    for (const prod of loadProductions())
+      if (["completed","failed","cancelled"].includes(prod.status)) saveLastProductionSummary(prod);
+    while (activeProductions().length < MAX_ACTIVE_PRODUCTIONS) {
+      const next = dequeueProduction(); if (!next) break;
+      beginProduction(next.fields, next.projectId, next.projectName);
     }
-    if (prod.projectId && prod.assetId) void ensureCuesWatcher(prod);
-    if (prod.status === "waiting_agent") {
-      const pending = pendingAgentRequests(prod.projectId ?? undefined, prod.assetId ?? undefined);
-      const stillWaiting = pending.some(r => r.id === prod.agentRequestId)
-        || pending.some(r => r.kind === prod.stage && r.productionId === prod.id);
-      if (!stillWaiting && isAgentStep(prod.stage as ProductionStep)) {
-        // Pedido fechado (pelo serviço, pelo editor ou detecção): retoma.
-        const remaining = productionStepsAfter(prod.stage as ProductionStep, prod);
-        updateProduction({ agentRequestId: null, error: null });
-        if (remaining.length) await runSteps(prod, remaining);
-        else finishProduction(prod);
+    // Lança cada ativa sem esperar as outras: leves em paralelo,
+    // pesado serializado pelo scheduler de tarefas (runTrackedTask).
+    for (const prod of activeProductions()) {
+      if (prod.projectId && prod.assetId) void ensureCuesWatcher(prod);
+      if (prod.status === "waiting_agent") {
+        const pending = pendingAgentRequests(prod.projectId ?? undefined, prod.assetId ?? undefined);
+        const still = pending.some(r => r.id === prod.agentRequestId)
+          || pending.some(r => r.kind === prod.stage && r.productionId === prod.id);
+        if (!still && isAgentStep(prod.stage as ProductionStep)) {
+          const remaining = productionStepsAfter(prod.stage as ProductionStep, prod);
+          updateProductionById(prod.id, { agentRequestId: null, error: null, status: "running" });
+          const fresh = loadProductionById(prod.id)!;
+          void (remaining.length ? runSteps(fresh, remaining) : Promise.resolve(finishProduction(fresh)))
+            .catch(e => failProduction(prod.id, e));
+        }
+        continue;
       }
-      return;
+      if (prod.status === "paused")
+        updateProductionById(prod.id, { status: "running", error: null, message: "Retomando produção em segundo plano…" });
+      void runFromCurrentStage(loadProductionById(prod.id) ?? prod)
+        .catch(e => failProduction(prod.id, e));
     }
-    if (prod.status === "paused") {
-      updateProduction({ status: "running", error: null, message: "Retomando produção em segundo plano…" });
-      await runFromCurrentStage(loadProduction()!);
-      return;
-    }
-    if (prod.status === "running") await runFromCurrentStage(prod);
-  } catch (e) {
-    const prod = loadProduction();
-    if (prod && prod.status !== "completed" && prod.status !== "cancelled")
-      updateProduction({ stage: "failed", status: "failed", error: String(e),
-        message: "Falha na produção em segundo plano." });
-  } finally {
-    evaluating = false;
-    if (evaluatePending) scheduleEvaluate();
-  }
+  } finally { evaluating = false; if (evaluatePending) scheduleEvaluate(); }
+}
+function failProduction(id: string, e: unknown) {
+  const prod = loadProductionById(id);
+  if (prod && !["completed","cancelled","suspended"].includes(prod.status))
+    updateProductionById(id, { stage: "failed", status: "failed", error: String(e),
+      message: "Falha na produção em segundo plano." });
+  scheduleEvaluate();
 }
 
 async function runFromCurrentStage(prod: AiProduction) {
-  const key = `${prod.id}:${prod.stage}`;
-  if (runningKey === key) return;
+  const key = `${prod.id}:runner`;
+  if (runningKeys.has(key)) return;
+  runningKeys.add(key);
+  try { await runFromCurrentStageInner(prod); } finally { runningKeys.delete(key); scheduleEvaluate(); }
+}
+async function runFromCurrentStageInner(prod: AiProduction) {
   // Etapas iniciais (inspect→trim) e retomada após fechar o app.
   if (["inspect", "create_project", "download", "trim"].includes(prod.stage) || !prod.assetId) {
     await runPipelineStart(prod);
@@ -207,8 +207,8 @@ async function runFromCurrentStage(prod: AiProduction) {
 /** inspect → criar projeto (se preciso) → baixar → recortar. Sem navegar. */
 async function runPipelineStart(prod: AiProduction) {
   const key = `${prod.id}:start`;
-  if (runningKey === key) return;
-  runningKey = key;
+  if (runningKeys.has(key)) return;
+  runningKeys.add(key);
   try {
     // Trecho já pronto neste projeto (mesmo vídeo/recorte, qualidade que
     // satisfaz o pedido — 0 = melhor resolução p/ mídia TikTok): pula
@@ -219,25 +219,25 @@ async function runPipelineStart(prod: AiProduction) {
         startMs: prod.startMs, endMs: prod.endMs, maxHeight: prod.quality,
       }).catch(() => null);
       if (reusable) {
-        updateProduction({ assetId: reusable.id, assetName: reusable.name,
+        updateProductionById(prod.id, { assetId: reusable.id, assetName: reusable.name,
           stage: "trim", status: "running", error: null, percent: null,
           message: "Trecho já disponível no projeto — reutilizando sem baixar de novo.",
           artifacts: [{ kind: "clip", id: reusable.id, name: reusable.name }] });
-        const fresh = loadProduction()!;
+        const fresh = loadProductionById(prod.id)!;
         if (!fresh.steps.length) { finishProduction(fresh); return; }
-        runningKey = null;
+        runningKeys.delete(key);
         await runSteps(fresh, fresh.steps);
         return;
       }
     }
     if (prod.assetId) { // mídia já associada: nada de inspect à toa
-      const fresh = loadProduction()!;
+      const fresh = loadProductionById(prod.id)!;
       if (!fresh.steps.length) { finishProduction(fresh); return; }
-      runningKey = null;
+      runningKeys.delete(key);
       await runSteps(fresh, fresh.steps);
       return;
     }
-    updateProduction({ stage: "inspect", status: "running", error: null, message: "Consultando o vídeo…" });
+    updateProductionById(prod.id, { stage: "inspect", status: "running", error: null, message: "Consultando o vídeo…" });
     const info = await runTrackedTask("download", "Consultar vídeo (produção em segundo plano)",
       () => invoke<{ title: string; durationMs?: number | null }>("nova_inspect_youtube", { url: prod.url }));
     const endMs = prod.endMs ?? info.durationMs ?? null;
@@ -247,35 +247,35 @@ async function runPipelineStart(prod: AiProduction) {
     let projectName = prod.projectName;
     if (!projectId) {
       projectName = (prod.name ?? info.title ?? "Produção").slice(0, 80);
-      updateProduction({ stage: "create_project", message: `Criando projeto "${projectName}"…` });
+      updateProductionById(prod.id, { stage: "create_project", message: `Criando projeto "${projectName}"…` });
       const project = await invoke<{ id: string }>("create_project",
         { name: projectName, projectType: "original" });
       projectId = project.id;
-      updateProduction({ projectId, projectName });
+      updateProductionById(prod.id, { projectId, projectName });
     }
     let assetId = prod.assetId;
     let assetName = prod.assetName;
     if (!assetId) {
-      updateProduction({ stage: "download", percent: 1, message: `Baixando "${info.title}"…` });
+      updateProductionById(prod.id, { stage: "download", percent: 1, message: `Baixando "${info.title}"…` });
       const cached = await runTrackedTask("download", "Baixar vídeo original (segundo plano)",
         () => invoke<{ videoId: string; title: string }>("nova_prepare_youtube_cache",
           { projectId, url: prod.url, maxHeight: prod.quality }));
-      updateProduction({ stage: "trim", percent: null, message: "Recortando o trecho…",
+      updateProductionById(prod.id, { stage: "trim", percent: null, message: "Recortando o trecho…",
         artifacts: [{ kind: "video_original", id: cached.videoId, name: cached.title }] });
       const asset = await runTrackedTask("trim", "Recortar vídeo (segundo plano)",
         () => invoke<Asset>("nova_trim_youtube_cache",
           { projectId, videoId: cached.videoId, startMs: prod.startMs, endMs }));
       assetId = asset.id; assetName = asset.name;
-      updateProduction({ assetId, assetName,
+      updateProductionById(prod.id, { assetId, assetName,
         artifacts: [{ kind: "video_original", id: cached.videoId, name: cached.title },
           { kind: "clip", id: asset.id, name: asset.name }] });
     }
-    const fresh = loadProduction()!;
+    const fresh = loadProductionById(prod.id)!;
     if (!fresh.steps.length) { finishProduction(fresh); return; }
-    runningKey = null;
+    runningKeys.delete(key);
     await runSteps(fresh, fresh.steps);
   } finally {
-    if (runningKey === key) runningKey = null;
+    runningKeys.delete(key);
   }
 }
 
@@ -290,11 +290,11 @@ const loadTranslations = (prod: AiProduction) =>
 
 async function runSteps(prodIn: AiProduction, steps: ProductionStep[]) {
   const key = `${prodIn.id}:steps:${steps.join(",")}`;
-  if (runningKey === key) return;
-  runningKey = key;
+  if (runningKeys.has(key)) return;
+  runningKeys.add(key);
   try {
     for (const step of steps) {
-      const slot = loadProduction();
+      const slot = loadProductionById(prodIn.id);
       if (!slot || slot.id !== prodIn.id || slot.status === "suspended" || slot.status === "cancelled")
         return; // pausada/alternada no meio: não avança nem toca na outra
       const prod = slot;
@@ -306,7 +306,7 @@ async function runSteps(prodIn: AiProduction, steps: ProductionStep[]) {
         if (asked === "skip") continue; // didática já autorada
         return; // waiting_agent — retoma quando o pedido fechar
       }
-      updateProduction({ stage: step, status: "running", percent: null, error: null,
+      updateProductionById(prod.id, { stage: step, status: "running", percent: null, error: null,
         message: { transcribe: "Transcrevendo…", align: "Alinhando palavras…",
           export: "Exportando pacote…", send_ihub: "Enviando lição (rascunho) para o iHub…" }[step as "transcribe" | "align" | "export" | "send_ihub"] });
       if (step === "transcribe") {
@@ -323,7 +323,7 @@ async function runSteps(prodIn: AiProduction, steps: ProductionStep[]) {
         await invoke("save_project_translations", { projectId: prod.projectId, assetId: prod.assetId, translations: [] });
         await invoke("clear_project_editorial_result", { projectId: prod.projectId, assetId: prod.assetId })
           .catch(() => undefined);
-        updateProduction({ cuesCount: cues.length, translationsCount: 0 });
+        updateProductionById(prod.id, { cuesCount: cues.length, translationsCount: 0 });
       } else if (step === "align") {
         const cues = await loadCues(prod);
         if (!cues.length) throw new Error("Nada para alinhar (sem cues).");
@@ -340,7 +340,7 @@ async function runSteps(prodIn: AiProduction, steps: ProductionStep[]) {
         const bytes = Array.from(new TextEncoder().encode(JSON.stringify(payload, null, 2)));
         await runTrackedTask("export", "Exportar pacote (segundo plano)",
           () => invoke("save_generated_json", { path: prod.exportPath, bytes }));
-        updateProduction({ artifacts: [...(loadProduction()?.artifacts ?? []),
+        updateProductionById(prod.id, { artifacts: [...(loadProductionById(prod.id)?.artifacts ?? []),
           { kind: "package", path: prod.exportPath }] });
       } else if (step === "send_ihub") {
         const rawDidactics = prod.didactics
@@ -350,43 +350,43 @@ async function runSteps(prodIn: AiProduction, steps: ProductionStep[]) {
           ? enrichDidacticsWithCuts(rawDidactics, await loadCues(prod)) : null;
         if (didactics) {
           saveStoredDidactics(prod.projectId, prod.assetId, didactics);
-          updateProduction({ didactics });
+          updateProductionById(prod.id, { didactics });
         }
         const result = await enqueueIhubSend(async () =>
           sendPackageToIhub(await buildPackage(prod), didactics,
             { projectId: prod.projectId, projectName: prod.projectName }));
-        updateProduction({ ihub: result });
+        updateProductionById(prod.id, { ihub: result });
         if (result.status === "error")
           throw new Error(result.error ?? "Falha no envio ao iHub.");
         if (result.adminUrl)
-          updateProduction({ artifacts: [...(loadProduction()?.artifacts ?? []),
+          updateProductionById(prod.id, { artifacts: [...(loadProductionById(prod.id)?.artifacts ?? []),
             { kind: result.status === "duplicate" ? "ihub_duplicate" : "ihub_lesson",
               id: result.lessonId != null ? String(result.lessonId) : undefined,
               name: result.adminUrl }] });
         // Job continua: projeto TikTok dos moments (quieto, idempotente).
-        updateProduction({ stage: "send_ihub", percent: null,
+        updateProductionById(prod.id, { stage: "send_ihub", percent: null,
           message: "Criando projeto TikTok dos Learning Moments…" });
         const tiktok = await afterIhubSend(result,
           { projectId: prod.projectId, projectName: prod.projectName, assetId: prod.assetId },
           didactics);
         if (tiktok) {
-          updateProduction({ tiktok,
-            artifacts: [...(loadProduction()?.artifacts ?? []),
+          updateProductionById(prod.id, { tiktok,
+            artifacts: [...(loadProductionById(prod.id)?.artifacts ?? []),
               ...(tiktok.ttkProjectId
                 ? [{ kind: "tiktok_project", id: tiktok.ttkProjectId, name: tiktok.name ?? undefined }]
                 : [])] });
         }
       }
     }
-    finishProduction(loadProduction() ?? prodIn);
+    finishProduction(loadProductionById(prodIn.id) ?? prodIn);
   } finally {
-    if (runningKey === key) runningKey = null;
+    runningKeys.delete(key);
   }
 }
 
 function finishProduction(prod: AiProduction) {
-  const current = loadProduction();
-  if (!current || current.id !== prod.id || current.status === "suspended") return;
+  const current = loadProductionById(prod.id);
+  if (!current || current.status === "suspended") return;
   const ihub = current?.ihub ?? prod.ihub;
   const tiktok = current?.tiktok ?? prod.tiktok ?? null;
   const tiktokNote = tiktok?.status === "created"
@@ -396,14 +396,14 @@ function finishProduction(prod: AiProduction) {
       : tiktok?.status === "error"
         ? ` Projeto TikTok não criado: ${tiktok.error}`
         : "";
-  updateProduction({ stage: "done", status: "completed", percent: 100, error: null,
+  updateProductionById(prod.id, { stage: "done", status: "completed", percent: 100, error: null,
     agentRequestId: null,
     message: (ihub?.status === "duplicate"
       ? "Produção concluída: lição já existia no iHub (duplicata bloqueada)."
       : ihub?.status === "created"
         ? "Produção concluída: lição criada como rascunho no iHub."
         : "Produção concluída em segundo plano.") + tiktokNote });
-  const done = loadProduction();
+  const done = loadProductionById(prod.id);
   if (done) saveLastProductionSummary(done);
   scheduleEvaluate(); // próxima da fila, se houver
 }
@@ -428,9 +428,9 @@ async function requestAgentStage(
     await invoke("save_project_translations",
       { projectId: prod.projectId, assetId: prod.assetId, translations: [] }).catch(() => undefined);
   }
-  updateProduction(productionWaitingAgentPatch(kind, request.id, cues.length,
+  updateProductionById(prod.id, productionWaitingAgentPatch(kind, request.id, cues.length,
     kind === "translate" && !reused ? 0 : translations.length, waitingAgentMessage(kind)));
-  void ensureCuesWatcher(loadProduction() ?? prod);
+  void ensureCuesWatcher(loadProductionById(prod.id) ?? prod);
   return "waiting";
 }
 
@@ -629,11 +629,10 @@ export function updateProjectIhubCuesHeadless(input: {
 async function ensureCuesWatcher(prod: AiProduction) {
   if (!prod.projectId || !prod.assetId) return;
   const contextId = `${prod.projectId}-${prod.assetId}`;
-  if (watcherKey !== contextId) {
-    watcherKey = contextId;
-    try {
-      await invoke("ai_edit_context_watch_start", { context: "cues", contextId });
-    } catch { watcherKey = null; return; }
+  if (!watcherKeys.has(contextId)) {
+    watcherKeys.add(contextId);
+    try { await invoke("ai_edit_context_watch_start", { context: "cues", contextId }); }
+    catch { watcherKeys.delete(contextId); return; }
   }
   await publishCuesState(prod);
 }
@@ -644,15 +643,16 @@ async function publishCuesState(prod: AiProduction, force = false) {
   const publishKey = [prod.id, prod.stage, prod.status, prod.agentRequestId,
     prod.cuesCount, prod.translationsCount, lastOpsErrors.join("|"),
     prod.ihub?.status, prod.tiktok?.status, prod.tiktok?.ttkProjectId].join(":");
-  if (!force && publishKey === lastPublishKey) return;
-  lastPublishKey = publishKey;
+  if (!force && publishKey === lastPublishKeys.get(prod.id)) return;
+  lastPublishKeys.set(prod.id, publishKey);
   const [cues, translations] = await Promise.all([
     loadCues(prod).catch(() => [] as AiCue[]), loadTranslations(prod)]);
   const state = {
     version: "1.0", context: "cues", projectId: prod.projectId, assetId: prod.assetId,
     assetName: prod.assetName, background: true,
-    production: loadProduction(), ihub: loadProduction()?.ihub ?? loadIhubSend(),
-    tiktok: loadProduction()?.tiktok ?? loadTiktokProjectState(),
+    production: loadProductionById(prod.id), productions: loadProductions(),
+    ihub: loadProductionById(prod.id)?.ihub ?? loadIhubSend(),
+    tiktok: loadProductionById(prod.id)?.tiktok ?? loadTiktokProjectState(),
     momentCuts: (loadStoredDidactics(prod.projectId, prod.assetId)?.moments ?? [])
       .map(m => ({ cueOrder: m.cueOrder, expression: m.expression,
         meaningPt: m.meaningPt, startMs: m.cut?.startMs ?? null, endMs: m.cut?.endMs ?? null })),
@@ -671,9 +671,10 @@ async function publishCuesState(prod: AiProduction, force = false) {
 }
 
 async function onCuesOps(payload: { context: string; contextId: string | null; content: string }) {
-  const prod = loadProduction();
-  if (!prod?.projectId || !prod.assetId || payload.context !== "cues") return;
-  if (payload.contextId !== `${prod.projectId}-${prod.assetId}`) return;
+  if (payload.context !== "cues") return;
+  const prod = loadProductions().find(x => x.projectId && x.assetId
+    && payload.contextId === `${x.projectId}-${x.assetId}`);
+  if (!prod?.projectId || !prod.assetId) return;
   if (!claimAiOps("cues", payload.contextId, payload.content)) return;
   emitAiActivity({ context: "cues", contextId: payload.contextId, phase: "applying" });
   const [cues, translations] = await Promise.all([loadCues(prod), loadTranslations(prod)]);
@@ -694,7 +695,7 @@ async function onCuesOps(payload: { context: string; contextId: string | null; c
         const didactics = enrichDidacticsWithCuts(
           action.didactics as IhubDidactics, result.state.cues);
         saveStoredDidactics(prod.projectId, prod.assetId, didactics);
-        updateProduction({ didactics });
+        updateProductionById(prod.id, { didactics });
       } else if (action.type === "complete_agent_request") {
         const pending = pendingAgentRequests(prod.projectId, prod.assetId);
         const target = action.id
@@ -702,7 +703,7 @@ async function onCuesOps(payload: { context: string; contextId: string | null; c
         // Didática só fecha com set_didactics recebido (senão o pedido
         // continua pendente e o agente corrige sem perder o ponto).
         const blocked = target.filter(r => r.kind === "didactics"
-          && !loadProduction()?.didactics
+          && !loadProductionById(prod.id)?.didactics
           && !loadStoredDidactics(prod.projectId!, prod.assetId!));
         if (blocked.length)
           errors.push("complete_agent_request: envie set_didactics antes de fechar o pedido de didática.");
@@ -712,7 +713,7 @@ async function onCuesOps(payload: { context: string; contextId: string | null; c
         completable.forEach(r => completeAgentRequests({ id: r.id }));
       } else if (action.type === "send_to_ihub") {
         const rawDidactics = (action.didactics as IhubDidactics | null)
-          ?? loadProduction()?.didactics
+          ?? loadProductionById(prod.id)?.didactics
           ?? loadStoredDidactics(prod.projectId, prod.assetId);
         const didactics = rawDidactics
           ? enrichDidacticsWithCuts(rawDidactics, result.state.cues) : null;
@@ -720,19 +721,19 @@ async function onCuesOps(payload: { context: string; contextId: string | null; c
         const sendResult = await enqueueIhubSend(async () =>
           sendPackageToIhub(await buildPackage(prod), didactics,
             { projectId: prod.projectId, projectName: prod.projectName }));
-        updateProduction({ ihub: sendResult });
+        updateProductionById(prod.id, { ihub: sendResult });
         if (sendResult.status === "error") errors.push(sendResult.error ?? "Falha no envio ao iHub.");
         const tiktok = await afterIhubSend(sendResult,
           { projectId: prod.projectId, projectName: prod.projectName, assetId: prod.assetId },
           didactics);
-        if (tiktok) updateProduction({ tiktok });
+        if (tiktok) updateProductionById(prod.id, { tiktok });
       } else if (action.type === "update_ihub_cues") {
         // Correção de draft existente com as cues já corrigidas aqui
         // (split_cue/set_translation das ops anteriores já aplicadas).
         const payload = buildCueUpdatePayload(result.state.cues, result.state.translations);
         if ("error" in payload) throw new Error(payload.error);
         const rawDidactics = (action.didactics as IhubDidactics | null)
-          ?? loadProduction()?.didactics
+          ?? loadProductionById(prod.id)?.didactics
           ?? loadStoredDidactics(prod.projectId, prod.assetId);
         const didactics = rawDidactics
           ? enrichDidacticsWithCuts(rawDidactics, result.state.cues) : null;
@@ -740,7 +741,7 @@ async function onCuesOps(payload: { context: string; contextId: string | null; c
         const updateResult = await enqueueIhubSend(async () =>
           updateIhubCues(String(action.lessonId), payload.cues, didactics,
             { projectId: prod.projectId, projectName: prod.projectName }));
-        updateProduction({ ihub: updateResult });
+        updateProductionById(prod.id, { ihub: updateResult });
         if (updateResult.status === "error")
           errors.push(updateResult.error ?? "Falha ao corrigir as cues no iHub.");
       } else if (action.type === "export_package") {
@@ -769,9 +770,9 @@ async function onCuesOps(payload: { context: string; contextId: string | null; c
     .filter(r => r.kind === "translate" && r.cues.length > 0
       && r.cues.every(c => (freshTranslations.find(t => t.id === c.id)?.text ?? "").trim().length > 0));
   ready.forEach(r => completeAgentRequests({ id: r.id }));
-  const current = loadProduction();
+  const current = loadProductionById(prod.id);
   if (current?.status === "waiting_agent")
-    updateProduction({ cuesCount: result.state.cues.length,
+    updateProductionById(prod.id, { cuesCount: result.state.cues.length,
       translationsCount: freshTranslations.length });
   if (current) await publishCuesState(current, true);
   scheduleEvaluate();
@@ -799,7 +800,7 @@ export function resumeProduction(idOrName?: string | null): boolean {
     return true;
   }
   if (prod.status === "paused" || prod.status === "failed")
-    updateProduction({ status: "running", error: null, message: "Retomando produção pelo modo IA…" });
+    updateProductionById(prod.id, { status: "running", error: null, message: "Retomando produção pelo modo IA…" });
   scheduleEvaluate();
   return true;
 }
