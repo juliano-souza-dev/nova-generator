@@ -371,6 +371,25 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;bac
 .chat input{flex:1;min-width:0;background:var(--panel2);border:1px solid var(--line2);border-radius:10px;
   color:var(--txt);padding:12px 13px;font-size:14px}
 .ia-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+
+/* ============ PREVIEW INTELIGENTE ============ */
+.smart-el{position:absolute;z-index:4;left:58%;top:16%;width:104px;padding:9px 10px;border-radius:12px;
+  background:linear-gradient(135deg,var(--org),#ff4d00);color:#171006;font-weight:900;font-size:15px;
+  text-align:center;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;
+  box-shadow:0 10px 26px rgba(0,0,0,.5);border:2px solid transparent}
+.smart-el small{display:block;font-size:9.5px;font-weight:800;letter-spacing:.08em;opacity:.75}
+.smart-el.sel{border-color:#fff;outline:2px dashed rgba(255,255,255,.55);outline-offset:4px}
+.smart-el.locked{cursor:not-allowed;filter:saturate(.4)}
+.smart-el.collide{outline-color:var(--red);border-color:var(--red)}
+.smart-arrow{position:absolute;z-index:3;left:0;top:0;width:100%;height:100%;pointer-events:none}
+.smart-panel{margin-top:14px}
+.smart-fields{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0}
+.smart-fields label{font-size:10.5px;font-weight:800;letter-spacing:.06em;color:var(--mut);display:block}
+.smart-fields input{width:100%;margin-top:4px;background:var(--panel2);border:1px solid var(--line2);
+  border-radius:8px;color:var(--txt);padding:8px;font-size:13px;font-family:"JetBrains Mono",monospace}
+.smart-warn{display:none;margin-top:9px;padding:9px 12px;border-radius:9px;font-size:12.5px;font-weight:700;
+  color:#ffd9d9;background:rgba(255,92,92,.14);border:1px solid rgba(255,92,92,.5)}
+.smart-warn.on{display:block}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -431,6 +450,8 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;bac
     <div class="stage">
       <div class="phone" aria-label="Preview vertical 9 por 16">
         <div class="pv" id="pv"></div>
+        <svg class="smart-arrow" id="smartArrow" aria-hidden="true"><line id="smartLine" x1="50%" y1="62%" x2="70%" y2="22%" stroke="#ffd23e" stroke-width="3" stroke-dasharray="7 6"/><circle id="smartDot" cx="50%" cy="62%" r="6" fill="#ffd23e"/></svg>
+        <div class="smart-el sel" id="smartEl" tabindex="0" role="button" aria-label="Elemento editável: placa 10 por cento é a chave. Arraste para mover, setas do teclado para ajuste fino.">10% é a chave<small>arrasta pra mover</small></div>
         <div class="guides" id="guides">
           <div class="safe"></div>
           <div class="rail"><i></i><i></i><i></i><i></i></div>
@@ -459,6 +480,25 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;bac
       <h2>Storyboard <span class="n" id="boardMeta">6 cenas · clique pra pular</span></h2>
       <p class="sub">Cada cena é uma função pura do tempo no motor Gravitu: mesmo <span class="mono">t</span>, mesmo quadro. Clique numa cena e o preview busca o instante exato.</p>
       <div class="board-grid" id="boardGrid"></div>
+    </section>
+
+    <section class="panel smart-panel" aria-label="Preview inteligente editável">
+      <h2>Preview inteligente <span class="n">arrasta no preview ↑</span></h2>
+      <p class="sub">Pega a placa <b>“10% é a chave”</b> no preview e move. Posição vira keyframe no storyboard, a seta acompanha, safe zone e colisão avisam na hora — e o Modo IA continua a partir do seu ajuste, sem desfazer.</p>
+      <div class="smart-fields">
+        <div><label>X (%)</label><input id="sfX" type="number" step="1"></div>
+        <div><label>Y (%)</label><input id="sfY" type="number" step="1"></div>
+        <div><label>ESCALA</label><input id="sfS" type="number" step="0.05" min="0.4" max="2"></div>
+        <div><label>ROTAÇÃO °</label><input id="sfR" type="number" step="1"></div>
+      </div>
+      <div class="ia-actions">
+        <button class="chip" id="sfUndo">↩ Desfazer</button>
+        <button class="chip" id="sfRedo">↪ Refazer</button>
+        <button class="chip" id="sfLock" aria-pressed="false">🔒 Travar elemento</button>
+        <button class="chip" id="sfGrid" aria-pressed="false">Grade/guias</button>
+      </div>
+      <p class="note mono" id="sfKey" style="margin-top:10px"></p>
+      <div class="smart-warn" id="sfWarn"></div>
     </section>
   </div>
 
@@ -1155,6 +1195,87 @@ $("btnIaUndo").addEventListener("click",function(){
 });
 renderSkills("",[]); renderArts([]);
 iaLog('<span class="sk">modo IA</span> pronto. Arrasta um vídeo modelo ou pede qualquer criação — eu trabalho com skills aqui dentro, ao vivo.');
+
+/* ================= PREVIEW INTELIGENTE (demo) ================= */
+var smart={x:58,y:16,s:1,r:-4,locked:false,hist:[],redo:[]};
+function smartApply(push){
+  var el=$("smartEl"), phone=el.parentElement;
+  el.style.left=smart.x+"%"; el.style.top=smart.y+"%";
+  el.style.transform="rotate("+smart.r+"deg) scale("+smart.s+")";
+  el.classList.toggle("locked",smart.locked);
+  var line=$("smartLine");
+  line.setAttribute("x2",(smart.x+13)+"%"); line.setAttribute("y2",(smart.y+7)+"%");
+  $("sfX").value=Math.round(smart.x); $("sfY").value=Math.round(smart.y);
+  $("sfS").value=smart.s.toFixed(2); $("sfR").value=Math.round(smart.r);
+  var t=(typeof state!=="undefined"&&state.t!=null)?state.t.toFixed(1):"0.0";
+  $("sfKey").textContent='keyframe @ t='+t+'s → { x:'+Math.round(smart.x)+'%, y:'+Math.round(smart.y)+'%, escala:'+smart.s.toFixed(2)+', rot:'+Math.round(smart.r)+'° } · __seek('+t+') determinístico';
+  var warn="";
+  if(smart.y>68) warn="⚠ Sobreposição: placa sobre a faixa da legenda/UI do TikTok. Solta mais pra cima ou trava a âncora.";
+  else if(smart.x<4||smart.x>72||smart.y<3) warn="⚠ Fora da safe zone: elemento perto da borda pode ser cortado pela UI do TikTok/Shorts.";
+  $("sfWarn").textContent=warn; $("sfWarn").classList.toggle("on",!!warn);
+  el.classList.toggle("collide",!!warn);
+  if(push){ smart.hist.push(JSON.stringify(smart)); if(smart.hist.length>30)smart.hist.shift(); smart.redo=[]; }
+}
+(function(){
+  var el=$("smartEl"), drag=null;
+  el.addEventListener("pointerdown",function(e){
+    if(smart.locked){ toast("Elemento travado — destrava pra mover."); return; }
+    el.setPointerCapture(e.pointerId);
+    var r=el.parentElement.getBoundingClientRect();
+    drag={dx:e.clientX-r.left-smart.x/100*r.width, dy:e.clientY-r.top-smart.y/100*r.height, r:r, moved:false};
+  });
+  el.addEventListener("pointermove",function(e){
+    if(!drag) return;
+    smart.x=Math.max(-6,Math.min(88,(e.clientX-drag.r.left-drag.dx)/drag.r.width*100));
+    smart.y=Math.max(-2,Math.min(90,(e.clientY-drag.r.top-drag.dy)/drag.r.height*100));
+    drag.moved=true; smartApply(false);
+  });
+  el.addEventListener("pointerup",function(){
+    if(drag&&drag.moved){ smartApply(true);
+      iaLog('<span class="sk">preview inteligente</span> você moveu a placa → keyframe gravado no storyboard. Continuo a partir daí, sem desfazer.'); }
+    drag=null;
+  });
+  el.addEventListener("keydown",function(e){
+    if(smart.locked) return;
+    var st=e.shiftKey?5:1, used=true;
+    if(e.key==="ArrowLeft")smart.x-=st; else if(e.key==="ArrowRight")smart.x+=st;
+    else if(e.key==="ArrowUp")smart.y-=st; else if(e.key==="ArrowDown")smart.y+=st;
+    else if(e.key==="[")smart.r-=2; else if(e.key==="]")smart.r+=2;
+    else used=false;
+    if(used){ e.preventDefault(); smartApply(true); }
+  });
+  [["sfX","x"],["sfY","y"],["sfS","s"],["sfR","r"]].forEach(function(pair){
+    $(pair[0]).addEventListener("input",function(){
+      var v=parseFloat(this.value); if(isNaN(v))return;
+      smart[pair[1]]=v; smartApply(false);
+    });
+    $(pair[0]).addEventListener("change",function(){ smartApply(true); });
+  });
+  $("sfUndo").addEventListener("click",function(){
+    if(smart.hist.length<2){ toast("Nada pra desfazer."); return; }
+    smart.redo.push(smart.hist.pop());
+    var prev=JSON.parse(smart.hist[smart.hist.length-1]);
+    smart.x=prev.x;smart.y=prev.y;smart.s=prev.s;smart.r=prev.r; smartApply(false);
+  });
+  $("sfRedo").addEventListener("click",function(){
+    if(!smart.redo.length){ toast("Nada pra refazer."); return; }
+    var nxt=JSON.parse(smart.redo.pop()); smart.hist.push(JSON.stringify(nxt));
+    smart.x=nxt.x;smart.y=nxt.y;smart.s=nxt.s;smart.r=nxt.r; smartApply(false);
+  });
+  $("sfLock").addEventListener("click",function(){
+    smart.locked=!smart.locked;
+    this.setAttribute("aria-pressed",String(smart.locked));
+    this.textContent=smart.locked?"🔓 Destravar elemento":"🔒 Travar elemento";
+    smartApply(false);
+  });
+  $("sfGrid").addEventListener("click",function(){
+    var on=this.getAttribute("aria-pressed")==="true";
+    this.setAttribute("aria-pressed",String(!on)); this.classList.toggle("on",!on);
+    $("guides").classList.toggle("on",!on);
+    toast(!on?"Grade/guias ligadas — safe zone e trilho do TikTok visíveis.":"Grade/guias desligadas.");
+  });
+  smartApply(true);
+})();
 </script>
 </body>
 </html>

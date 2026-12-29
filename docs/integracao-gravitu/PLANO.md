@@ -2,7 +2,7 @@
 
 Data: 2026-12-29 · Status: **plano + mockup para aval do Juliano. Nada implementado ainda.**
 
-Atualização 2026-12-29 (pedido do Juliano): entram **Modo IA em tempo real**, **área de clonagem de formato** (vídeo modelo → análise total com a skill correta) e **runtime de skills dentro do Nova, como no Claude** — o Nova vira a bancada onde o Jokeborg trabalha com skills, não só um editor com templates.
+Atualização 2026-12-29 (pedido do Juliano): entram **Modo IA em tempo real**, **área de clonagem de formato** (vídeo modelo → análise total com a skill correta) e **runtime de skills dentro do Nova, como no Claude** e **preview inteligente editável** (arrastar/redimensionar/girar elementos direto no preview, cena recalculando) — o Nova vira a bancada onde o Jokeborg trabalha com skills, não só um editor com templates.
 
 ## O que entra
 
@@ -35,6 +35,7 @@ Nova hoje: Tauri 2 + React (features em `apps/desktop/src/features/`: audio, med
 | QA (auditoria câmera/sobreposição/determinismo) | Validador JS + contact sheet | Scripts de QA atuais rodam sobre snapshots do preview; resultado aparece na etapa QA antes do export. |
 | Laboratório de clonagem (“Clonar formato”) | Nova área `features/gravitu/clone-lab/` + Rust (ffprobe/FFmpeg/Whisper local) | Arrastar vídeo ou colar link → análise automática com `video-frame-deconstructor`: ffprobe, contact sheets, beats quadro a quadro, câmera/cenário/personagens/luz/transições/tipografia/legenda/áudio/ritmo → `BREAKDOWN.md` + `storyboard.js` + style guide (hex/posições/tempos), incertezas marcadas “não confirmado”. |
 | Runtime de skills (como no Claude) | `features/gravitu/skills/` + registro `skills.json` versionado | Cada skill da casa vira unidade executável/orquestrável: descrição/gatilho, entradas, saídas, proibições e critério de pronto (as 4 regras). Orquestrador escolhe a skill por tarefa; logs ao vivo mostram o que cada skill está fazendo; artefato de cada etapa clicável. |
+| Preview inteligente editável | Camada de edição sobre o preview 9:16 (React) + variáveis/keyframes no storyboard | Selecionar e arrastar/redimensionar/girar elemento direto no preview; posição vira variável/keyframe, âncoras/safe zone respeitadas, colisão sinalizada, setas/legendas acompanham, undo/redo, travar, grade/guias, ajuste fino por teclado e campos X/Y/escala/rotação. |
 | Modo IA em tempo real | Painel de chat/comandos na feature + comandos internos | Jokeborg cria/edita cena, variáveis e storyboard dentro do Nova; preview reage via `__seek(t)` enquanto ele trabalha; Juliano vê acontecendo, pausa, corrige e aprova gates sem sair da tela. |
 | Fila/cap 5 | Módulo `projects`/`tasks` existente | Projeto Gravitu é projeto Nova: conta no teto de 5, excedente na fila única. |
 
@@ -54,6 +55,20 @@ Juliano envia um **vídeo modelo** (arrastar arquivo ou colar link) e o Nova faz
 3. **Artefatos gerados e clicáveis:** `BREAKDOWN.md` (ficha técnica + tabela beat a beat + mapa de camadas 3D/2D/assets), `storyboard.js` pronto pro motor, style guide com hex amostrados, posições normalizadas, escala, caixa/fonte/cor/contorno da legenda e frame exato de entrada/saída de cada elemento. O que não der pra confirmar (fonte, fala literal, easing) sai marcado **“não confirmado”** — nunca inventado.
 4. **Gate 1 — mostrar antes de recriar:** a decupagem aparece na tela pra aval do Juliano. Nada é recriado sem ele aprovar o entendimento do modelo.
 5. **Recriação original:** com o formato entendido, `video-model-lock-animator` congela o `MODEL_LOCK` (DNA do personagem, mundo/câmera, tipografia/HUD) e o roteiro **original** é aprovado antes de voz/código (Gate 2). Copia-se **estilo e mecânica** — nunca o vídeo, personagem, texto, voz, música ou marca do modelo. QA anti-deriva e anti-sobreposição em frames sequenciais antes do export.
+
+
+## Preview inteligente editável — ajuste fino direto no preview
+
+Juliano não precisa pedir ajuste em texto nem mexer em código: ele **pega o elemento no preview e move**. A cena recalcula “automagicamente” ao redor do ajuste.
+
+- **Selecionar e manipular:** clicar num elemento (número, barra, seta, placa, personagem, legenda) mostra alças de arrastar, redimensionar e girar, com nome do elemento e camada.
+- **Posição vira dado, não desenho:** soltar o elemento grava X/Y/escala/rotação como variável ou keyframe no `storyboard.json` — o mesmo dado que o Modo IA e o render leem. Nada de ajuste “só na tela” que some no export.
+- **Sincronia com a timeline:** mover um elemento num instante `t` cria/ajusta o keyframe naquele `t`, com interpolação pros keyframes vizinhos. Determinismo intacto: mesmo `t` continua dando o mesmo frame via `__seek(t)`.
+- **Âncoras e safe zone respeitadas:** elemento ancorado (ex.: legenda na faixa segura, placa no rodapé) avisa ao sair da zona segura do TikTok/Shorts e pode grudar de volta (snap) nas guias; grade e guias ligáveis no preview.
+- **Colisão/sobreposição sinalizada na hora:** arrastar um elemento sobre outro ou sobre texto acende o aviso de sobreposição (a regra “zero sobreposição” virando feedback ao vivo, não só QA no fim). Setas e legendas ligadas ao elemento acompanham o movimento e reapontam sozinhas.
+- **Ajuste fino:** setas do teclado movem 1px (Shift = 10px), campos numéricos X/Y/escala/rotação editáveis, travar elemento pra não mover sem querer, desfazer/refazer por etapa.
+- **Modo IA respeita a mão dele:** ajuste manual vira contexto — o Jokeborg lê o keyframe novo e continua a partir dele, sem desfazer nem “corrigir” o que o Juliano moveu. Se o ajuste quebrar uma regra da skill (safe zone, sobreposição), ele avisa e propõe, não reverte sozinho.
+- **Vale pra tudo:** template pronto, cena clonada de formato e cena criada pelo Modo IA usam a mesma camada de edição.
 
 ## Runtime de skills dentro do Nova (como no Claude)
 
@@ -83,9 +98,9 @@ Motor JS dentro do Nova + template porcentagem carregando, preview 9:16 com play
 Render determinístico frame a frame + FFmpeg do Nova → MP4 1080×1920/30fps na pasta `06-exportados`, progresso visível, cancelável.
 **Pronto quando:** exportar a porcentagem no PC dele e o MP4 bater com o da VM (duração, resolução, áudio, frames conferidos), sem terminal piscando.
 
-### Fase 3 — Templates + storyboard editável
-Regra de três e quadro-gelo ANIM-23 como templates; lista de cenas do storyboard clicável (pular pra cena), legendas editáveis, variáveis por template.
-**Pronto quando:** produzir uma variante nova de cada template só trocando variáveis/textos, sem tocar em código.
+### Fase 3 — Templates + storyboard + preview inteligente editável
+Regra de três e quadro-gelo ANIM-23 como templates; lista de cenas do storyboard clicável (pular pra cena), legendas editáveis, variáveis por template; camada de edição no preview (arrastar/redimensionar/girar, keyframe no `t` atual, safe zone/colisão ao vivo, undo/redo, travar, grade/guias, campos X/Y/escala/rotação).
+**Pronto quando:** produzir uma variante nova de cada template só trocando variáveis/textos, sem tocar em código; e arrastar a placa final da porcentagem pra outro lugar no preview, ver seta/legenda acompanharem, exportar e o MP4 sair com o elemento onde ele soltou.
 
 ### Fase 4 — Orquestrador, gates, fila e runtime de skills
 Etapas com gates na UI, cap de 5 projetos + fila única valendo pro modo, registro de skills executável (orquestrador escolhe a skill, logs ao vivo, artefatos clicáveis) e Modo IA operando por comandos internos (criar projeto do template, aprovar gate, exportar).
