@@ -6,6 +6,7 @@ import AutoUpdater from "./features/updater/AutoUpdater";
 import Settings from "./features/settings/Settings";
 import AudioStudio from "./features/audio/AudioStudio";
 import AnimationArea from "./features/animation/AnimationArea";
+import GravituStudio from "./features/gravitu/GravituStudio";
 import { animationStorageKey, type AnimationMode } from "./features/animation/catalog";
 import AiEditPanel, { useAiEdit } from "./features/ai-edit/AiEditPanel";
 import { applyProjectOps } from "./features/ai-edit/ops-domains";
@@ -35,7 +36,7 @@ type Project = {
   ttk_project_id?: string | null;
   media_asset_id?: string | null;
 };
-type View = "home" | "project" | "settings" | "audio" | "animation";
+type View = "home" | "project" | "settings" | "audio" | "animation" | "gravitu";
 
 function dateLabel(value: string) {
   const date = new Date(value);
@@ -364,6 +365,9 @@ function AppContent() {
         onApplyToProject={(mode, option) => { const project = videoProjects.find(p => p.id === option.id); if (project) applyAnimationToProject(mode, project); }}
         onCreateProject={mode => void createAnimationProject(mode)} /></main></div>;
   }
+  if (view === "gravitu") {
+    return <div className="home-shell"><TaskCenter /><GravituStudio onBack={() => setView("home")} /></div>;
+  }
   if (view === "settings") {
     return <div className="home-shell"><TaskCenter />{audioVisited && <div style={{ display: "none" }} aria-hidden="true"><AudioStudio onBack={() => setView("home")} /></div>}<header className="home-topbar"><div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div></header><Settings onBack={() => setView("home")} initialTab={settingsTab} /></div>;
   }
@@ -413,7 +417,7 @@ function AppContent() {
     {audioVisited && <div style={{ display: "none" }} aria-hidden="true"><AudioStudio onBack={() => setView("home")} /></div>}
     <header className="home-topbar">
       <div className="brand"><div className="brand-mark"><Sparkles size={18}/></div><div><strong>NOVA<span>GENERATOR</span></strong><small>ESTÚDIO DE CRIAÇÃO</small></div></div>
-      <div className="home-top-actions"><span className="local-status"><i/> Ambiente local</span><button className="secondary-button" onClick={() => setView("animation")}><Clapperboard size={15}/> Animação</button><button className="secondary-button" onClick={() => { setAudioVisited(true); setView("audio"); }}><AudioLines size={15}/> Audio Studio</button><button className="secondary-button" onClick={() => { setSettingsTab("voices"); setView("settings"); }}><Settings2 size={15}/> Configurações</button><TaskCenter inline /><button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={17}/> Novo projeto</button></div>
+      <div className="home-top-actions"><span className="local-status"><i/> Ambiente local</span><button className="secondary-button" onClick={() => setView("animation")}><Clapperboard size={15}/> Animação</button><button className="secondary-button" onClick={() => setView("gravitu")}><Sparkles size={15}/> Animação · Gravitu</button><button className="secondary-button" onClick={() => { setAudioVisited(true); setView("audio"); }}><AudioLines size={15}/> Audio Studio</button><button className="secondary-button" onClick={() => { setSettingsTab("voices"); setView("settings"); }}><Settings2 size={15}/> Configurações</button><TaskCenter inline /><button className="primary-button" onClick={() => setCreateOpen(true)}><Plus size={17}/> Novo projeto</button></div>
     </header>
     <main className="home-content">
       <section className="overview-head">
