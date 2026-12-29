@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="data:,">
-<title>Nova Generator — Animação · Gravitu</title>
+<title>Nova Generator — Animação · Gravitu + Clonar formato + Modo IA</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
@@ -344,6 +344,33 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;bac
   .step + .step{padding-left:0}
   .step + .step::before{content:"↓";left:0;top:-8px}
 }
+
+/* ============ CLONAR FORMATO + MODO IA ============ */
+.lab{max-width:1560px;margin:0 auto;padding:6px 20px 30px}
+.lab-grid{display:grid;gap:18px;grid-template-columns:1fr 1fr}
+@media (max-width:980px){.lab-grid{grid-template-columns:1fr}}
+.drop{border:2px dashed var(--line2);border-radius:14px;padding:26px 18px;text-align:center;background:var(--panel2);transition:.15s}
+.drop:hover,.drop.over{border-color:var(--org);background:var(--org-soft)}
+.drop b{font-size:17px}.drop p{color:var(--mut);font-size:13px;margin:8px 0 14px;line-height:1.5}
+.link-row{display:flex;gap:8px;margin-top:12px}
+.link-row input{flex:1;min-width:0;background:var(--panel2);border:1px solid var(--line2);border-radius:10px;
+  color:var(--txt);padding:11px 13px;font-size:13.5px}
+.skills{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0}
+.skill{font-size:11.5px;font-weight:800;padding:6px 10px;border-radius:999px;border:1px solid var(--line2);
+  background:var(--panel2);color:var(--mut)}
+.skill.run{color:#14100b;background:var(--org);border-color:var(--org)}
+.skill.done{color:var(--grn);border-color:rgba(47,214,122,.45);background:var(--grn-soft)}
+.log{background:#07090c;border:1px solid var(--line);border-radius:12px;padding:13px 15px;height:212px;
+  overflow:auto;font-family:"JetBrains Mono",monospace;font-size:12px;line-height:1.75;color:#c8d3e0}
+.log .t{color:var(--mut2)} .log .sk{color:var(--org2);font-weight:700} .log .ok{color:var(--grn)} .log .warn{color:var(--yel)}
+.arts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.art{font-size:12.5px;font-weight:700;padding:9px 12px;border-radius:9px;border:1px solid var(--line2);
+  background:var(--panel2);color:var(--mut)}
+.art.ready{color:var(--txt);border-color:rgba(77,178,255,.5)}
+.chat{display:flex;gap:8px;margin-top:12px}
+.chat input{flex:1;min-width:0;background:var(--panel2);border:1px solid var(--line2);border-radius:10px;
+  color:var(--txt);padding:12px 13px;font-size:14px}
+.ia-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -476,6 +503,43 @@ input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;bac
     <div class="step"><b><i>03</i>Variáveis editáveis</b><p>Números e palavras são campos, não desenho. Troca o valor e o preview recalcula na hora.</p></div>
     <div class="step"><b><i>04</i>QA quadro a quadro</b><p>Câmera e sobreposição conferidas nos instantes críticos antes de liberar o export.</p></div>
     <div class="step"><b><i>05</i>Export direto</b><p>MP4 1080×1920 cai em <span class="mono">06-exportados</span>, pronto pra capa, legenda e primeiro comentário.</p></div>
+  </div>
+</section>
+
+
+<!-- ===== CLONAR FORMATO + MODO IA TEMPO REAL ===== -->
+<section class="lab" aria-label="Clonar formato e Modo IA">
+  <div class="lab-grid">
+    <section class="panel" aria-label="Clonar formato">
+      <h2>Clonar formato <span class="n">laboratório de referência</span></h2>
+      <p class="sub">Envia um vídeo modelo e o Nova faz a análise total com a skill correta: beats quadro a quadro, câmera, cenário, personagens, luz, transições, tipografia, legenda, áudio e ritmo. Copia estilo e mecânica — nunca o vídeo, personagem, texto, voz ou marca.</p>
+      <div class="drop" id="dropZone">
+        <b>Arrasta o vídeo modelo pra cá</b>
+        <p>MP4/MOV vertical ou horizontal · análise local com ffprobe + contact sheets<br>Gate 1: você aprova a decupagem antes de qualquer recriação</p>
+        <button class="btn primary" id="btnCloneDemo">Analisar vídeo modelo (demo)</button>
+      </div>
+      <div class="link-row">
+        <input id="cloneLink" type="url" placeholder="…ou cola o link do vídeo modelo" aria-label="Link do vídeo modelo">
+        <button class="btn" id="btnCloneLink">Analisar link</button>
+      </div>
+      <div class="skills" id="skillRow" aria-label="Skills do pipeline"></div>
+      <div class="arts" id="artRow" aria-label="Artefatos da análise"></div>
+    </section>
+
+    <section class="panel" aria-label="Modo IA em tempo real">
+      <h2>Modo IA · Jokeborg ao vivo <span class="n">skills como no Claude</span></h2>
+      <p class="sub">Pede em linguagem natural e vê acontecendo: cena, variáveis e storyboard mudam no preview via <span class="mono">__seek(t)</span>. Pausa, corrige e aprova gate sem sair do Nova.</p>
+      <div class="log" id="iaLog" aria-live="polite"></div>
+      <div class="chat">
+        <input id="iaInput" type="text" placeholder="Ex.: clona esse formato com roteiro original sobre JUST" aria-label="Comando para o Modo IA">
+        <button class="btn primary" id="btnIaSend">Enviar</button>
+      </div>
+      <div class="ia-actions">
+        <button class="chip" id="btnIaPause">⏸ Pausar execução</button>
+        <button class="chip" id="btnIaGate">✓ Aprovar gate atual</button>
+        <button class="chip" id="btnIaUndo">↩ Desfazer etapa</button>
+      </div>
+    </section>
   </div>
 </section>
 
@@ -1011,6 +1075,86 @@ renderQueue();
 selectTemplate("porcentagem");
 state.t=33; /* abre no Passo 2: barra + equação + resultado visíveis de cara */
 renderPreview(true);
+
+/* ================= CLONAR FORMATO + MODO IA (demo) ================= */
+var SKILLS=["gravitu_video_code","video-frame-deconstructor","video-model-lock-animator","video-3d-cutout","gravitu_hyperframes_production","gravitu_engine","gravitu_minha_cidade","gravitu_reference_recreate"];
+var ARTS=["BREAKDOWN.md","storyboard.js","style guide (hex)","MODEL_LOCK","contact sheet","QA anti-deriva"];
+function renderSkills(active,done){
+  $("skillRow").innerHTML=SKILLS.map(function(k){
+    var c=k===active?" run":(done.indexOf(k)>=0?" done":"");
+    return '<span class="skill'+c+'">'+k+'</span>';
+  }).join("");
+}
+function renderArts(ready){
+  $("artRow").innerHTML=ARTS.map(function(a){
+    return '<button class="art'+(ready.indexOf(a)>=0?" ready":"")+'" data-art="'+a+'">'+(ready.indexOf(a)>=0?"▸ ":"· ")+a+'</button>';
+  }).join("");
+  Array.prototype.forEach.call($("artRow").querySelectorAll("[data-art]"),function(b){
+    b.addEventListener("click",function(){
+      var a=b.getAttribute("data-art");
+      toast(b.classList.contains("ready")?("Abrindo "+a+" — artefato da etapa, clicável sem sair do Nova."): (a+" ainda não gerado — roda na etapa dona dele."));
+    });
+  });
+}
+var iaPaused=false, iaTimers=[];
+function iaLog(html){
+  var el=$("iaLog"); var d=document.createElement("div");
+  d.innerHTML='<span class="t">'+new Date().toLocaleTimeString("pt-BR")+'</span> '+html;
+  el.appendChild(d); el.scrollTop=el.scrollHeight;
+}
+function iaStep(delay,fn){ iaTimers.push(setTimeout(function(){ if(!iaPaused) fn(); },delay)); }
+function runCloneDemo(origem){
+  iaTimers.forEach(clearTimeout); iaTimers=[]; iaPaused=false;
+  renderSkills("gravitu_video_code",[]); renderArts([]);
+  iaLog('<span class="sk">orquestrador</span> tarefa recebida: clonar formato ('+origem+') → skill escolhida: <b>video-frame-deconstructor</b>');
+  iaStep(700,function(){ renderSkills("video-frame-deconstructor",["gravitu_video_code"]);
+    iaLog('<span class="sk">deconstructor</span> ffprobe: 478×850 · 30fps · 46,3s · −14,2 LUFS'); });
+  iaStep(1600,function(){ iaLog('<span class="sk">deconstructor</span> contact sheets + janelas fps nativo nas transições…'); });
+  iaStep(2600,function(){ iaLog('<span class="sk">deconstructor</span> beats quadro a quadro: 9 beats · 2 cortes secos · câmera contínua com parallax'); });
+  iaStep(3600,function(){ iaLog('<span class="sk">deconstructor</span> 5 camadas/cena: câmera · cenário/luz · personagens · HUD/legenda · áudio/ritmo'); });
+  iaStep(4600,function(){ renderArts(["BREAKDOWN.md","storyboard.js","style guide (hex)","contact sheet"]);
+    iaLog('<span class="ok">✓ BREAKDOWN.md + storyboard.js + style guide gerados</span> <span class="warn">(fonte da legenda: não confirmado)</span>'); });
+  iaStep(5500,function(){ renderSkills("",["gravitu_video_code","video-frame-deconstructor"]);
+    iaLog('<b>Gate 1:</b> decupagem pronta pra seu aval. Nada recriado ainda — aprova pra seguir pro roteiro original.'); });
+}
+$("btnCloneDemo").addEventListener("click",function(){ runCloneDemo("arquivo arrastado"); });
+$("btnCloneLink").addEventListener("click",function(){
+  var v=$("cloneLink").value.trim();
+  runCloneDemo(v?("link: "+v.slice(0,42)):"link colado");
+});
+["dragover","dragleave","drop"].forEach(function(ev){
+  $("dropZone").addEventListener(ev,function(e){ e.preventDefault();
+    $("dropZone").classList.toggle("over",ev==="dragover");
+    if(ev==="drop") runCloneDemo("arquivo arrastado");
+  });
+});
+function iaSend(){
+  var v=$("iaInput").value.trim(); if(!v){ toast("Escreve o comando pro Modo IA."); return; }
+  $("iaInput").value="";
+  iaLog('<b>você:</b> '+v.replace(/</g,"&lt;"));
+  iaStep(500,function(){ renderSkills("gravitu_video_code",[]);
+    iaLog('<span class="sk">orquestrador</span> interpretando e escolhendo a skill certa…'); });
+  iaStep(1400,function(){ renderSkills("video-model-lock-animator",["gravitu_video_code"]);
+    iaLog('<span class="sk">model-lock</span> congelando MODEL_LOCK e editando a cena ao vivo — preview em __seek(t)'); });
+  iaStep(2400,function(){ renderArts(["BREAKDOWN.md","storyboard.js","style guide (hex)","contact sheet","MODEL_LOCK"]);
+    iaLog('<span class="ok">✓ cena atualizada no preview.</span> Gate aguardando seu aval — pausa ou corrige quando quiser.'); });
+}
+$("btnIaSend").addEventListener("click",iaSend);
+$("iaInput").addEventListener("keydown",function(e){ if(e.key==="Enter") iaSend(); });
+$("btnIaPause").addEventListener("click",function(){
+  iaPaused=!iaPaused;
+  this.textContent=iaPaused?"▶ Retomar execução":"⏸ Pausar execução";
+  iaLog(iaPaused?'<span class="warn">⏸ execução pausada por você — nada avança sem seu comando.</span>':'▶ execução retomada.');
+});
+$("btnIaGate").addEventListener("click",function(){
+  renderSkills("video-3d-cutout",["gravitu_video_code","video-frame-deconstructor","video-model-lock-animator"]);
+  iaLog('<span class="ok">✓ gate aprovado por você.</span> Próxima skill: <b>video-3d-cutout</b> (contrato 3D + 2D, zona segura, render FFmpeg).');
+});
+$("btnIaUndo").addEventListener("click",function(){
+  iaLog('↩ etapa desfeita — volta pro artefato anterior, sem refazer o resto do pipeline.');
+});
+renderSkills("",[]); renderArts([]);
+iaLog('<span class="sk">modo IA</span> pronto. Arrasta um vídeo modelo ou pede qualquer criação — eu trabalho com skills aqui dentro, ao vivo.');
 </script>
 </body>
 </html>

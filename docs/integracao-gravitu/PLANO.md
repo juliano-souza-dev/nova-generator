@@ -2,6 +2,8 @@
 
 Data: 2026-12-29 · Status: **plano + mockup para aval do Juliano. Nada implementado ainda.**
 
+Atualização 2026-12-29 (pedido do Juliano): entram **Modo IA em tempo real**, **área de clonagem de formato** (vídeo modelo → análise total com a skill correta) e **runtime de skills dentro do Nova, como no Claude** — o Nova vira a bancada onde o Jokeborg trabalha com skills, não só um editor com templates.
+
 ## O que entra
 
 O sistema que nasceu no Jokeborg vira um **modo de animação por código** dentro do Nova:
@@ -31,6 +33,9 @@ Nova hoje: Tauri 2 + React (features em `apps/desktop/src/features/`: audio, med
 | Orquestrador + gates | UI de etapas na feature + `agents.json` como dado | Etapas viram checklist com gates clicáveis (roteiro aprovado? model-lock? QA?). Modo IA opera por comandos internos nas mesmas etapas. |
 | Skills | Presets/checklists por formato | Cada skill vira preset (ex.: "Quadro-Gelo Contexto", "Matemática Visual", "3D Cutout") com regras embutidas: zona segura, sem sobreposição, câmera em movimento, auditoria automática. |
 | QA (auditoria câmera/sobreposição/determinismo) | Validador JS + contact sheet | Scripts de QA atuais rodam sobre snapshots do preview; resultado aparece na etapa QA antes do export. |
+| Laboratório de clonagem (“Clonar formato”) | Nova área `features/gravitu/clone-lab/` + Rust (ffprobe/FFmpeg/Whisper local) | Arrastar vídeo ou colar link → análise automática com `video-frame-deconstructor`: ffprobe, contact sheets, beats quadro a quadro, câmera/cenário/personagens/luz/transições/tipografia/legenda/áudio/ritmo → `BREAKDOWN.md` + `storyboard.js` + style guide (hex/posições/tempos), incertezas marcadas “não confirmado”. |
+| Runtime de skills (como no Claude) | `features/gravitu/skills/` + registro `skills.json` versionado | Cada skill da casa vira unidade executável/orquestrável: descrição/gatilho, entradas, saídas, proibições e critério de pronto (as 4 regras). Orquestrador escolhe a skill por tarefa; logs ao vivo mostram o que cada skill está fazendo; artefato de cada etapa clicável. |
+| Modo IA em tempo real | Painel de chat/comandos na feature + comandos internos | Jokeborg cria/edita cena, variáveis e storyboard dentro do Nova; preview reage via `__seek(t)` enquanto ele trabalha; Juliano vê acontecendo, pausa, corrige e aprova gates sem sair da tela. |
 | Fila/cap 5 | Módulo `projects`/`tasks` existente | Projeto Gravitu é projeto Nova: conta no teto de 5, excedente na fila única. |
 
 ### Reaproveita vs reescreve
@@ -38,6 +43,35 @@ Nova hoje: Tauri 2 + React (features em `apps/desktop/src/features/`: audio, med
 - **Reaproveita como está:** motor JS (runtime, camera-rig, sprite-rig, glb-loader), templates e cenas, `storyboard.json`, catálogo muse-kit, `agents.json`, receitas de áudio, validadores de QA.
 - **Adapta:** `render.js` (Playwright/VM → captura WebView + FFmpeg do Nova), `server.js`/Studio (some — a UI é o Nova), CLI `./gravitu` (vira comandos internos do Modo IA).
 - **Escreve novo:** feature React (templates, storyboard, variáveis, gates, fila), comandos Tauri de render/export com progresso, manifesto de variáveis por template, instalador do pacote muse-kit.
+
+
+## Área de clonagem — “Clonar formato” (laboratório de referência)
+
+Juliano envia um **vídeo modelo** (arrastar arquivo ou colar link) e o Nova faz a **análise total**, extraindo tudo com a skill correta — sem ele precisar pedir peça por peça.
+
+1. **Ingestão:** upload/arrastar ou link; o Nova baixa/copia pra pasta do projeto (download/corte avulso não ocupa vaga), roda `ffprobe` (resolução, fps, duração, codecs, loudness) e gera contact sheets + janelas em fps nativo ao redor de transições e entradas de texto.
+2. **Decupagem automática — skill `video-frame-deconstructor`:** beats quadro a quadro com tempo exato (frame/fps), distinguindo corte seco, jump cut, punch-in, flash de 1–3 frames, wipe e transição de luz. Cinco camadas por cena: câmera/enquadramento; cenário/luz; personagens/ação; overlays/HUD/legendas; áudio/ritmo.
+3. **Artefatos gerados e clicáveis:** `BREAKDOWN.md` (ficha técnica + tabela beat a beat + mapa de camadas 3D/2D/assets), `storyboard.js` pronto pro motor, style guide com hex amostrados, posições normalizadas, escala, caixa/fonte/cor/contorno da legenda e frame exato de entrada/saída de cada elemento. O que não der pra confirmar (fonte, fala literal, easing) sai marcado **“não confirmado”** — nunca inventado.
+4. **Gate 1 — mostrar antes de recriar:** a decupagem aparece na tela pra aval do Juliano. Nada é recriado sem ele aprovar o entendimento do modelo.
+5. **Recriação original:** com o formato entendido, `video-model-lock-animator` congela o `MODEL_LOCK` (DNA do personagem, mundo/câmera, tipografia/HUD) e o roteiro **original** é aprovado antes de voz/código (Gate 2). Copia-se **estilo e mecânica** — nunca o vídeo, personagem, texto, voz, música ou marca do modelo. QA anti-deriva e anti-sobreposição em frames sequenciais antes do export.
+
+## Runtime de skills dentro do Nova (como no Claude)
+
+O Nova passa a hospedar as skills como o Claude hospeda: registro, gatilho, execução orquestrada e log visível.
+
+- **Registro de skills** (`skills.json` versionado junto do app): `gravitu_video_code` (roteador), `video-frame-deconstructor`, `video-model-lock-animator`, `video-3d-cutout`, `gravitu_hyperframes_production`, `gravitu_engine`, `gravitu_minha_cidade`, `gravitu_reference_recreate` — cada uma com descrição/gatilho, entradas, saídas, proibições explícitas e critério de pronto verificável (as 4 regras da casa; `doctor` valida).
+- **Orquestrador escolhe a skill por tarefa:** “clona esse formato” → deconstructor; “anima esse roteiro sem perder o personagem” → model-lock; “3D com boneco 2D” → video-3d-cutout; tema solto → roteador propõe A/B/C. Juliano pode forçar uma skill pelo nome/código.
+- **Execução com gates:** cada etapa mostra entrada, saída e gate de aprovação (Gate 1 decupagem, Gate 2 roteiro, Gate 3 model-lock, QA, entrega). Gate reprovado volta pra etapa dona, sem refazer o resto.
+- **Logs em tempo real:** painel mostra o que cada skill está fazendo agora (“extraindo frames 0–8s…”, “amostrando hex da legenda…”), com tempo decorrido e custo quando houver (tokens/render).
+- **Artefatos por etapa clicáveis:** BREAKDOWN, storyboard, MODEL_LOCK, contact sheet, QA — abrir, comparar e aprovar sem sair do Nova.
+- **Skills editáveis e versionadas:** fonte das skills vive no repo (como hoje no Gravitu), sincroniza pro app; skill nova entra pelo mesmo registro, sem recompilar a UI.
+
+## Modo IA em tempo real — Jokeborg criando dentro do Nova
+
+- **Chat/comandos dentro do Nova:** Juliano pede em linguagem natural (“troca o exemplo pra 40% de 800”, “clona esse vídeo”, “deixa a câmera orbitando nessa cena”) e o Jokeborg executa por comandos internos do Modo IA — nunca terminal piscando, nunca fora da tela.
+- **Criação ao vivo:** cena, variáveis, storyboard e legendas mudam na frente dele; preview busca o instante exato via `__seek(t)` a cada edição. Ele vê o vídeo nascer, não recebe um arquivo pronto sem contexto.
+- **Controle dele:** pausar a execução, corrigir no meio (“para, o personagem tá errado”), aprovar/reabrir gate, desfazer etapa. Correção propaga pra roteiro/narração/legenda/capa — não sobrevive versão errada.
+- **Render/export no Nova:** aprovado o QA, exporta MP4 1080×1920 pra pasta definida com progresso visível; postagem continua exigindo aval por vídeo.
 
 ## Fases — ordem e critério de pronto verificável
 
@@ -53,13 +87,21 @@ Render determinístico frame a frame + FFmpeg do Nova → MP4 1080×1920/30fps n
 Regra de três e quadro-gelo ANIM-23 como templates; lista de cenas do storyboard clicável (pular pra cena), legendas editáveis, variáveis por template.
 **Pronto quando:** produzir uma variante nova de cada template só trocando variáveis/textos, sem tocar em código.
 
-### Fase 4 — Orquestrador, gates e fila
-Etapas com gates na UI, cap de 5 projetos + fila única valendo pro modo, Modo IA operando por comandos internos (criar projeto do template, aprovar gate, exportar).
-**Pronto quando:** um vídeo novo atravessar roteiro→storyboard→preview→QA→export só pela UI/Modo IA, com gates registrados.
+### Fase 4 — Orquestrador, gates, fila e runtime de skills
+Etapas com gates na UI, cap de 5 projetos + fila única valendo pro modo, registro de skills executável (orquestrador escolhe a skill, logs ao vivo, artefatos clicáveis) e Modo IA operando por comandos internos (criar projeto do template, aprovar gate, exportar).
+**Pronto quando:** um vídeo novo atravessar roteiro→storyboard→preview→QA→export só pela UI/Modo IA, com gates registrados e log mostrando qual skill fez cada etapa.
 
 ### Fase 5 — muse-kit + QA automático
 Pacote de 36 GLB instalável sob demanda, seletor de modelos com escala do catálogo, auditoria de câmera/sobreposição e contact sheet na etapa QA.
 **Pronto quando:** cena com GLB do muse-kit renderizar no PC dele sem caixa branca de collider e QA barrar cena com câmera parada/sobreposição plantada de propósito.
+
+### Fase 6 — Área de clonagem (“Clonar formato”)
+Upload/link de vídeo modelo → ffprobe + contact sheets → decupagem com `video-frame-deconstructor` → `BREAKDOWN.md` + `storyboard.js` + style guide na tela, Gate 1 de aval antes de qualquer recriação.
+**Pronto quando:** arrastar um vídeo modelo de ~45s e receber a decupagem completa (beats, 5 camadas, hex/posições/tempos, incertezas marcadas) dentro do Nova, sem abrir terminal nem sair do app.
+
+### Fase 7 — Modo IA em tempo real + recriação original
+Chat/comandos no Nova com Jokeborg criando/editando ao vivo (preview via `__seek(t)`, pausa/correção/gates), model-lock congelado e roteiro original aprovado antes de voz/código; recriação copia estilo/mecânica, nunca o modelo.
+**Pronto quando:** a partir de uma decupagem aprovada, produzir um vídeo original no mesmo formato só conversando no Modo IA, com QA anti-deriva/sobreposição verde e export na pasta definida.
 
 ## Riscos e limites honestos
 
@@ -70,6 +112,9 @@ Pacote de 36 GLB instalável sob demanda, seletor de modelos com escala do catá
 - **Lip sync é visema** (troca de formato de boca), não fonema a fonema. Não vender como lip sync real.
 - **Personagem 2D cutout** continua com os limites conhecidos: gesto contido, mão métrica, QA quadro a quadro obrigatório — a mesa v1 provou que contact sheet sozinha não basta.
 - **Updaters/bugs atuais do Nova** (latest.json 403, transcrição local, export só em foreground) não são resolvidos por esta integração; o modo novo nasce sem depender deles, mas release continua precisando do fluxo atual.
+- **Clonagem consome tempo e tokens:** análise quadro a quadro de um vídeo de 45s gera dezenas de contact sheets e janelas em fps nativo; na VM isso levou uma sessão inteira de agente. No Nova, a extração de frames é local e rápida, mas a leitura visual (o que cada frame significa) continua custando tempo/tokens do modelo — o painel mostra custo e progresso, e vídeo longo pode ser analisado por trecho.
+- **Áudio do modelo:** transcrição local é Whisper tiny (rápido, impreciso em fala literal); fala exata do modelo pode sair “não confirmado”. Modelo maior (base/small) é download opcional sob demanda, com aval.
+- **Direitos autorais:** a área de clonagem aprende formato/estilo/mecânica. Personagem, texto, voz, música, logo e marca do vídeo modelo **não** são copiados — recriação é sempre com roteiro e personagens originais, e nada é postado sem aval por vídeo.
 - **Duas fontes de verdade durante a transição:** até a Fase 3, template corrigido na VM precisa ser recopiado pro Nova. Depois, o Nova vira a casa e o Gravitu da VM vira laboratório.
 
 ## Decisão para aprovar a Fase 1
