@@ -32,10 +32,23 @@ Tradução para a especificação:
    skills que cada cena pede.
 4. É um **motor gigante** por desenho: a v1 de implementação é enxuta
    (seção 10), mas nada nela pode fechar a porta para o motor completo.
+5. **[JULIANO] Engenharia reversa é da casa, não comprada.** A skill
+   `reverse-any-video` do HyperFrames é recurso **Pro** (assinatura +
+   créditos, pessoas re-geradas via HeyGen, assets recortados do
+   original, telemetria). Decisão dele em 2026-12-29: “então n vamos
+   usar ela, vamos criar a nossa”. O motor usa a skill própria
+   **`gravitu_reverse_scene`** — gratuita e local (ffmpeg,
+   faster-whisper, Three.js, muse-kit CC0), peça central do
+   aprendizado de cenas/clonagem: processo frame a frame por domínio
+   → cena editável 3D+2D determinística `__seek(t)` com diff/QA
+   contra a referência e conteúdo original. Nenhuma dependência de
+   conta Pro/créditos entra na arquitetura.
 
 Base de evidência (provado, não reinventado): diagnóstico Nova+Gravitu
 2026-12-29; motor Gravitu determinístico `__seek(t)` com orquestrador,
-gates e 8 skills da casa; muse-kit com 36 modelos GLB CC0 catalogados;
+gates e 9 skills da casa (incl. `gravitu_reverse_scene`, criada e
+validada com `./gravitu doctor` em 2026-12-29); muse-kit com 36
+modelos GLB CC0 catalogados;
 Fase 1 Gravitu→Nova implementada e publicada (v0.4.31, preview vivo com
 variáveis); vídeos provados em formatos distintos (quadro-gelo ANIM-23,
 matemática visual, demo 3D+2D de 15s) — provas de capacidade do motor,
@@ -184,7 +197,12 @@ enganoso — definir números na Fase C.
 ## 4. Aprendizado de cena — o coração do motor
 
 Recebe **qualquer vídeo** (arquivo arrastado ou link) e extrai o
-processo de composição completo, frame a frame, junto com a IA:
+processo de composição completo, frame a frame, junto com a IA.
+Quem executa é a skill da casa **`gravitu_reverse_scene`** (gratuita/
+local, no lugar da `reverse-any-video` Pro — decisão no topo),
+compondo as skills de domínio da seção 6 pelo orquestrador e
+entregando `REVERSE.md` com processo, reconstrução, licenças e
+incertezas:
 
 1. **Ingestão local (custo zero de token)**: ffprobe (resolução, FPS,
    duração, faixas), contact sheets, janelas em FPS nativo ao redor de
@@ -290,12 +308,17 @@ horário alimentam sugestão de próximo tema — sem prometer views.
 
 O motor é gigante porque o catálogo é extensível: skill nova entra pelo
 registro (seção 7), sem recompilar UI. O orquestrador compõe por cena as
-skills que o processo pede. Catálogo inicial (as 8 da casa viram as
+skills que o processo pede. Catálogo inicial (as 9 da casa viram as
 primeiras entradas; domínios novos nascem como skills próprias):
 
-### 6.1 Decupagem e entendimento
+### 6.1 Decupagem, entendimento e engenharia reversa
 `video-frame-deconstructor` — frame a frame: beats, cortes, camadas,
 style guide, storyboard. Skill-mãe do aprendizado de cena (seção 4).
+`gravitu_reverse_scene` — engenharia reversa completa da casa
+(gratuita/local, substitui a `reverse-any-video` Pro): compõe os
+domínios 6.2–6.12 pelo orquestrador, reconstrói a cena editável
+3D+2D `__seek(t)` e fecha com diff/QA contra a referência e
+`REVERSE.md`. Conteúdo original; processo aprendido.
 
 ### 6.2 Câmera
 Enquadramento, movimento (dolly, orbit, tracking, whip, punch-in),
